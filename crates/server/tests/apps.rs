@@ -1,0 +1,396 @@
+//! What an app sees, against the real binary.
+
+mod common;
+
+use common::*;
+use serde_json::{Value, json};
+
+#[test]
+fn join_sign_in_and_sync() {
+    let s = Server::start();
+    let key = join(&s, " Joe@Example.org ");
+    let mut app = App::login(&s, &key, 1);
+    let option = app.login["UserDecryptionOptions"]["WebAuthnPrfOption"].clone();
+    assert_eq!(option["EncryptedUserKey"], wrapped()["encryptedUserKey"]);
+    assert_eq!(app.login["AccountKeys"], account_keys());
+    let sync = app.sync();
+    assert_eq!(sync["profile"]["email"], "joe@example.org");
+    assert_eq!(sync["profile"]["accountKeys"], account_keys());
+    assert_eq!(sync["ciphers"], json!([]));
+    assert_eq!(sync["userDecryption"]["webAuthnPrfOptions"][0]["credentialId"], option["CredentialId"]);
+}
+
+#[test]
+fn an_invitation_makes_one_account() {
+    let s = Server::start();
+    let mut http = Http::new(s.port);
+    let invite = s.invite();
+    let mut join = |email: &str, invite: &str| {
+        let body = json!({"invite": invite, "email": email}).to_string();
+        let options = http.call("POST", "/api/join/options", &[], body.as_bytes());
+        if options.status != 200 {
+            return options;
+        }
+        let options = options.json();
+        let key = Passkey::new(vec![0; 16]);
+        let body = json!({
+            "invite": invite, "email": email, "accountKeys": account_keys(),
+            "passkey": new_passkey(&key, &options["options"]),
+        });
+        http.call("POST", "/api/join", &[], body.to_string().as_bytes())
+    };
+    join("a@example.org", &invite).ok();
+    assert_eq!(join("b@example.org", &invite).message(), "This invitation has been used.");
+    assert_eq!(
+        join("A@example.org", &s.invite()).message(),
+        "This email address already has an account here."
+    );
+    let mut forged = invite.into_bytes();
+    forged[20] ^= 1;
+    assert_eq!(join("c@example.org", std::str::from_utf8(&forged).unwrap()).status, 403);
+}
+
+#[test]
+fn a_passkey_response_works_once_and_only_as_made() {
+    let s = Server::start();
+    let mut key = join(&s, "a@example.org");
+    let mut http = Http::new(s.port);
+    let options =
+        |http: &mut Http| http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").json();
+    let send = |http: &mut Http, body: &[u8]| http.call("POST", "/identity/connect/token", &[], body).status;
+
+    let o = options(&mut http);
+    let body = login_body(&key, &o, &device_id(1));
+    assert_eq!(send(&mut http, &body), 200);
+    assert_eq!(send(&mut http, &body), 400, "replayed");
+
+    let o = options(&mut http);
+    key.flags = 1;
+    assert_eq!(send(&mut http, &login_body(&key, &o, &device_id(1))), 400, "user not verified");
+    key.flags = 5;
+    key.origin = "https://evil.example.org".into();
+    assert_eq!(send(&mut http, &login_body(&key, &o, &device_id(1))), 400, "another site");
+    key.origin = "chrome-extension://nngceckbapebfimnlniiiahkandclblb".into();
+    let mut o2 = o.clone();
+    o2["options"]["rpId"] = json!("example.org");
+    assert_eq!(send(&mut http, &login_body(&key, &o2, &device_id(1))), 400, "another rp id");
+    let mut stranger = Passkey::new(key.user.clone());
+    stranger.id = key.id.clone();
+    assert_eq!(send(&mut http, &login_body(&stranger, &o, &device_id(1))), 400, "another key");
+    o2 = o.clone();
+    o2["options"]["challenge"] = json!("AAAA");
+    assert_eq!(send(&mut http, &login_body(&key, &o2, &device_id(1))), 400, "not our challenge");
+    assert_eq!(send(&mut http, &login_body(&key, &o, &device_id(1))), 200, "the extension");
+}
+
+#[test]
+fn no_password_ever_signs_in() {
+    let s = Server::start();
+    join(&s, "a@example.org");
+    let mut http = Http::new(s.port);
+    let device = device_id(1);
+    for extra in [("x", "y"), ("authRequest", "00000000-0000-0000-0000-000000000000")] {
+        let body = form(&[
+            ("grant_type", "password"),
+            ("username", "a@example.org"),
+            ("password", "hunter2"),
+            ("deviceIdentifier", &device),
+            extra,
+        ]);
+        assert_eq!(http.call("POST", "/identity/connect/token", &[], &body).status, 400);
+    }
+}
+
+#[test]
+fn another_device_joins_by_approval() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut laptop = App::login(&s, &key, 1);
+    let mut phone = Http::new(s.port);
+    let knock = json!({
+        "email": "a@example.org", "deviceIdentifier": device_id(2), "publicKey": "cGhvbmU=", "accessCode": "code", "type": 0,
+    });
+    let ask = phone
+        .call("POST", "/api/auth-requests", &[("device-type", "1")], knock.to_string().as_bytes())
+        .ok()
+        .json();
+    let id = ask["id"].as_str().unwrap().to_owned();
+    let look = format!("/api/auth-requests/{id}/response?code=code");
+    assert_eq!(phone.call("GET", &look, &[], b"").ok().json()["requestApproved"], false);
+    assert_eq!(phone.call("GET", &format!("{look}x"), &[], b"").status, 404);
+
+    let grant = form(&[
+        ("grant_type", "password"),
+        ("username", "a@example.org"),
+        ("password", "code"),
+        ("authRequest", &id),
+        ("deviceIdentifier", &device_id(2)),
+        ("deviceType", "1"),
+        ("deviceName", "iPhone"),
+    ]);
+    assert_eq!(phone.call("POST", "/identity/connect/token", &[], &grant).status, 400, "not approved yet");
+
+    let pending = laptop.get("/api/auth-requests/pending");
+    assert_eq!(pending["data"][0]["publicKey"], "cGhvbmU=");
+    let yes = json!({"deviceIdentifier": device_id(1), "key": "4.c2VhbGVk", "masterPasswordHash": null, "requestApproved": true});
+    let done = laptop.call("PUT", &format!("/api/auth-requests/{id}"), yes.clone()).ok().json();
+    assert_eq!(done["requestApproved"], true);
+    assert_eq!(laptop.call("PUT", &format!("/api/auth-requests/{id}"), yes).status, 400, "answered twice");
+
+    assert_eq!(phone.call("GET", &look, &[], b"").ok().json()["key"], "4.c2VhbGVk");
+    let login = phone.call("POST", "/identity/connect/token", &[], &grant).ok().json();
+    assert!(login["UserDecryptionOptions"]["WebAuthnPrfOption"].is_null());
+    assert_eq!(phone.call("POST", "/identity/connect/token", &[], &grant).status, 400, "used twice");
+    let mut phone = App::from(phone, login, 2);
+    assert_eq!(phone.sync()["profile"]["email"], "a@example.org");
+    assert_eq!(laptop.get("/api/devices")["data"].as_array().unwrap().len(), 2);
+
+    // an approved device is no passkey
+    assert_eq!(phone.call("DELETE", "/api/accounts", Value::Null).status, 403);
+}
+
+#[test]
+fn a_refused_request_is_gone() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut laptop = App::login(&s, &key, 1);
+    let knock = json!({"email": "a@example.org", "deviceIdentifier": device_id(2), "publicKey": "x", "accessCode": "c"});
+    let ask = laptop.http.call("POST", "/api/auth-requests", &[], knock.to_string().as_bytes()).ok().json();
+    let path = format!("/api/auth-requests/{}", ask["id"].as_str().unwrap());
+    laptop
+        .call("PUT", &path, json!({"deviceIdentifier": device_id(1), "key": "", "requestApproved": false}))
+        .ok();
+    assert_eq!(laptop.call("GET", &path, Value::Null).status, 404);
+}
+
+#[test]
+fn items_change_only_from_their_latest_revision() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let (mut a, mut b) = (App::login(&s, &key, 1), App::login(&s, &key, 2));
+    let made = a.call("POST", "/api/ciphers", cipher("2.one|x|y")).ok().json();
+    let path = format!("/api/ciphers/{}", made["id"].as_str().unwrap());
+    let seen = b.sync()["ciphers"][0].clone();
+    assert_eq!(seen, made);
+
+    let edit = |name: &str, from: &Value| {
+        let mut c = cipher(name);
+        c["lastKnownRevisionDate"] = from["revisionDate"].clone();
+        c
+    };
+    let after = a.call("PUT", &path, edit("2.two|x|y", &made)).ok().json();
+    let late = b.call("PUT", &path, edit("2.three|x|y", &seen));
+    assert_eq!((late.status, late.message().contains("another device")), (400, true));
+    assert_eq!(b.get(&path)["name"], "2.two|x|y");
+    assert!(after["revisionDate"].as_str() > made["revisionDate"].as_str());
+    assert_eq!(after["creationDate"], made["creationDate"]);
+    assert_eq!(b.call("PUT", &path, cipher("2.blind|x|y")).status, 400, "does not say what it edits");
+}
+
+#[test]
+fn items_of_unknown_kinds_come_back_whole() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    let mut c = cipher("2.n|a|m");
+    c.as_object_mut().unwrap().remove("login");
+    c["type"] = json!(99);
+    c["hologram"] = json!({"beam": "2.x|y|z", "n": [1.50, null]});
+    let made = app.call("POST", "/api/ciphers", c.clone()).ok().json();
+    assert_eq!((&made["type"], &made["hologram"]), (&c["type"], &c["hologram"]));
+    assert!(made["login"].is_null() && made.as_object().unwrap().contains_key("login"));
+
+    c["organizationId"] = json!("5f0c0c0c-0000-4000-8000-000000000000");
+    assert_eq!(app.call("POST", "/api/ciphers", c).status, 400);
+}
+
+#[test]
+fn folders_trash_and_bulk() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    let folder = app.call("POST", "/api/folders", json!({"name": "2.f|o|l"})).ok().json();
+    let mut c = cipher("2.a|a|a");
+    c["folderId"] = folder["id"].clone();
+    c["favorite"] = json!(true);
+    let one = app.call("POST", "/api/ciphers", c).ok().json();
+    let two = app
+        .call("POST", "/api/ciphers/create", json!({"cipher": cipher("2.b|b|b"), "collectionIds": []}))
+        .ok()
+        .json();
+    assert_eq!(
+        (&one["folderId"], &one["favorite"], &two["folderId"]),
+        (&folder["id"], &json!(true), &Value::Null)
+    );
+    let (p1, p2) = (
+        format!("/api/ciphers/{}", one["id"].as_str().unwrap()),
+        format!("/api/ciphers/{}", two["id"].as_str().unwrap()),
+    );
+
+    let both = json!({"ids": [one["id"], two["id"]]});
+    app.call("PUT", "/api/ciphers/delete", both.clone()).ok();
+    assert!(app.get(&p1)["deletedDate"].is_string() && app.get(&p2)["deletedDate"].is_string());
+    let back = app.call("PUT", "/api/ciphers/restore", both.clone()).ok().json();
+    assert_eq!(back["data"].as_array().unwrap().len(), 2);
+    assert!(app.get(&p1)["deletedDate"].is_null());
+
+    app.call("PUT", "/api/ciphers/move", json!({"ids": [two["id"]], "folderId": folder["id"]})).ok();
+    assert_eq!(app.get(&p2)["folderId"], folder["id"]);
+    app.call("PUT", &format!("{p2}/partial"), json!({"folderId": folder["id"], "favorite": true})).ok();
+    app.call("PUT", &format!("{p1}/archive"), Value::Null).ok();
+    let folder_path = format!("/api/folders/{}", folder["id"].as_str().unwrap());
+    assert_eq!(app.call("PUT", &folder_path, json!({"name": "2.g|g|g"})).ok().json()["name"], "2.g|g|g");
+    app.call("DELETE", &folder_path, Value::Null).ok();
+    let sync = app.sync();
+    assert_eq!(sync["folders"], json!([]));
+    assert!(sync["ciphers"].as_array().unwrap().iter().all(|c| c["folderId"].is_null()));
+    assert!(app.get(&p1)["archivedDate"].is_string());
+
+    app.call("DELETE", &p1, Value::Null).ok();
+    app.call("DELETE", "/api/ciphers", json!({"ids": [two["id"]]})).ok();
+    assert_eq!(app.sync()["ciphers"], json!([]));
+}
+
+#[test]
+fn import_links_items_to_folders() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    let ciphers: Vec<_> = (0..300).map(|i| cipher(&format!("2.{i}|x|y"))).collect();
+    app.call("POST", "/api/ciphers/import", json!({
+        "ciphers": ciphers, "folders": [{"name": "2.f|o|l"}], "folderRelationships": [{"key": 7, "value": 0}],
+    }))
+    .ok();
+    let sync = app.sync();
+    let all = sync["ciphers"].as_array().unwrap();
+    assert_eq!(all.len(), 300);
+    let inside: Vec<_> =
+        all.iter().filter(|c| c["folderId"] == sync["folders"][0]["id"]).map(|c| &c["name"]).collect();
+    assert_eq!(inside, ["2.7|x|y"]);
+}
+
+#[test]
+fn accounts_cannot_reach_each_other() {
+    let s = Server::start();
+    let (ka, kb) = (join(&s, "a@example.org"), join(&s, "b@example.org"));
+    let (mut a, mut b) = (App::login(&s, &ka, 1), App::login(&s, &kb, 1));
+    let made = a.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json();
+    let path = format!("/api/ciphers/{}", made["id"].as_str().unwrap());
+    let mut edit = cipher("2.stolen|x|y");
+    edit["lastKnownRevisionDate"] = made["revisionDate"].clone();
+    assert_eq!(b.call("GET", &path, Value::Null).status, 404);
+    assert_eq!(b.call("PUT", &path, edit).status, 404);
+    assert_eq!(b.call("DELETE", &path, Value::Null).status, 404);
+    assert_eq!(b.sync()["ciphers"], json!([]));
+    assert_eq!(a.get(&path), made);
+}
+
+#[test]
+fn second_passkey_and_removal() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    let first = app.get("/api/webauthn")["data"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        app.call("DELETE", &format!("/api/webauthn/{first}"), Value::Null).status,
+        400,
+        "the only one"
+    );
+
+    let options = app.call("POST", "/api/webauthn/options", Value::Null).ok().json();
+    assert_eq!(options["options"]["excludeCredentials"].as_array().unwrap().len(), 1);
+    let spare = Passkey::new(key.user.clone());
+    app.call("POST", "/api/webauthn", new_passkey(&spare, &options["options"])).ok();
+    let mut other = App::login(&s, &spare, 2);
+
+    // a renewed token has no passkey behind it
+    let body =
+        form(&[("grant_type", "refresh_token"), ("refresh_token", &other.refresh), ("client_id", "browser")]);
+    let renewed = other.http.call("POST", "/identity/connect/token", &[], &body).ok().json();
+    other.token = renewed["access_token"].as_str().unwrap().into();
+    other.sync();
+    assert_eq!(other.call("DELETE", &format!("/api/webauthn/{first}"), Value::Null).status, 403);
+
+    app.call("DELETE", &format!("/api/webauthn/{first}"), Value::Null).ok();
+    assert_eq!(app.call("GET", "/api/sync", Value::Null).status, 401, "every session ends");
+    assert_eq!(other.call("GET", "/api/sync", Value::Null).status, 401);
+    assert_eq!(other.http.call("POST", "/identity/connect/token", &[], &body).status, 401);
+    App::login(&s, &spare, 3).sync();
+}
+
+#[test]
+fn signing_a_device_out_and_leaving() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let (mut a, mut b) = (App::login(&s, &key, 1), App::login(&s, &key, 2));
+    let b_id = b.device.clone();
+    a.call("POST", &format!("/api/devices/{b_id}/deactivate"), Value::Null).ok();
+    assert_eq!(b.call("GET", "/api/sync", Value::Null).status, 401);
+    a.call("DELETE", "/api/accounts", Value::Null).ok();
+    assert_eq!(a.call("GET", "/api/sync", Value::Null).status, 401);
+    join(&s, "a@example.org");
+}
+
+#[test]
+fn bad_tokens_and_large_bodies_are_refused() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    let good = app.token.clone();
+    for i in [good.len() - 1, good.len() - 60, good.len() - 130] {
+        let mut t = good.clone().into_bytes();
+        t[i] = if t[i] == b'A' { b'B' } else { b'A' };
+        app.token = String::from_utf8(t).unwrap();
+        // the last character holds unused bits; a change there may not decode, never pass as another token
+        assert_eq!(app.call("GET", "/api/sync", Value::Null).status, 401, "{i}");
+    }
+    app.token = String::new();
+    assert_eq!(app.call("GET", "/api/sync", Value::Null).status, 401);
+
+    let mut http = Http::new(s.port);
+    http.send("POST", "/api/ciphers/import", &[], &[]);
+    assert_eq!(http.read().unwrap().status, 401);
+    use std::io::Write;
+    http.stream.write_all(b"POST /api/ciphers/import HTTP/1.1\r\ncontent-length: 9000000\r\n\r\n").unwrap();
+    assert_eq!(http.read().unwrap().status, 401, "refused before the body arrives");
+}
+
+#[test]
+fn pipelined_requests_are_answered_in_order() {
+    let s = Server::start();
+    let mut http = Http::new(s.port);
+    for _ in 0..20 {
+        http.send("GET", "/api/config", &[], b"");
+        http.send("GET", "/api/nowhere", &[], b"");
+    }
+    for _ in 0..20 {
+        assert_eq!(http.read().unwrap().status, 200);
+        assert_eq!(http.read().unwrap().status, 401);
+    }
+}
+
+#[test]
+fn a_large_vault_reaches_a_slow_reader() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    let big = "x".repeat(4000);
+    let ciphers: Vec<_> = (0..3000).map(|i| cipher(&format!("2.{i}|{big}|y"))).collect();
+    app.call(
+        "POST",
+        "/api/ciphers/import",
+        json!({"ciphers": ciphers, "folders": [], "folderRelationships": []}),
+    )
+    .ok();
+    let bearer = format!("Bearer {}", app.token);
+    for _ in 0..3 {
+        app.http.send("GET", "/api/sync", &[("authorization", &bearer)], b"");
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // the server is not stuck on it
+    Http::new(s.port).call("GET", "/api/config", &[], b"").ok();
+    for _ in 0..3 {
+        let sync = app.http.read().unwrap().ok().json();
+        assert_eq!(sync["ciphers"].as_array().unwrap().len(), 3000);
+    }
+}

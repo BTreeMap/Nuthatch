@@ -1,0 +1,360 @@
+//! A server process, an app, and a passkey, all as small as the tests need.
+#![allow(dead_code, reason = "each test file uses a part")]
+
+use aws_lc_rs::digest::{SHA256, digest};
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+pub const ORIGIN: &str = "https://vault.example.org";
+const SECRET: &str = "a secret for tests only, 32 characters or more";
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+pub struct Server {
+    child: Option<Child>,
+    pub dir: PathBuf,
+    pub port: u16,
+}
+
+impl Server {
+    pub fn start() -> Server {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("nuthatch-test-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Server { child: None, dir, port: 0 };
+        s.boot();
+        s
+    }
+
+    fn command(dir: &Path) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_nuthatch"));
+        c.env("NUTHATCH_ORIGIN", ORIGIN).env("NUTHATCH_SERVER_SECRET", SECRET).env("NUTHATCH_DATA", dir);
+        c
+    }
+
+    pub fn try_boot(&mut self) -> Result<(), String> {
+        self.port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut child = Self::command(&self.dir)
+            .arg("serve")
+            .env("NUTHATCH_LISTEN", format!("127.0.0.1:{}", self.port))
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        for _ in 0..500 {
+            if TcpStream::connect(("127.0.0.1", self.port)).is_ok() {
+                self.child = Some(child);
+                return Ok(());
+            }
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = child.kill();
+        let out = child.wait_with_output().unwrap();
+        Err(String::from_utf8_lossy(&out.stderr).into_owned())
+    }
+
+    pub fn boot(&mut self) {
+        self.try_boot().unwrap();
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.as_ref().unwrap().id()
+    }
+
+    /// Without warning, as a power cut would.
+    pub fn kill(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+    }
+
+    pub fn invite(&self) -> String {
+        let out = Self::command(&self.dir).arg("invite").output().unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().split("#invite=").nth(1).unwrap().to_owned()
+    }
+
+    pub fn log(&self) -> PathBuf {
+        self.dir.join("nuthatch.log")
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.kill();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+pub struct Answer {
+    pub status: u16,
+    pub head: String,
+    pub body: Vec<u8>,
+}
+
+impl Answer {
+    pub fn json(&self) -> Value {
+        serde_json::from_slice(&self.body)
+            .unwrap_or_else(|e| panic!("{e}: {} {}", self.status, String::from_utf8_lossy(&self.body)))
+    }
+
+    #[track_caller]
+    pub fn ok(self) -> Self {
+        assert_eq!(self.status, 200, "{}", String::from_utf8_lossy(&self.body));
+        self
+    }
+
+    pub fn message(&self) -> String {
+        self.json()["message"].as_str().unwrap().to_owned()
+    }
+}
+
+/// One keep-alive connection.
+pub struct Http {
+    pub stream: TcpStream,
+    buf: Vec<u8>,
+}
+
+impl Http {
+    pub fn new(port: u16) -> Http {
+        let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_nodelay(true).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        Http { stream, buf: Vec::new() }
+    }
+
+    pub fn send(&mut self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) {
+        let mut text = format!(
+            "{method} {path} HTTP/1.1\r\nhost: vault.example.org\r\ncontent-length: {}\r\n",
+            body.len()
+        );
+        for (k, v) in headers {
+            text += &format!("{k}: {v}\r\n");
+        }
+        self.stream.write_all(&[text.as_bytes(), b"\r\n", body].concat()).unwrap();
+    }
+
+    pub fn read(&mut self) -> std::io::Result<Answer> {
+        let head = loop {
+            if let Some(at) = self.buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break at + 4;
+            }
+            self.fill()?;
+        };
+        let text = String::from_utf8(self.buf[..head].to_vec()).unwrap();
+        let length: usize = text
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length:"))
+            .map_or(0, |v| v.trim().parse().unwrap());
+        while self.buf.len() < head + length {
+            self.fill()?;
+        }
+        let body = self.buf[head..head + length].to_vec();
+        self.buf.drain(..head + length);
+        Ok(Answer { status: text[9..12].parse().unwrap(), head: text, body })
+    }
+
+    pub fn fill(&mut self) -> std::io::Result<()> {
+        let mut chunk = [0; 65536];
+        match self.stream.read(&mut chunk)? {
+            0 => Err(std::io::ErrorKind::UnexpectedEof.into()),
+            n => {
+                self.buf.extend_from_slice(&chunk[..n]);
+                Ok(())
+            }
+        }
+    }
+
+    pub fn call(&mut self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Answer {
+        self.send(method, path, headers, body);
+        self.read().unwrap()
+    }
+}
+
+/// A passkey that always finds its user present and verified.
+pub struct Passkey {
+    key: EcdsaKeyPair,
+    pub id: Vec<u8>,
+    pub user: Vec<u8>,
+    pub flags: u8,
+    pub origin: String,
+}
+
+impl Passkey {
+    pub fn new(user: Vec<u8>) -> Passkey {
+        let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_ASN1_SIGNING).unwrap();
+        let id = digest(&SHA256, key.public_key().as_ref()).as_ref()[..20].to_vec();
+        Passkey { key, id, user, flags: 5, origin: ORIGIN.into() }
+    }
+
+    fn auth(&self, rp: &str, flags: u8) -> Vec<u8> {
+        [digest(&SHA256, rp.as_bytes()).as_ref(), &[flags, 0, 0, 0, 0]].concat()
+    }
+
+    fn client(&self, kind: &str, challenge: &str) -> Vec<u8> {
+        json!({"type": kind, "challenge": challenge, "origin": self.origin, "crossOrigin": false})
+            .to_string()
+            .into()
+    }
+
+    pub fn register(&self, options: &Value) -> Value {
+        let mut auth = self.auth(options["rp"]["id"].as_str().unwrap(), self.flags | 64);
+        auth.extend([0; 16]);
+        auth.extend((self.id.len() as u16).to_be_bytes());
+        auth.extend(&self.id);
+        let spki = aws_lc_rs::encoding::AsDer::<aws_lc_rs::encoding::PublicKeyX509Der>::as_der(
+            self.key.public_key(),
+        )
+        .unwrap();
+        json!({
+            "authenticatorData": B64.encode(auth),
+            "clientDataJSON": B64.encode(self.client("webauthn.create", options["challenge"].as_str().unwrap())),
+            "publicKey": B64.encode(spki.as_ref()),
+            "publicKeyAlgorithm": -7,
+        })
+    }
+
+    pub fn assert(&self, options: &Value) -> Value {
+        let auth = self.auth(options["rpId"].as_str().unwrap(), self.flags);
+        let client = self.client("webauthn.get", options["challenge"].as_str().unwrap());
+        let signed = [&auth, digest(&SHA256, &client).as_ref()].concat();
+        let signature = self.key.sign(&SystemRandom::new(), &signed).unwrap();
+        json!({
+            "id": B64.encode(&self.id),
+            "rawId": B64.encode(&self.id),
+            "type": "public-key",
+            "extensions": {},
+            "response": {
+                "authenticatorData": B64.encode(auth),
+                "clientDataJSON": B64.encode(client),
+                "signature": B64.encode(signature.as_ref()),
+                "userHandle": B64.encode(&self.user),
+            },
+        })
+    }
+}
+
+pub fn form(fields: &[(&str, &str)]) -> Vec<u8> {
+    form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish().into_bytes()
+}
+
+pub fn wrapped() -> Value {
+    json!({"encryptedUserKey": "4.dXNlcg==", "encryptedPublicKey": "2.cHVi|a|b", "encryptedPrivateKey": "2.cHJp|a|b"})
+}
+
+fn merge(mut a: Value, b: Value) -> Value {
+    a.as_object_mut().unwrap().extend(b.as_object().unwrap().clone());
+    a
+}
+
+pub fn new_passkey(key: &Passkey, options: &Value) -> Value {
+    merge(json!({"registration": key.register(options), "name": "Key"}), wrapped())
+}
+
+pub fn account_keys() -> Value {
+    json!({
+        "publicKeyEncryptionKeyPair": {"wrappedPrivateKey": "7.cHJpdg==", "publicKey": "cHVi", "signedPublicKey": "c3Bi"},
+        "signatureKeyPair": {"wrappedSigningKey": "7.c2ln", "verifyingKey": "dmVy"},
+        "securityState": {"securityState": "c3Rh", "securityVersion": 2},
+    })
+}
+
+/// A signed-in app.
+pub struct App {
+    pub http: Http,
+    pub device: String,
+    pub token: String,
+    pub refresh: String,
+    pub login: Value,
+}
+
+pub fn device_id(n: u32) -> String {
+    format!("00000000-0000-4000-8000-{n:012x}")
+}
+
+/// Makes an account and gives its passkey.
+pub fn join(s: &Server, email: &str) -> Passkey {
+    let mut http = Http::new(s.port);
+    let invite = s.invite();
+    let body = json!({"invite": invite, "email": email}).to_string();
+    let options = http.call("POST", "/api/join/options", &[], body.as_bytes()).ok().json();
+    let key = Passkey::new(B64.decode(options["options"]["user"]["id"].as_str().unwrap()).unwrap());
+    let body = json!({
+        "invite": invite, "email": email, "accountKeys": account_keys(),
+        "passkey": new_passkey(&key, &options["options"]),
+    });
+    http.call("POST", "/api/join", &[], body.to_string().as_bytes()).ok();
+    key
+}
+
+pub fn login_body(key: &Passkey, options: &Value, device: &str) -> Vec<u8> {
+    form(&[
+        ("grant_type", "webauthn"),
+        ("scope", "api offline_access"),
+        ("client_id", "browser"),
+        ("deviceType", "2"),
+        ("deviceIdentifier", device),
+        ("deviceName", "chrome"),
+        ("token", options["token"].as_str().unwrap()),
+        ("deviceResponse", &key.assert(&options["options"]).to_string()),
+    ])
+}
+
+impl App {
+    pub fn login(s: &Server, key: &Passkey, n: u32) -> App {
+        let mut http = Http::new(s.port);
+        let options = http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json();
+        let body = login_body(key, &options, &device_id(n));
+        let login = http.call("POST", "/identity/connect/token", &[], &body).ok().json();
+        App::from(http, login, n)
+    }
+
+    pub fn from(http: Http, login: Value, n: u32) -> App {
+        App {
+            http,
+            device: device_id(n),
+            token: login["access_token"].as_str().unwrap().into(),
+            refresh: login["refresh_token"].as_str().unwrap().into(),
+            login,
+        }
+    }
+
+    pub fn call(&mut self, method: &str, path: &str, body: Value) -> Answer {
+        let bearer = format!("Bearer {}", self.token);
+        let body = if body.is_null() { String::new() } else { body.to_string() };
+        self.http.call(method, path, &[("authorization", &bearer)], body.as_bytes())
+    }
+
+    pub fn get(&mut self, path: &str) -> Value {
+        self.call("GET", path, Value::Null).ok().json()
+    }
+
+    pub fn sync(&mut self) -> Value {
+        self.get("/api/sync?excludeDomains=true")
+    }
+
+    pub fn reconnect(&mut self, s: &Server) {
+        self.http = Http::new(s.port);
+    }
+}
+
+/// As the extension sends a login.
+pub fn cipher(name: &str) -> Value {
+    json!({
+        "type": 1, "encryptedFor": "x", "folderId": null, "organizationId": null, "name": name, "notes": null,
+        "favorite": false, "reprompt": 0, "key": "2.a|b|c",
+        "login": {"uris": [{"uri": "2.u|v|w", "match": null}], "username": "2.n|a|m", "password": "2.p|w|d", "totp": null},
+        "fields": [], "passwordHistory": null, "lastKnownRevisionDate": null,
+    })
+}

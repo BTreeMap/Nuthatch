@@ -1,5 +1,8 @@
 //! What Nuthatch decides, checked by Verus.
 
+// the compiler sees no proofs, so what only they use looks unused to it
+#![cfg_attr(not(verus_keep_ghost), allow(unused_braces, unused_imports, unused_mut, unused_variables))]
+
 pub mod bytes;
 pub mod crypto;
 pub mod engine;

@@ -68,18 +68,12 @@ pub fn hash(m: &[u8]) -> Vec<u8> {
 }
 
 pub fn sha256(m: &[u8]) -> [u8; 32] {
-    digest::digest(&digest::SHA256, m)
-        .as_ref()
-        .try_into()
-        .expect("SHA-256 is 32 bytes")
+    digest::digest(&digest::SHA256, m).as_ref().try_into().expect("SHA-256 is 32 bytes")
 }
 
 /// WebSocket handshake only: RFC 6455 fixes the hash.
 pub fn sha1(m: &[u8]) -> [u8; 20] {
-    digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, m)
-        .as_ref()
-        .try_into()
-        .expect("SHA-1 is 20 bytes")
+    digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, m).as_ref().try_into().expect("SHA-1 is 20 bytes")
 }
 
 pub fn random<const N: usize>() -> [u8; N] {
@@ -102,7 +96,5 @@ pub fn verify(alg: &Alg, public: &[u8], msg: &[u8], sig: &[u8]) -> bool {
         Alg::Ed25519 => &signature::ED25519,
         Alg::Rs256 => &signature::RSA_PKCS1_2048_8192_SHA256,
     };
-    signature::UnparsedPublicKey::new(alg, public)
-        .verify(msg, sig)
-        .is_ok()
+    signature::UnparsedPublicKey::new(alg, public).verify(msg, sig).is_ok()
 }

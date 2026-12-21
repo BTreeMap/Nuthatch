@@ -2,7 +2,9 @@
 //!
 //! One fixed layout, 57 bytes and a 48-byte tag, so checking one is a MAC and no parsing.
 
-use crate::crypto::{Key, TAG, hmac384};
+#[cfg(verus_keep_ghost)]
+use crate::crypto::hmac384;
+use crate::crypto::{Key, TAG};
 use crate::model::Claims;
 use vstd::bytes::*;
 use vstd::prelude::*;

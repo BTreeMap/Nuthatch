@@ -6,12 +6,16 @@
 //! One block per batch: a batch is whole on disk or absent.
 
 use crate::bytes::{copy, same};
-use crate::crypto::{TAG, hash2, sha384};
-use crate::model;
-use crate::state::{Delta, Device, Item, Passkey, Req, Resp, State, User, deltas};
 #[cfg(verus_keep_ghost)]
-use crate::state::{opt, says};
-use crate::wire::{self, Rec, encoded, encoded_all};
+use crate::crypto::sha384;
+use crate::crypto::{TAG, hash2};
+use crate::model;
+use crate::state::{Delta, Device, Item, Passkey, Req, Resp, State, User};
+#[cfg(verus_keep_ghost)]
+use crate::state::{deltas, opt, says};
+use crate::wire::{self, Rec};
+#[cfg(verus_keep_ghost)]
+use crate::wire::{encoded, encoded_all};
 use vstd::bytes::*;
 use vstd::prelude::*;
 use vstd::slice::slice_subrange;
@@ -155,20 +159,6 @@ impl Engine {
     /// records waiting for a block
     pub closed spec fn waiting(&self) -> Seq<Rec> {
         self.fresh@
-    }
-
-    pub fn new() -> (e: Engine)
-        ensures
-            e@ == Map::<u128, model::User>::empty(),
-            e.log() == Seq::<Rec>::empty(),
-            e.waiting() == Seq::<Rec>::empty(),
-    {
-        let state = State::new();
-        proof {
-            assert(kept(state@) =~= Map::empty());
-            assert(Seq::<Rec>::empty() + Seq::<Rec>::empty() =~= Seq::empty());
-        }
-        Engine { state, payload: Vec::new(), synced: Ghost(Seq::empty()), fresh: Ghost(Seq::empty()) }
     }
 
     pub fn state(&self) -> (s: &State)
@@ -662,8 +652,8 @@ pub fn recover(buf: &[u8], Ghost(bs): Ghost<Seq<Seq<Rec>>>, Ghost(tail): Ghost<S
         assert(state@ =~= replay(log@));
         assert(flat(bs) =~= log@ + flat(bs.skip(0)));
     }
-    #[verifier::allow_complex_invariants]
-    loop
+    let mut more = true;
+    while more
         invariant
             start <= at <= buf.len(),
             state@ == replay(log@),
@@ -673,9 +663,8 @@ pub fn recover(buf: &[u8], Ghost(bs): Ghost<Seq<Seq<Rec>>>, Ghost(tail): Ghost<S
                 &&& buf@.skip(at as int) =~= layout(at as int, bs.skip(i)) + tail
                 &&& flat(bs) =~= log@ + flat(bs.skip(i))
             },
-        ensures
-            holds ==> bs.skip(i).len() == 0,
-        decreases buf.len() - at,
+            holds && !more ==> bs.skip(i).len() == 0,
+        decreases buf.len() - at, if more { 1int } else { 0int },
     {
         let ghost left = bs.skip(i);
         let ghost recs = left[0];
@@ -694,7 +683,10 @@ pub fn recover(buf: &[u8], Ghost(bs): Ghost<Seq<Seq<Rec>>>, Ghost(tail): Ghost<S
         }
         let len = match opened(buf, at) {
             Some(len) => len,
-            None => break,
+            None => {
+                more = false;
+                continue;
+            },
         };
         let payload = slice_subrange(buf, at + HEAD, at + HEAD + len);
         proof {
@@ -747,6 +739,11 @@ pub fn recover(buf: &[u8], Ghost(bs): Ghost<Seq<Seq<Rec>>>, Ghost(tail): Ghost<S
         at += 1;
     }
     Ok(Recovered { engine, end, torn })
+}
+
+/// `recover` for callers outside the proofs.
+pub fn restart(buf: &[u8]) -> Result<Recovered, Fault> {
+    recover(buf, Ghost(arbitrary()), Ghost(arbitrary()))
 }
 
 proof fn block_opens(at: int, payload: Seq<u8>, rest: Seq<u8>)
