@@ -1,0 +1,17 @@
+services:
+  nuthatch:
+    build: .
+    restart: unless-stopped
+    environment:
+      NUTHATCH_ORIGIN: ${NUTHATCH_ORIGIN:?address people type, such as https://vault.example.org}
+      NUTHATCH_SERVER_SECRET: ${NUTHATCH_SERVER_SECRET:?make one with openssl rand -base64 33}
+    ports:
+      - 127.0.0.1:8080:8080
+    volumes:
+      - data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+volumes:
+  data:

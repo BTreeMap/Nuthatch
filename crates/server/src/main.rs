@@ -12,7 +12,7 @@ mod vault;
 mod webauthn;
 
 use anyhow::{Context, Result, bail};
-use std::net::TcpListener;
+use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use webauthn::Site;
@@ -27,7 +27,7 @@ nuthatch invite [days]   print a link that makes one account (7 days unless give
 NUTHATCH_ORIGIN          address people type, such as https://vault.example.org; passkeys belong to it forever
 NUTHATCH_SERVER_SECRET   32 characters or more; signs tokens and invitations
 NUTHATCH_DATA            directory for the log (default /data)
-NUTHATCH_LISTEN          address and port (default [::]:8080)";
+NUTHATCH_LISTEN          address and port (default: port 8080 on every address)";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -81,9 +81,16 @@ fn invite(days: u64) -> Result<()> {
 fn serve() -> Result<()> {
     let (site, secret) = (site()?, secret()?);
     let dir = PathBuf::from(var("NUTHATCH_DATA").unwrap_or_else(|_| "/data".into()));
-    let listen = var("NUTHATCH_LISTEN").unwrap_or_else(|_| "[::]:8080".into());
     let (disk, engine) = disk::Disk::open(&dir)?;
-    let listener = TcpListener::bind(&listen).with_context(|| format!("listen on {listen}"))?;
+    let listener = match var("NUTHATCH_LISTEN") {
+        Ok(listen) => TcpListener::bind(&listen).with_context(|| format!("listen on {listen}"))?,
+        // [::] takes IPv4 too, except on hosts without IPv6
+        Err(_) => TcpListener::bind(
+            &[(Ipv6Addr::UNSPECIFIED, 8080).into(), (Ipv4Addr::UNSPECIFIED, 8080).into()][..],
+        )
+        .context("listen on port 8080")?,
+    };
+    let listen = listener.local_addr()?;
     let app = app::App::new(engine, secret.as_bytes(), site);
     eprintln!(
         "nuthatch {} for {} on {listen}: {} accounts",
