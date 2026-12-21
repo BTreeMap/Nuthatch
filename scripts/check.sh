@@ -10,6 +10,11 @@ bad=0
 cargo verus focus -p nuthatch-core --locked -- --triggers-mode silent 2>&1 | tee "$work/log" | grep '^error' || true
 grep -o 'verification results.*, 0 errors' "$work/log" || { tail -40 "$work/log"; exit 1; }
 
+# what the proofs take on trust is in one file
+if grep -nE 'external_body|assume|admit\(' $src/*.rs | grep -v "^$src/crypto.rs"; then
+    echo "FAIL  trusted code outside crypto.rs"; bad=1
+fi
+
 # the model and its theorems alone
 printf 'pub mod model;\nmod theorems;\n' >"$work/lib.rs"
 cp $src/theorems.rs "$work"

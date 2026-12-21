@@ -12,15 +12,14 @@ concurrency:
 permissions: {}
 
 jobs:
-  model:
-    name: Model (Verus)
+  core:
+    name: Proofs (Verus)
     runs-on: ubuntu-latest
     permissions:
       contents: read
     env:
       VERUS_VERSION: 0.2026.12.06.d8ac11a
       VERUS_SHA256: 48b15010f46aa5a8f9bf3452dd8729643db2b99bd536dc74367310e15a156d0e
-      VERUS_RUST: 1.100.1
     steps:
       - uses: actions/checkout@v7
       - name: Install Verus
@@ -29,6 +28,54 @@ jobs:
           curl -fsSL -o verus.zip "https://github.com/verus-lang/verus/releases/download/release%2F${VERUS_VERSION}/verus-${VERUS_VERSION}-x86-linux.zip"
           echo "$VERUS_SHA256  verus.zip" | sha256sum -c
           unzip -q verus.zip
-          rustup toolchain install "$VERUS_RUST" --profile minimal
-          echo "VERUS=$PWD/verus-x86-linux/verus" >> "$GITHUB_ENV"
-      - run: model/check.sh
+          echo "$PWD/verus-x86-linux" >> "$GITHUB_PATH"
+      - run: scripts/check.sh
+
+  server:
+    name: Server and extension
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      EXTENSION_VERSION: 2026.10.1
+      EXTENSION_SHA256: d7c2d924f0d21ccb36f57e39bdaf732732644e94db95d5dd967629d8b878b93a
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+      - name: Build the account page
+        run: npm ci && npm run build
+        working-directory: web
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked
+      - name: Install Chromium and the official extension
+        run: |
+          sudo apt-get update && sudo apt-get install -y libnss3-tools
+          npm ci --prefix e2e
+          e2e/node_modules/.bin/playwright-core install --with-deps chromium
+          curl -fsSL -o "$RUNNER_TEMP/extension.zip" "https://github.com/bitwarden/clients/releases/download/browser-v${EXTENSION_VERSION}/dist-chrome-${EXTENSION_VERSION}.zip"
+          echo "$EXTENSION_SHA256  $RUNNER_TEMP/extension.zip" | sha256sum -c
+          unzip -q "$RUNNER_TEMP/extension.zip" -d "$RUNNER_TEMP/extension"
+      - name: Run the extension against the server
+        run: |
+          export CHROME=$(cd e2e && node -p 'require("playwright-core").chromium.executablePath()')
+          node e2e/extension.mjs "$RUNNER_TEMP/extension"
+
+  image:
+    name: Image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and start it as compose.yml does
+        env:
+          NUTHATCH_ORIGIN: https://vault.example.org
+          NUTHATCH_SERVER_SECRET: a secret for this check only, not for use
+        run: |
+          docker compose up -d --build
+          curl -fsS --retry 10 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/api/config
+          docker compose exec nuthatch /nuthatch invite
