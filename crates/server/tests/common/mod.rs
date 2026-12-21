@@ -36,7 +36,9 @@ impl Server {
     }
 
     fn command(dir: &Path) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_nuthatch"));
+        // another build, to compare two
+        let binary = std::env::var("NUTHATCH").unwrap_or(env!("CARGO_BIN_EXE_nuthatch").into());
+        let mut c = Command::new(binary);
         c.env("NUTHATCH_ORIGIN", ORIGIN).env("NUTHATCH_SERVER_SECRET", SECRET).env("NUTHATCH_DATA", dir);
         c
     }

@@ -62,7 +62,7 @@ Organizations, Send, emergency access, single sign-on, website icons and attachm
 - An invitation makes one account.
 - Reading the log back gives the state that was written, except for requests to join that nobody has answered.
 
-The proofs assume that Verus, the Rust compiler and the cryptography in [AWS-LC](https://github.com/aws/aws-lc) are right. They do not cover the code around the core: HTTP, the passkey checks on what a browser sends, the files, and the account page. Nor do they cover the apps. A server taken over by an attacker could still withhold data, serve an old copy, or change the account page.
+The proofs assume that Verus, the Rust compiler, Rust's standard library and the cryptography in [AWS-LC](https://github.com/aws/aws-lc) are right. They do not cover the code around the core: HTTP, the passkey checks on what a browser sends, the files, and the account page. Nor do they cover the apps. A server taken over by an attacker could still withhold data, serve an old copy, or change the account page.
 
 To check them, put Verus `0.2026.12.06.d8ac11a` on your `PATH` and run `scripts/check.sh`. It also removes one rule at a time and confirms that a proof then fails.
 

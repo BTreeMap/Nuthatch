@@ -52,11 +52,11 @@ fn seal(key: &Key, f: Fields) -> (out: Vec<u8>)
     }
     let mut out = Vec::with_capacity(SEALED);
     out.push(f.kind);
-    out.extend_from_slice(u128_to_le_bytes(f.a).as_slice());
-    out.extend_from_slice(u128_to_le_bytes(f.b).as_slice());
-    out.extend_from_slice(u64_to_le_bytes(f.x).as_slice());
-    out.extend_from_slice(u64_to_le_bytes(f.y).as_slice());
-    out.extend_from_slice(u64_to_le_bytes(f.z).as_slice());
+    out.extend_from_slice(f.a.to_le_bytes().as_slice());
+    out.extend_from_slice(f.b.to_le_bytes().as_slice());
+    out.extend_from_slice(f.x.to_le_bytes().as_slice());
+    out.extend_from_slice(f.y.to_le_bytes().as_slice());
+    out.extend_from_slice(f.z.to_le_bytes().as_slice());
     assert(out@ =~= body(f));
     let tag = key.tag(out.as_slice());
     out.extend_from_slice(tag.as_slice());

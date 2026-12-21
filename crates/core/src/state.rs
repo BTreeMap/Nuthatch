@@ -1,17 +1,16 @@
 //! The state that runs. Every function here is proved equal to its line in `model.rs`.
 
-use crate::bytes::{copy, same};
 use crate::model;
 use crate::model::{ASK_LIFE, LIMIT, MAX_ASKS, TOKEN_LIFE, TOUCH_LIFE};
 pub use crate::model::{Claims, Resp};
-use crate::table::Table;
 #[cfg(verus_keep_ghost)]
-use crate::table::unref;
+use crate::stdlib::group_bytes_eq;
+use crate::table::Table;
 use vstd::prelude::*;
 
 verus! {
 
-broadcast use {vstd::map::group_map_lemmas, vstd::set::group_set_lemmas};
+broadcast use {vstd::map::group_map_lemmas, vstd::set::group_set_lemmas, group_bytes_eq};
 
 pub struct Item {
     pub rev: u64,
@@ -286,7 +285,7 @@ impl User {
     {
         match self.passkeys.get(by.cred) {
             None => false,
-            Some(p) => same(p.public.as_slice(), by.public.as_slice()) && p.used < by.issued && by.issued <= now && now
+            Some(p) => p.public == by.public && p.used < by.issued && by.issued <= now && now
                 <= by.issued + TOUCH_LIFE,
         }
     }
@@ -297,7 +296,7 @@ impl User {
             dev is Some ==> dev->0 == self@.asks[rq].dev,
     {
         match self.asks.get(rq) {
-            Some(a) if same(a.code.as_slice(), code.as_slice()) && a.key.is_some() && now <= a.until => Some(a.dev),
+            Some(a) if a.code == *code && a.key.is_some() && now <= a.until => Some(a.dev),
             _ => None,
         }
     }
@@ -307,102 +306,22 @@ impl User {
             b == model::room(self@.asks, now),
     {
         assert(self@.asks.dom() =~= self.asks@.dom());
-        if self.asks.len() < MAX_ASKS {
-            return true;
-        }
-        let asks = self.asks.pairs();
-        let mut i = 0;
-        while i < asks.len()
-            invariant
-                i <= asks.len(),
-                forall|j: int| 0 <= j < asks.len() ==> self.asks@.contains_key((#[trigger] asks@[j]).0)
-                    && self.asks@[asks@[j].0] == *asks@[j].1,
-                forall|j: int| 0 <= j < i ==> !model::dead((#[trigger] asks@[j]).1@, now),
-            decreases asks.len() - i,
-        {
-            if now > asks[i].1.until {
-                assert(self@.asks.contains_key(asks@[i as int].0));
-                return true;
-            }
-            i += 1;
-        }
-        proof {
-            assert forall|k: u128| #[trigger] self@.asks.contains_key(k) implies !model::dead(self@.asks[k], now) by {
-                crate::table::gather_from(unref(asks@), k);
-                let j = choose|j: int| 0 <= j < asks.len() && unref(asks@)[j].0 == k && unref(asks@)[j].1 == self.asks@[k];
-                assert(asks@[j].0 == k);
-            }
-        }
-        false
+        let live = |_k: u128, a: &Ask| -> (r: bool)
+            ensures
+                r == !model::dead(a@, now),
+            { now <= a.until };
+        self.asks.len() < MAX_ASKS || !self.asks.all(live, Ghost(|_k: u128, a: Ask| !model::dead(a@, now)))
     }
 
     fn sweep(asks: Table<Ask>, now: u64) -> (out: Table<Ask>)
         ensures
             views(out@) =~= model::swept(views(asks@), now),
     {
-        let ghost all = asks@;
-        let mut gone: Vec<u128> = Vec::new();
-        let pairs = asks.pairs();
-        let ghost flat = unref(pairs@);
-        let mut i = 0;
-        while i < pairs.len()
-            invariant
-                i <= pairs.len(),
-                all == asks@,
-                forall|j: int| 0 <= j < pairs.len() ==> all.contains_key((#[trigger] pairs@[j]).0) && all[pairs@[j].0]
-                    == *pairs@[j].1,
-                forall|j: int| 0 <= j < gone.len() ==> all.contains_key(#[trigger] gone@[j]) && model::dead(
-                    all[gone@[j]]@,
-                    now,
-                ),
-                forall|j: int| 0 <= j < i && model::dead((#[trigger] pairs@[j]).1@, now) ==> gone@.contains(pairs@[j].0),
-            decreases pairs.len() - i,
-        {
-            if now > pairs[i].1.until {
-                let ghost before = gone@;
-                gone.push(pairs[i].0);
-                assert(gone@[before.len() as int] == pairs@[i as int].0);
-                assert forall|j: int| 0 <= j < i && model::dead((#[trigger] pairs@[j]).1@, now) implies gone@.contains(
-                    pairs@[j].0,
-                ) by {
-                    let n = choose|n: int| 0 <= n < before.len() && before[n] == pairs@[j].0;
-                    assert(gone@[n] == pairs@[j].0);
-                }
-            }
-            i += 1;
-        }
-        proof {
-            assert forall|k: u128| all.contains_key(k) && model::dead(all[k]@, now) implies #[trigger] gone@.contains(k) by {
-                crate::table::gather_from(flat, k);
-                let j = choose|j: int| 0 <= j < flat.len() && flat[j].0 == k && flat[j].1 == all[k];
-                assert(pairs@[j].0 == k);
-            }
-        }
-        let mut out = asks;
-        let mut i = 0;
-        while i < gone.len()
-            invariant
-                i <= gone.len(),
-                forall|k: u128| #[trigger] out@.contains_key(k) <==> all.contains_key(k) && !gone@.take(i as int).contains(k),
-                forall|k: u128| #[trigger] out@.contains_key(k) ==> out@[k] == all[k],
-            decreases gone.len() - i,
-        {
-            let ghost last = gone@[i as int];
-            assert(gone@.take(i + 1) =~= gone@.take(i as int).push(last));
-            assert forall|k: u128| gone@.take(i + 1).contains(k) <==> k == last || gone@.take(i as int).contains(k) by {
-                if gone@.take(i as int).contains(k) {
-                    let n = choose|n: int| 0 <= n < i && gone@.take(i as int)[n] == k;
-                    assert(gone@.take(i + 1)[n] == k);
-                }
-                if k == last {
-                    assert(gone@.take(i + 1)[i as int] == k);
-                }
-            }
-            out = out.remove(gone[i]).0;
-            i += 1;
-        }
-        assert(gone@.take(gone.len() as int) =~= gone@);
-        out
+        let live = |a: &Ask| -> (r: bool)
+            ensures
+                r == !model::dead(a@, now),
+            { now <= a.until };
+        asks.retain(live, Ghost(|a: Ask| !model::dead(a@, now)))
     }
 
     /// what `model::complete` says
@@ -419,43 +338,36 @@ impl User {
         assert(views(wrapped@).dom() =~= wrapped@.dom());
         assert(self@.items.dom() =~= self.items@.dom());
         assert(self@.passkeys.dom() =~= self.passkeys@.dom());
-        if !crate::table::same_keys(items, &self.items) || !crate::table::same_keys(wrapped, &self.passkeys) {
-            return false;
-        }
-        let new = items.pairs();
-        let mut i = 0;
-        while i < new.len()
-            invariant
-                i <= new.len(),
-                items@.dom() == self.items@.dom(),
-                flat == items@.map_values(|v: (u64, Vec<u8>)| (v.0, v.1@)),
-                forall|j: int| 0 <= j < new.len() ==> items@.contains_key((#[trigger] new@[j]).0) && items@[new@[j].0]
-                    == *new@[j].1,
-                forall|j: int| 0 <= j < i ==> model::same_second((#[trigger] new@[j]).1.0, self.items@[new@[j].0].rev),
-            decreases new.len() - i,
-        {
-            let (id, v) = new[i];
-            assert(items@.contains_key(new@[i as int].0));
-            match self.items.get(id) {
-                Some(item) if item.rev / 1000 == v.0 / 1000 => {},
-                _ => {
-                    assert(flat.contains_key(id) && !model::same_second(flat[id].0, self@.items[id].rev));
-                    return false;
-                },
-            }
-            i += 1;
-        }
+        let ghost current = |id: u128, v: (u64, Vec<u8>)| self.items@.contains_key(id) && model::same_second(
+            v.0,
+            self.items@[id].rev,
+        );
+        let is_current = |id: u128, v: &(u64, Vec<u8>)| -> (r: bool)
+            ensures
+                r == current(id, *v),
+            {
+                match self.items.get(id) {
+                    Some(item) => v.0 / 1000 == item.rev / 1000,
+                    None => false,
+                }
+            };
+        let ghost known = |cred: u128, _v: Vec<u8>| self.passkeys@.contains_key(cred);
+        let is_known = |cred: u128, _v: &Vec<u8>| -> (r: bool)
+            ensures
+                r == self.passkeys@.contains_key(cred),
+            { self.passkeys.has(cred) };
+        // as many, and each one known: the same ids
+        let b = items.len() == self.items.len() && wrapped.len() == self.passkeys.len() && items.all(
+            is_current,
+            Ghost(current),
+        ) && wrapped.all(is_known, Ghost(known));
         proof {
-            assert forall|k: u128| #[trigger] flat.contains_key(k) implies model::same_second(
-                flat[k].0,
-                self@.items[k].rev,
-            ) by {
-                crate::table::gather_from(unref(new@), k);
-                let j = choose|j: int| 0 <= j < new.len() && unref(new@)[j].0 == k && unref(new@)[j].1 == items@[k];
-                assert(new@[j].0 == k);
+            if b {
+                vstd::set_lib::lemma_subset_equality(items@.dom(), self.items@.dom());
+                vstd::set_lib::lemma_subset_equality(wrapped@.dom(), self.passkeys@.dom());
             }
         }
-        true
+        b
     }
 
     fn end(self) -> (u: User)
@@ -653,7 +565,7 @@ impl User {
         {
             let (id, v) = pairs[i];
             assert(items@.contains_key(pairs@[i as int].0));
-            let d = Delta::Put { rev, id, item: Item { rev, blob: copy(&v.1) } };
+            let d = Delta::Put { rev, id, item: Item { rev, blob: v.1.clone() } };
             proof {
                 fold_push(Some(u), out@, d);
                 assert(flat.contains_key(id));
@@ -673,9 +585,7 @@ impl User {
         let ghost middle = model::fold(Some(u), deltas(out@))->0;
         proof {
             assert forall|k: u128| new.contains_key(k) implies middle.items[k] == #[trigger] new[k] by {
-                crate::table::gather_from(unref(pairs@), k);
-                let j = choose|j: int| 0 <= j < pairs.len() && unref(pairs@)[j].0 == k && unref(pairs@)[j].1 == items@[k];
-                assert(pairs@[j].0 == k);
+                assert(items@.contains_key(k));
             }
             assert(middle.items =~= new);
         }
@@ -704,7 +614,7 @@ impl User {
         {
             let (cred, v) = wraps[i];
             assert(wrapped@.contains_key(wraps@[i as int].0));
-            let d = Delta::Rewrap { cred, wrapped: copy(v) };
+            let d = Delta::Rewrap { cred, wrapped: v.clone() };
             proof {
                 let was = model::fold(Some(u), deltas(out@))->0;
                 fold_push(Some(u), out@, d);
@@ -721,9 +631,6 @@ impl User {
             let last = model::fold(Some(u), deltas(out@))->0;
             assert forall|k: u128| goal.contains_key(k) implies last.passkeys[k] == #[trigger] goal[k] by {
                 assert(wrapped@.contains_key(k));
-                crate::table::gather_from(unref(wraps@), k);
-                let j = choose|j: int| 0 <= j < wraps.len() && unref(wraps@)[j].0 == k && unref(wraps@)[j].1 == wrapped@[k];
-                assert(wraps@[j].0 == k);
             }
             assert(last.passkeys =~= goal);
         }
@@ -910,7 +817,7 @@ impl State {
                 (Vec::new(), Resp::Denied)
             },
             Req::Refresh { dev, secret, .. } => match u.devices.get(dev) {
-                Some(d) if same(d.secret.as_slice(), secret.as_slice()) => (Vec::new(), grant(uid, dev, u, now, None)),
+                Some(d) if d.secret == secret => (Vec::new(), grant(uid, dev, u, now, None)),
                 _ => (Vec::new(), Resp::Denied),
             },
             Req::Knock { rq, dev, code, info, .. } => if u.asks.has(rq) || !u.room(now) {
@@ -984,7 +891,7 @@ impl State {
     {
         match self.users.get(uid) {
             Some(u) => match u.asks.get(rq) {
-                Some(a) if same(a.code.as_slice(), code.as_slice()) => Some(a),
+                Some(a) if a.code == *code => Some(a),
                 _ => None,
             },
             None => None,
@@ -1001,7 +908,6 @@ impl State {
     {
         let out = self.users.pairs();
         proof {
-            crate::table::pairs_cover(self.users@, out@);
             assert forall|j: int| 0 <= j < out.len() implies self@.contains_key((#[trigger] out@[j]).0) && self@[out@[j].0]
                 == out@[j].1@ by {
                 assert(self.users@.contains_key(out@[j].0));

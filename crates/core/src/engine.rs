@@ -5,7 +5,6 @@
 //!
 //! One block per batch: a batch is whole on disk or absent.
 
-use crate::bytes::{copy, same};
 #[cfg(verus_keep_ghost)]
 use crate::crypto::sha384;
 use crate::crypto::{TAG, hash2};
@@ -13,6 +12,8 @@ use crate::model;
 use crate::state::{Delta, Device, Item, Passkey, Req, Resp, State, User};
 #[cfg(verus_keep_ghost)]
 use crate::state::{deltas, opt, says};
+#[cfg(verus_keep_ghost)]
+use crate::stdlib::group_bytes_eq;
 use crate::wire::{self, Rec};
 #[cfg(verus_keep_ghost)]
 use crate::wire::{encoded, encoded_all};
@@ -22,7 +23,7 @@ use vstd::slice::slice_subrange;
 
 verus! {
 
-broadcast use vstd::map::group_map_lemmas;
+broadcast use {vstd::map::group_map_lemmas, group_bytes_eq};
 
 pub const HEAD: usize = TAG + 16;
 
@@ -283,8 +284,9 @@ fn enclose(at: u64, payload: Vec<u8>) -> (b: Block)
         b.head.len() == HEAD,
 {
     proof { lemma_auto_spec_u64_to_from_le_bytes(); }
-    let mut place = u64_to_le_bytes(at);
-    place.extend_from_slice(u64_to_le_bytes(payload.len() as u64).as_slice());
+    let mut place = Vec::with_capacity(16);
+    place.extend_from_slice(at.to_le_bytes().as_slice());
+    place.extend_from_slice((payload.len() as u64).to_le_bytes().as_slice());
     let mut head = hash2(place.as_slice(), payload.as_slice());
     head.extend_from_slice(place.as_slice());
     let b = Block { head, payload };
@@ -389,7 +391,7 @@ fn save(out: &mut Vec<u8>, log: &mut Ghost<Seq<Rec>>, uid: u128, u: &User)
 {
     let ghost others = replay(log@);
     let ghost want = model::forget(Some(u@))->0;
-    note(out, log, uid, Delta::Open { epoch: u.epoch, rev: u.rev, profile: copy(&u.profile), keys: copy(&u.keys) });
+    note(out, log, uid, Delta::Open { epoch: u.epoch, rev: u.rev, profile: u.profile.clone(), keys: u.keys.clone() });
     let ghost base = replay(log@)[uid];
     assert(replay(log@) =~= others.insert(uid, base));
 
@@ -408,7 +410,7 @@ fn save(out: &mut Vec<u8>, log: &mut Ghost<Seq<Rec>>, uid: u128, u: &User)
     {
         let (cred, p) = list[i];
         assert(u.passkeys@.contains_key(list@[i as int].0));
-        let passkey = Passkey { used: p.used, public: copy(&p.public), info: copy(&p.info), wrapped: copy(&p.wrapped) };
+        let passkey = Passkey { used: p.used, public: p.public.clone(), info: p.info.clone(), wrapped: p.wrapped.clone() };
         assert(passkey@ == want.passkeys[cred]);
         note(out, log, uid, Delta::AddPasskey { cred, passkey });
         proof {
@@ -418,7 +420,6 @@ fn save(out: &mut Vec<u8>, log: &mut Ghost<Seq<Rec>>, uid: u128, u: &User)
         i += 1;
     }
     proof {
-        crate::table::pairs_cover(u.passkeys@, list@);
         assert(done =~= want.passkeys);
     }
 
@@ -438,7 +439,7 @@ fn save(out: &mut Vec<u8>, log: &mut Ghost<Seq<Rec>>, uid: u128, u: &User)
     {
         let (dev, d) = list[i];
         assert(u.devices@.contains_key(list@[i as int].0));
-        let device = Device { secret: copy(&d.secret), info: copy(&d.info) };
+        let device = Device { secret: d.secret.clone(), info: d.info.clone() };
         assert(device@ == want.devices[dev]);
         note(out, log, uid, Delta::Enter { dev, device, rq: 0 });
         proof {
@@ -449,7 +450,6 @@ fn save(out: &mut Vec<u8>, log: &mut Ghost<Seq<Rec>>, uid: u128, u: &User)
         i += 1;
     }
     proof {
-        crate::table::pairs_cover(u.devices@, list@);
         assert(done =~= want.devices);
     }
 
@@ -469,7 +469,7 @@ fn save(out: &mut Vec<u8>, log: &mut Ghost<Seq<Rec>>, uid: u128, u: &User)
     {
         let (id, it) = list[i];
         assert(u.items@.contains_key(list@[i as int].0));
-        let item = Item { rev: it.rev, blob: copy(&it.blob) };
+        let item = Item { rev: it.rev, blob: it.blob.clone() };
         assert(item@ == want.items[id]);
         note(out, log, uid, Delta::Put { rev: u.rev, id, item });
         proof {
@@ -479,7 +479,6 @@ fn save(out: &mut Vec<u8>, log: &mut Ghost<Seq<Rec>>, uid: u128, u: &User)
         i += 1;
     }
     proof {
-        crate::table::pairs_cover(u.items@, list@);
         assert(done =~= want.items);
         assert(model::User { items: done, ..base } == want);
     }
@@ -528,7 +527,7 @@ fn opened(buf: &[u8], at: usize) -> (len: Option<usize>)
     let hash = hash2(place, slice_subrange(buf, at + HEAD, at + HEAD + len));
     assert(place@ + buf@.subrange(at + HEAD, at + HEAD + len) =~= b.subrange(TAG as int, HEAD + len));
     assert(b.take(TAG as int) =~= buf@.subrange(at as int, at + TAG));
-    if same(hash.as_slice(), slice_subrange(buf, at, at + TAG)) {
+    if hash.as_slice() == slice_subrange(buf, at, at + TAG) {
         Some(len)
     } else {
         None
@@ -641,7 +640,7 @@ pub fn recover(buf: &[u8], Ghost(bs): Ghost<Seq<Seq<Rec>>>, Ghost(tail): Ghost<S
         assert(bs.skip(0) =~= bs);
         lemma_auto_spec_u64_to_from_le_bytes();
     }
-    if buf.len() < start || !same(slice_subrange(buf, 0, start), MAGIC.as_slice()) {
+    if buf.len() < start || slice_subrange(buf, 0, start) != MAGIC.as_slice() {
         return Err(Fault::Foreign);
     }
     let mut state = State::new();

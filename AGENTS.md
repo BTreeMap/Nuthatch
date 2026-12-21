@@ -46,6 +46,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - Token names user, device, epoch, expiry. Epoch bump clears devices and requests to join.
 - No password anywhere. Approved device signs in with password grant's wire shape; its password field holds access code only.
 - Adding, removing passkeys, rotation, deletion need passkey touch under two minutes old (`strong`). Approved device alone cannot.
+- Stored secrets and access codes are hashes, compared as hashes: plain `==` leaks nothing useful by time. Raw secret comparison = `Key::check`.
 - Request identity comes only from `App::claims`. Handlers see vault only through `State::session`. Never take user id from body or path.
 - Challenges and invitations = signed statements, never stored. Challenge works once: passkey remembers newest it answered. Invitation holds account id, so it makes one account.
 - Unanswered requests to join live in memory only, at most 16 per user.
@@ -55,7 +56,8 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - `decide` reads one user and answers, `alter` is only function that changes state, for requests and for log alike. Both proved equal to `model.rs`. No clock, randomness or I/O inside. One writer.
 - Theorems about model in `theorems.rs`. Theorem states wanted property in own words; never reuse predicate that code checks: proves nothing.
 - New rule = new theorem plus broken variant in `scripts/check.sh`.
-- No `assume`, no `admit`. `external_body` only in `crypto.rs`; what it believes stands at its top. `check.sh` enforces both.
+- Prove own logic, trust std. Std has the operation = call it, never rewrite it to get a proof. `vstd` specifies it = use that. It does not = state the assumption in `stdlib.rs`: one line of std, one ordinary test.
+- Trusted code only in `stdlib.rs` and `crypto.rs`; `check.sh` enforces. No `admit`.
 - Trusted outside proof: `webauthn.rs`, `disk.rs`, routing. Keep small; move rule into core when it guards vault.
 
 ## 5. Official apps work unmodified
@@ -73,6 +75,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - One thread, one `epoll` loop (`net.rs`). Turn = read all, run all, one flush for all changes, send all. No locks, channels, async runtime.
 - No answer leaves before changes of its turn are synced. Nothing to sync = answer at once.
 - Bound = floor: bare loop with same bytes and same flush. `cargo bench` prints both. Judge change by `over` and `ratio`, on musl target.
+- Two builds: `NUTHATCH=<binary> cargo bench`, ABBA order, compare best and range.
 - Response body is written straight into connection's buffer, length patched after. One spare buffer kept by loop.
 - Work once per item at write, not per sync: item stored as ready JSON, cipher front = template.
 - Zeros synced ahead of log end: change overwrites, so one flush, not two.
@@ -113,8 +116,8 @@ npm ci --prefix e2e && node e2e/extension.mjs <unpacked extension>
 | `crates/core/src/theorems.rs` | What must hold of model |
 | `crates/core/src/state.rs` | State that runs, proved equal to model |
 | `crates/core/src/engine.rs` | State plus log: serve, seal block, snapshot, recover |
-| `crates/core/src/{wire,token,table,bytes}.rs` | Records, sealed statements, map, byte strings |
-| `crates/core/src/crypto.rs` | Trusted: AWS-LC |
+| `crates/core/src/{wire,token,table}.rs` | Records, sealed statements, map |
+| `crates/core/src/{stdlib,crypto}.rs` | Trusted: std where `vstd` is silent; AWS-LC |
 | `crates/server/src/net.rs` | Loop, connections, timeouts |
 | `crates/server/src/{http,hub,json,text}.rs` | HTTP, WebSocket and SignalR, JSON, ids and dates |
 | `crates/server/src/{api,account,vault,page}.rs` | Routes; accounts, sign-in, devices; items; page files |

@@ -127,7 +127,7 @@ fn put_u64(out: &mut Vec<u8>, x: u64)
     ensures
         final(out)@ == old(out)@ + spec_u64_to_le_bytes(x),
 {
-    out.extend_from_slice(u64_to_le_bytes(x).as_slice());
+    out.extend_from_slice(x.to_le_bytes().as_slice());
     assert(out@ =~= old(out)@ + spec_u64_to_le_bytes(x));
 }
 
@@ -135,7 +135,7 @@ fn put_number(out: &mut Vec<u8>, x: u128)
     ensures
         final(out)@ == old(out)@ + spec_u128_to_le_bytes(x),
 {
-    out.extend_from_slice(u128_to_le_bytes(x).as_slice());
+    out.extend_from_slice(x.to_le_bytes().as_slice());
     assert(out@ =~= old(out)@ + spec_u128_to_le_bytes(x));
 }
 
