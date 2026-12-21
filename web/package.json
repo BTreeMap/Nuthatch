@@ -1,0 +1,12 @@
+{
+  "name": "nuthatch-account-page",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@bitwarden/sdk-internal": "0.2.0-main.1378"
+  }
+}

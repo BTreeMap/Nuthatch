@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Nuthatch</title>
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="page.css">
+<script type="module" src="page.js"></script>
+
+<main>
+  <header>
+    <img src="favicon.svg" alt="" width="40" height="40">
+    <span id="who"></span>
+    <button id="leave" class="quiet" hidden>Sign out</button>
+  </header>
+
+  <p id="note" role="status" hidden></p>
+
+  <section id="join" hidden>
+    <h1>Create your vault</h1>
+    <p>Your passkey is the only key. There is no password to choose, and nobody can reset it, so you will add a second passkey right after this one.</p>
+    <form>
+      <label for="email">Email address</label>
+      <input id="email" type="email" autocomplete="email" required autofocus>
+      <p class="hint">The apps ask for it when they connect. Nothing is sent to it.</p>
+      <button>Create a passkey</button>
+    </form>
+  </section>
+
+  <section id="enter" hidden>
+    <h1>Your vault</h1>
+    <p>Sign in to add a device, or to manage your passkeys. To open an account here, ask for an invitation link.</p>
+    <button id="signin">Sign in with a passkey</button>
+  </section>
+
+  <section id="home" hidden>
+    <div id="second" class="card" hidden>
+      <h2>Add a second passkey</h2>
+      <p>If you lose the only passkey, the vault is gone. Keep the second one somewhere else: another password manager, another phone, or a security key.</p>
+      <button data-do="add">Add a second passkey</button>
+    </div>
+
+    <h2>Waiting for approval</h2>
+    <ul id="asks"></ul>
+    <details>
+      <summary>Connect a device</summary>
+      <ol>
+        <li>Install a Bitwarden app and choose <b>Self-hosted</b> where it asks for the server.</li>
+        <li>Enter <code id="address"></code> as the server URL.</li>
+        <li>In the extension for Chrome, Edge and other Chromium browsers, choose <b>Log in with passkey</b>. You are done.</li>
+        <li>In every other app, enter your email address and choose <b>Log in with device</b>. The request appears above. Approve it if both screens show the same phrase.</li>
+      </ol>
+    </details>
+
+    <h2>Passkeys</h2>
+    <ul id="passkeys"></ul>
+    <button data-do="add" class="quiet">Add a passkey</button>
+
+    <h2>Devices</h2>
+    <ul id="devices"></ul>
+
+    <h2>Delete the vault</h2>
+    <p>Everything stored on this server goes at once and cannot be brought back.</p>
+    <button id="erase" class="danger">Delete the vault</button>
+  </section>
+</main>
+
+<template id="row">
+  <li><div><strong></strong><span></span></div><div class="acts"></div></li>
+</template>
