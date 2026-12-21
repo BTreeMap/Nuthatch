@@ -1,0 +1,34 @@
+name: Quality Gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: quality-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  model:
+    name: Model (Verus)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      VERUS_VERSION: 0.2026.12.06.d8ac11a
+      VERUS_SHA256: 48b15010f46aa5a8f9bf3452dd8729643db2b99bd536dc74367310e15a156d0e
+      VERUS_RUST: 1.100.1
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Verus
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o verus.zip "https://github.com/verus-lang/verus/releases/download/release%2F${VERUS_VERSION}/verus-${VERUS_VERSION}-x86-linux.zip"
+          echo "$VERUS_SHA256  verus.zip" | sha256sum -c
+          unzip -q verus.zip
+          rustup toolchain install "$VERUS_RUST" --profile minimal
+          echo "VERUS=$PWD/verus-x86-linux/verus" >> "$GITHUB_ENV"
+      - run: model/check.sh
