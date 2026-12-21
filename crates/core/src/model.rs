@@ -17,6 +17,7 @@ pub const MAX_ASKS: usize = 16;
 pub const LIMIT: u64 = 0x1000_0000_0000_0000;
 
 pub struct Item {
+    /// milliseconds. Apps may send it back cut to seconds, so an item's versions never share a second
     pub rev: u64,
     pub blob: Seq<u8>,
 }
@@ -154,6 +155,17 @@ pub open spec fn tick(u: User, now: u64) -> u64 {
     if now > u.rev { now } else { (u.rev + 1) as u64 }
 }
 
+/// the same version of one item
+pub open spec fn same_second(a: u64, b: u64) -> bool {
+    a / 1000 == b / 1000
+}
+
+/// `t`, or the first moment of the second after `old`
+pub open spec fn beyond(old: u64, t: u64) -> u64 {
+    let next = ((old / 1000 + 1) * 1000) as u64;
+    if t > next { t } else { next }
+}
+
 pub open spec fn good(u: User, by: Asserted, now: u64) -> bool {
     &&& u.passkeys.contains_key(by.cred)
     &&& u.passkeys[by.cred].public == by.public
@@ -185,7 +197,7 @@ pub open spec fn swept(asks: Map<u128, Ask>, now: u64) -> Map<u128, Ask> {
 pub open spec fn complete(u: User, items: Map<u128, (u64, Seq<u8>)>, wrapped: Map<u128, Seq<u8>>) -> bool {
     &&& items.dom() == u.items.dom()
     &&& wrapped.dom() == u.passkeys.dom()
-    &&& forall|i: u128| #[trigger] items.contains_key(i) ==> items[i].0 == u.items[i].rev
+    &&& forall|i: u128| #[trigger] items.contains_key(i) ==> same_second(items[i].0, u.items[i].rev)
 }
 
 pub open spec fn grant(uid: u128, dev: u128, u: User, now: u64, strong: Option<u64>) -> Resp {
@@ -197,9 +209,13 @@ pub open spec fn decide_op(u: User, c: Claims, op: Op, now: u64) -> (Change, Res
     let deny = (Change::Keep, Resp::Denied);
     match op {
         Op::Put { id, base, blob } => {
-            let cur = if u.items.contains_key(id) { Some(u.items[id].rev) } else { None };
-            if cur != base {
+            let old = u.items.contains_key(id);
+            let current = if old { base is Some && same_second(base->0, u.items[id].rev) } else { base is None };
+            let t = if old { beyond(u.items[id].rev, t) } else { t };
+            if !current {
                 (Change::Keep, Resp::Conflict)
+            } else if old && u.items[id].rev >= LIMIT {
+                deny
             } else {
                 (Change::One(Delta::Put { rev: t, id, item: Item { rev: t, blob } }), Resp::Rev(t))
             }
@@ -227,6 +243,7 @@ pub open spec fn decide_op(u: User, c: Claims, op: Op, now: u64) -> (Change, Res
         } else if !complete(u, items, wrapped) {
             (Change::Keep, Resp::Conflict)
         } else {
+            let t = beyond(u.rev, t);
             (
                 Change::Rotate {
                     rev: t,

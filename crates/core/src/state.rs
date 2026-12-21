@@ -431,22 +431,25 @@ impl User {
                 flat == items@.map_values(|v: (u64, Vec<u8>)| (v.0, v.1@)),
                 forall|j: int| 0 <= j < new.len() ==> items@.contains_key((#[trigger] new@[j]).0) && items@[new@[j].0]
                     == *new@[j].1,
-                forall|j: int| 0 <= j < i ==> (#[trigger] new@[j]).1.0 == self.items@[new@[j].0].rev,
+                forall|j: int| 0 <= j < i ==> model::same_second((#[trigger] new@[j]).1.0, self.items@[new@[j].0].rev),
             decreases new.len() - i,
         {
             let (id, v) = new[i];
             assert(items@.contains_key(new@[i as int].0));
             match self.items.get(id) {
-                Some(item) if item.rev == v.0 => {},
+                Some(item) if item.rev / 1000 == v.0 / 1000 => {},
                 _ => {
-                    assert(flat.contains_key(id) && flat[id].0 != self@.items[id].rev);
+                    assert(flat.contains_key(id) && !model::same_second(flat[id].0, self@.items[id].rev));
                     return false;
                 },
             }
             i += 1;
         }
         proof {
-            assert forall|k: u128| #[trigger] flat.contains_key(k) implies flat[k].0 == self@.items[k].rev by {
+            assert forall|k: u128| #[trigger] flat.contains_key(k) implies model::same_second(
+                flat[k].0,
+                self@.items[k].rev,
+            ) by {
                 crate::table::gather_from(unref(new@), k);
                 let j = choose|j: int| 0 <= j < new.len() && unref(new@)[j].0 == k && unref(new@)[j].1 == items@[k];
                 assert(new@[j].0 == k);
@@ -469,6 +472,16 @@ impl User {
         assert(views(u.asks@) =~= Map::empty());
         u
     }
+}
+
+fn beyond(old: u64, t: u64) -> (r: u64)
+    requires
+        old < LIMIT,
+    ensures
+        r == model::beyond(old, t),
+{
+    let next = (old / 1000 + 1) * 1000;
+    if t > next { t } else { next }
 }
 
 fn grant(uid: u128, dev: u128, u: &User, now: u64, strong: Option<u64>) -> (r: Resp)
@@ -543,20 +556,16 @@ impl User {
         }
         match op {
             Op::Put { id, base, blob } => {
-                let cur = match self.items.get(id) {
-                    Some(item) => Some(item.rev),
-                    None => None,
+                let t = match (self.items.get(id), base) {
+                    (Some(item), Some(base)) if base / 1000 == item.rev / 1000 => if item.rev < LIMIT {
+                        beyond(item.rev, t)
+                    } else {
+                        return (Vec::new(), Resp::Denied);
+                    },
+                    (None, None) => t,
+                    _ => return (Vec::new(), Resp::Conflict),
                 };
-                let same = match (cur, base) {
-                    (Some(a), Some(b)) => a == b,
-                    (None, None) => true,
-                    _ => false,
-                };
-                if same {
-                    (one(Delta::Put { rev: t, id, item: Item { rev: t, blob } }), Resp::Rev(t))
-                } else {
-                    (Vec::new(), Resp::Conflict)
-                }
+                (one(Delta::Put { rev: t, id, item: Item { rev: t, blob } }), Resp::Rev(t))
             },
             Op::Cut { id } => (one(Delta::Cut { rev: t, id }), Resp::Rev(t)),
             Op::Profile { profile } => (one(Delta::Profile { rev: t, profile }), Resp::Rev(t)),
@@ -583,6 +592,7 @@ impl User {
             } else if !self.complete(&items, &wrapped) {
                 (Vec::new(), Resp::Conflict)
             } else {
+                let t = beyond(self.rev, t);
                 (self.rotate(t, keys, items, wrapped), Resp::Rev(t))
             },
             Op::Leave => if fresh(c, now) {

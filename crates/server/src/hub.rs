@@ -101,7 +101,7 @@ fn text(m: &mut Vec<u8>, s: &str) {
 /// MessagePack timestamp, 64-bit form.
 fn time(m: &mut Vec<u8>, ms: u64) {
     m.extend([0xd7, 0xff]);
-    m.extend((ms % 1000 * 1_000_000 << 34 | ms / 1000).to_be_bytes());
+    m.extend((((ms % 1000 * 1_000_000) << 34) | (ms / 1000)).to_be_bytes());
 }
 
 /// SignalR puts a length in front of each binary message, seven bits to a byte.

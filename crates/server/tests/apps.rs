@@ -17,6 +17,7 @@ fn join_sign_in_and_sync() {
     assert_eq!(sync["profile"]["email"], "joe@example.org");
     assert_eq!(sync["profile"]["accountKeys"], account_keys());
     assert_eq!(sync["ciphers"], json!([]));
+    assert_eq!(sync["userDecryption"]["userKeyId"], "a1b2");
     assert_eq!(sync["userDecryption"]["webAuthnPrfOptions"][0]["credentialId"], option["CredentialId"]);
 }
 
@@ -34,7 +35,7 @@ fn an_invitation_makes_one_account() {
         let options = options.json();
         let key = Passkey::new(vec![0; 16]);
         let body = json!({
-            "invite": invite, "email": email, "accountKeys": account_keys(),
+            "invite": invite, "email": email, "keys": keys(),
             "passkey": new_passkey(&key, &options["options"]),
         });
         http.call("POST", "/api/join", &[], body.to_string().as_bytes())
@@ -185,6 +186,24 @@ fn items_change_only_from_their_latest_revision() {
     assert!(after["revisionDate"].as_str() > made["revisionDate"].as_str());
     assert_eq!(after["creationDate"], made["creationDate"]);
     assert_eq!(b.call("PUT", &path, cipher("2.blind|x|y")).status, 400, "does not say what it edits");
+}
+
+/// Extension 2026.11.2 sends the revision back without its fraction. That must neither refuse a good
+/// edit nor let a stale one through, however fast the edits come.
+#[test]
+fn a_revision_cut_to_seconds_still_names_one_version() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    let mut seen = app.call("POST", "/api/ciphers", cipher("2.0|x|y")).ok().json();
+    let path = format!("/api/ciphers/{}", seen["id"].as_str().unwrap());
+    for i in 1..5 {
+        let mut edit = cipher(&format!("2.{i}|x|y"));
+        edit["lastKnownRevisionDate"] = json!(format!("{}Z", &seen["revisionDate"].as_str().unwrap()[..19]));
+        let next = app.call("PUT", &path, edit.clone()).ok().json();
+        assert_eq!(app.call("PUT", &path, edit).status, 400, "stale within the same second");
+        seen = next;
+    }
 }
 
 #[test]
@@ -392,5 +411,37 @@ fn a_large_vault_reaches_a_slow_reader() {
     for _ in 0..3 {
         let sync = app.http.read().unwrap().ok().json();
         assert_eq!(sync["ciphers"].as_array().unwrap().len(), 3000);
+    }
+}
+
+#[test]
+fn a_change_is_pushed_with_its_revision() {
+    use std::io::Write;
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let (mut a, b) = (App::login(&s, &key, 1), App::login(&s, &key, 2));
+    let made = a.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json();
+    let id = made["id"].as_str().unwrap().to_owned();
+
+    let mut socket = Http::new(s.port);
+    let hello =
+        "upgrade: websocket\r\nconnection: upgrade\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+    let get = format!("GET /notifications/hub?access_token={} HTTP/1.1\r\n{hello}\r\n", b.token);
+    socket.stream.write_all(get.as_bytes()).unwrap();
+    assert_eq!(socket.read().unwrap().status, 101);
+
+    // edits this fast push the revision ahead of the clock
+    for favorite in [true, false, true] {
+        a.call("PUT", &format!("/api/ciphers/{id}/partial"), json!({"folderId": null, "favorite": favorite}))
+            .ok();
+        let revision = a.get(&format!("/api/ciphers/{id}"))["revisionDate"].as_str().unwrap().to_owned();
+        let frame = socket.frame();
+        let at = frame.windows(36).position(|w| w == id.as_bytes()).expect("names the item");
+        // timestamp after "RevisionDate": d7 ff, then nanoseconds and seconds
+        let time = &frame[at + 36 + 13 + 2..][..8];
+        let time = u64::from_be_bytes(time.try_into().unwrap());
+        let seconds = revision[17..19].parse::<u64>().unwrap();
+        assert_eq!((time >> 34) / 1_000_000, revision[20..23].parse::<u64>().unwrap());
+        assert_eq!((time & 0x3_ffff_ffff) % 60, seconds);
     }
 }

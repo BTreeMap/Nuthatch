@@ -206,19 +206,18 @@ struct Join<'a> {
     #[serde(borrow)]
     email: Cow<'a, str>,
     passkey: NewPasskey,
-    /// key pair, signing keys and signed state, all wrapped; stored and returned as sent
     #[serde(borrow)]
-    account_keys: &'a RawValue,
+    keys: &'a RawValue,
 }
 
 pub fn join(app: &mut App, body: &[u8]) -> Answer {
     let join: Join = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
     let (uid, until) = invited(app, &join.invite)?;
     let email = usable(app, &join.email)?;
-    AccountKeys::read(join.account_keys.get().as_bytes()).ok_or(UNREADABLE)?;
+    Keyring::read(join.keys.get().as_bytes()).ok_or(UNREADABLE)?;
     let (cred, passkey) = new_passkey(app, &join.passkey, uid)?;
     let profile = Profile { email: email.clone(), name: None, color: None, created: app.now }.bytes();
-    let keys = join.account_keys.get().as_bytes().to_vec();
+    let keys = join.keys.get().as_bytes().to_vec();
     match app.serve(Req::Join { uid, until, profile, keys, cred, passkey }) {
         Resp::Done => {
             app.emails.insert(email, uid);
@@ -228,7 +227,36 @@ pub fn join(app: &mut App, body: &[u8]) -> Answer {
     }
 }
 
-/// The parts of the stored account keys that older response fields repeat.
+/// `User::keys` in the core, as the account page sent it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Keyring<'a> {
+    /// names the vault key, so that an app can tell an old one
+    #[serde(borrow)]
+    user_key_id: Cow<'a, str>,
+    /// key pair, signing keys and signed state, all wrapped by the vault key; returned as sent
+    #[serde(borrow)]
+    account_keys: &'a RawValue,
+}
+
+impl<'a> Keyring<'a> {
+    fn read(b: &'a [u8]) -> Option<Self> {
+        let keyring: Self = serde_json::from_slice(b).ok()?;
+        serde_json::from_str::<AccountKeys>(keyring.account_keys.get()).ok()?;
+        Some(keyring)
+    }
+
+    fn of(u: &'a User) -> Self {
+        serde_json::from_slice(&u.keys).expect("checked when stored")
+    }
+
+    /// what older response fields repeat
+    fn pair(&self) -> KeyPair<'a> {
+        let keys: AccountKeys = serde_json::from_str(self.account_keys.get()).expect("checked when stored");
+        keys.public_key_encryption_key_pair
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AccountKeys<'a> {
@@ -250,16 +278,6 @@ struct KeyPair<'a> {
     wrapped_private_key: Cow<'a, str>,
     #[serde(borrow)]
     public_key: Cow<'a, str>,
-}
-
-impl<'a> AccountKeys<'a> {
-    fn read(b: &'a [u8]) -> Option<Self> {
-        serde_json::from_slice(b).ok()
-    }
-
-    fn of(u: &'a User) -> Self {
-        Self::read(&u.keys).expect("checked when stored")
-    }
 }
 
 // Signing in
@@ -363,7 +381,7 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
     };
 
     let u = app.user(&c)?;
-    let keys = AccountKeys::of(u);
+    let keys = Keyring::of(u);
     out.raw(r#"{"access_token":""#);
     put_token(app, &c, &g.client, out);
     out.raw(r#"","refresh_token":""#);
@@ -373,9 +391,10 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
     // apps insist on key-stretching settings even where no password exists
     out.raw(r#","Kdf":0,"KdfIterations":600000,"KdfMemory":null,"KdfParallelism":null"#);
     out.raw(r#","ForcePasswordReset":false,"ResetMasterPassword":false,"MasterPasswordPolicy":null"#);
-    out.raw(r#","PrivateKey":"#).text(&keys.public_key_encryption_key_pair.wrapped_private_key);
-    out.raw(r#","AccountKeys":"#).extend_from_slice(&u.keys);
-    out.raw(r#","UserDecryptionOptions":{"Object":"userDecryptionOptions","HasMasterPassword":false"#);
+    out.raw(r#","PrivateKey":"#).text(&keys.pair().wrapped_private_key);
+    out.raw(r#","AccountKeys":"#).raw(keys.account_keys.get());
+    out.raw(r#","UserDecryptionOptions":{"Object":"userDecryptionOptions","HasMasterPassword":false,"UserKeyId":"#);
+    out.text(&keys.user_key_id);
     // without this Android takes the account for one that still has to choose a password
     out.raw(r#","TrustedDeviceOption":{"HasAdminApproval":false,"HasLoginApprovingDevice":true,"HasManageResetPasswordPermission":false,"IsTdeOffboarding":false,"EncryptedPrivateKey":null,"EncryptedUserKey":null}"#);
     if let Some(p) = cred.and_then(|cred| u.passkeys.get(cred)) {
@@ -434,12 +453,12 @@ fn put_token(app: &App, c: &Claims, client: &str, out: &mut Vec<u8>) {
 // The account
 
 pub fn put_profile(u: &User, uid: u128, out: &mut Vec<u8>) {
-    let (p, keys) = (Profile::of(u), AccountKeys::of(u));
+    let (p, keys) = (Profile::of(u), Keyring::of(u));
     out.raw(r#"{"object":"profile","id":"#).id(uid);
     out.raw(r#","name":"#).maybe_text(p.name.as_deref()).raw(r#","email":"#).text(&p.email);
     out.raw(r#","emailVerified":true,"premium":true,"premiumFromOrganization":false,"culture":"en-US","twoFactorEnabled":false,"key":null"#);
-    out.raw(r#","privateKey":"#).text(&keys.public_key_encryption_key_pair.wrapped_private_key);
-    out.raw(r#","accountKeys":"#).extend_from_slice(&u.keys);
+    out.raw(r#","privateKey":"#).text(&keys.pair().wrapped_private_key);
+    out.raw(r#","accountKeys":"#).raw(keys.account_keys.get());
     // apps sign out when this changes, and so does the server
     out.raw(r#","securityStamp":"#).id(u128::from(u.epoch) + 1);
     out.raw(r#","avatarColor":"#).maybe_text(p.color.as_deref()).raw(r#","creationDate":"#).date(p.created);
@@ -467,16 +486,17 @@ pub fn set_profile(app: &mut App, c: &Claims, body: &[u8], avatar: bool, out: &m
     } else {
         p.name = sent.name.filter(|n| !n.is_empty())
     }
-    app.act(c, Op::Profile { profile: p.bytes() })?;
-    app.pushes.push(Push::vault(c, Topic::Vault, 0, app.now));
+    let rev = app.act(c, Op::Profile { profile: p.bytes() })?;
+    app.pushes.push(Push::vault(c, Topic::Vault, 0, rev));
     profile(app, c, out)
 }
 
 pub fn keys(app: &App, c: &Claims, out: &mut Vec<u8>) -> Answer {
     let u = app.user(c)?;
-    let pair = AccountKeys::of(u).public_key_encryption_key_pair;
+    let keys = Keyring::of(u);
+    let pair = keys.pair();
     out.raw(r#"{"object":"keys","key":null,"privateKey":"#).text(&pair.wrapped_private_key);
-    out.raw(r#","publicKey":"#).text(&pair.public_key).raw(r#","accountKeys":"#).extend_from_slice(&u.keys);
+    out.raw(r#","publicKey":"#).text(&pair.public_key).raw(r#","accountKeys":"#).raw(keys.account_keys.get());
     out.raw("}");
     Ok(())
 }
@@ -492,9 +512,8 @@ pub fn sync(app: &App, c: &Claims, domains: bool, out: &mut Vec<u8>) -> Answer {
     if domains {
         out.raw(DOMAINS);
     }
-    out.raw(
-        r#","userDecryption":{"object":"userDecryption","masterPasswordUnlock":null,"webAuthnPrfOptions":"#,
-    );
+    out.raw(r#","userDecryption":{"object":"userDecryption","masterPasswordUnlock":null,"userKeyId":"#);
+    out.text(&Keyring::of(u).user_key_id).raw(r#","webAuthnPrfOptions":"#);
     out.list(u.passkeys.pairs(), |out, (_, p)| {
         let (i, w): (PasskeyInfo, Wrapped) = (info(&p.info), info(&p.wrapped));
         out.raw(r#"{"encryptedPrivateKey":"#).text(&w.encrypted_private_key);

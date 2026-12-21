@@ -176,6 +176,24 @@ impl Http {
         }
     }
 
+    /// The next WebSocket frame's contents.
+    pub fn frame(&mut self) -> Vec<u8> {
+        loop {
+            if self.buf.len() > 4 {
+                let (head, len) = match self.buf[1] {
+                    126 => (4, usize::from(u16::from_be_bytes([self.buf[2], self.buf[3]]))),
+                    n => (2, usize::from(n)),
+                };
+                if self.buf.len() >= head + len {
+                    let body = self.buf[head..head + len].to_vec();
+                    self.buf.drain(..head + len);
+                    return body;
+                }
+            }
+            self.fill().unwrap();
+        }
+    }
+
     pub fn call(&mut self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Answer {
         self.send(method, path, headers, body);
         self.read().unwrap()
@@ -270,6 +288,10 @@ pub fn account_keys() -> Value {
     })
 }
 
+pub fn keys() -> Value {
+    json!({"userKeyId": "a1b2", "accountKeys": account_keys()})
+}
+
 /// A signed-in app.
 pub struct App {
     pub http: Http,
@@ -291,7 +313,7 @@ pub fn join(s: &Server, email: &str) -> Passkey {
     let options = http.call("POST", "/api/join/options", &[], body.as_bytes()).ok().json();
     let key = Passkey::new(B64.decode(options["options"]["user"]["id"].as_str().unwrap()).unwrap());
     let body = json!({
-        "invite": invite, "email": email, "accountKeys": account_keys(),
+        "invite": invite, "email": email, "keys": keys(),
         "passkey": new_passkey(&key, &options["options"]),
     });
     http.call("POST", "/api/join", &[], body.to_string().as_bytes()).ok();

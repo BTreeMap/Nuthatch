@@ -36,7 +36,7 @@ const KNOWN: [&str; 16] = [
 ];
 
 /// Members the server answers for, whatever an app sends.
-const OWNED: [&str; 18] = [
+const OWNED: [&str; 19] = [
     "id",
     "object",
     "organizationId",
@@ -50,6 +50,7 @@ const OWNED: [&str; 18] = [
     "attachments",
     "attachments2",
     "encryptedFor",
+    "encryptedByKeyId",
     "collectionIds",
     "edit",
     "viewPassword",
@@ -261,14 +262,13 @@ fn find<'a>(app: &'a App, c: &Claims, id: u128, kind: u8) -> Answer<&'a Item> {
 }
 
 /// Rewrites what the server owns about a cipher, on whatever revision it has now.
-fn change(app: &mut App, c: &Claims, id: u128, f: impl FnOnce(&mut Head)) -> Answer {
+fn change(app: &mut App, c: &Claims, id: u128, f: impl FnOnce(&mut Head)) -> Answer<u64> {
     let item = find(app, c, id, CIPHER)?;
     let (base, mut blob) = (item.rev, item.blob.clone());
     let mut head = Head::of(&blob).ok_or(NOT_FOUND)?;
     f(&mut head);
     blob[..HEAD].copy_from_slice(&head.bytes());
-    app.act(c, Op::Put { id, base: Some(base), blob })?;
-    Ok(())
+    app.act(c, Op::Put { id, base: Some(base), blob })
 }
 
 pub fn show(app: &App, c: &Claims, id: u128, out: &mut Vec<u8>) -> Answer {
@@ -282,16 +282,17 @@ pub fn show_folder(app: &App, c: &Claims, id: u128, out: &mut Vec<u8>) -> Answer
     Ok(())
 }
 
-fn told(app: &mut App, c: &Claims, topic: Topic, id: u128) {
-    app.pushes.push(Push::vault(c, topic, id, app.now));
+/// rev: what the change got. Apps skip news no newer than their own copy.
+fn told(app: &mut App, c: &Claims, topic: Topic, id: u128, rev: u64) {
+    app.pushes.push(Push::vault(c, topic, id, rev));
 }
 
 pub fn create(app: &mut App, c: &Claims, raw: &[u8]) -> Answer<u128> {
     let mut sent = Sent::read(raw)?;
     let id = App::id();
     sent.head.created = app.now;
-    app.act(c, Op::Put { id, base: None, blob: sent.blob() })?;
-    told(app, c, Topic::CipherCreated, id);
+    let rev = app.act(c, Op::Put { id, base: None, blob: sent.blob() })?;
+    told(app, c, Topic::CipherCreated, id, rev);
     Ok(id)
 }
 
@@ -302,8 +303,8 @@ pub fn update(app: &mut App, c: &Claims, id: u128, raw: &[u8]) -> Answer {
         Head { folder: sent.head.folder, favorite: sent.head.favorite, known: sent.head.known, ..old };
     // an edit that does not say what it started from cannot be checked
     let base = Some(sent.base.ok_or(STALE)?);
-    app.act(c, Op::Put { id, base, blob: sent.blob() })?;
-    told(app, c, Topic::CipherUpdated, id);
+    let rev = app.act(c, Op::Put { id, base, blob: sent.blob() })?;
+    told(app, c, Topic::CipherUpdated, id, rev);
     Ok(())
 }
 
@@ -319,8 +320,9 @@ pub enum Mark {
 
 pub fn mark(app: &mut App, c: &Claims, ids: &[u128], mark: Mark) -> Answer {
     let now = app.now;
+    let mut rev = now;
     for id in ids {
-        change(app, c, *id, |head| match mark {
+        rev = change(app, c, *id, |head| match mark {
             Mark::Trash => head.deleted = now,
             Mark::Restore => head.deleted = 0,
             Mark::Archive => head.archived = now,
@@ -330,20 +332,21 @@ pub fn mark(app: &mut App, c: &Claims, ids: &[u128], mark: Mark) -> Answer {
         })?;
     }
     match ids {
-        [id] => told(app, c, Topic::CipherUpdated, *id),
-        _ => told(app, c, Topic::Vault, 0),
+        [id] => told(app, c, Topic::CipherUpdated, *id, rev),
+        _ => told(app, c, Topic::Vault, 0, rev),
     }
     Ok(())
 }
 
 pub fn erase(app: &mut App, c: &Claims, ids: &[u128]) -> Answer {
+    let mut rev = app.now;
     for id in ids {
         find(app, c, *id, CIPHER)?;
-        app.act(c, Op::Cut { id: *id })?;
+        rev = app.act(c, Op::Cut { id: *id })?;
     }
     match ids {
-        [id] => told(app, c, Topic::CipherErased, *id),
-        _ => told(app, c, Topic::Vault, 0),
+        [id] => told(app, c, Topic::CipherErased, *id, rev),
+        _ => told(app, c, Topic::Vault, 0, rev),
     }
     Ok(())
 }
@@ -367,8 +370,8 @@ pub fn put_folder_name(app: &mut App, c: &Claims, id: Option<u128>, raw: &[u8]) 
     };
     let topic = if id.is_some() { Topic::FolderUpdated } else { Topic::FolderCreated };
     let id = id.unwrap_or_else(App::id);
-    app.act(c, Op::Put { id, base, blob })?;
-    told(app, c, topic, id);
+    let rev = app.act(c, Op::Put { id, base, blob })?;
+    told(app, c, topic, id, rev);
     Ok(id)
 }
 
@@ -381,8 +384,8 @@ pub fn erase_folder(app: &mut App, c: &Claims, id: u128) -> Answer {
     for cipher in inside {
         change(app, c, cipher, |head| head.folder = 0)?;
     }
-    app.act(c, Op::Cut { id })?;
-    told(app, c, Topic::FolderErased, id);
+    let rev = app.act(c, Op::Cut { id })?;
+    told(app, c, Topic::FolderErased, id, rev);
     Ok(())
 }
 
@@ -424,6 +427,6 @@ pub fn import(app: &mut App, c: &Claims, raw: &[u8]) -> Answer {
     for cipher in ciphers {
         app.act(c, Op::Put { id: App::id(), base: None, blob: cipher.blob() })?;
     }
-    told(app, c, Topic::Vault, 0);
+    told(app, c, Topic::Vault, 0, app.user(c)?.rev);
     Ok(())
 }

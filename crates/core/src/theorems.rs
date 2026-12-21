@@ -270,6 +270,20 @@ proof fn stale_put_refused(u: User, c: Claims, id: u128, b1: Seq<u8>, b2: Seq<u8
 {
 }
 
+/// Even cut to seconds, a revision names one version of an item: a changed item is in another second.
+proof fn seconds_name_versions(u: User, r: Req, now: u64, id: u128)
+    requires
+        forall|i: u128| #[trigger] u.items.contains_key(i) ==> u.items[i].rev <= u.rev,
+        u.items.contains_key(id),
+    ensures
+        ({
+            let v = effect(Some(u), decide(Some(u), r, now).0);
+            v is Some && v->0.items.contains_key(id) && v->0.items[id] != u.items[id] ==> v->0.items[id].rev / 1000
+                > u.items[id].rev / 1000
+        }),
+{
+}
+
 /// ... and the account's revision stays at or above every item's, so the above always applies.
 proof fn revisions_ordered(u: User, r: Req, now: u64)
     requires
