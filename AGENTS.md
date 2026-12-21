@@ -2,14 +2,14 @@
 
 Nuthatch = self-hosted Bitwarden server. Passkey only, personal vaults only. Rust core verified in Verus. Goal: rules that guard vault proved on code that runs.
 
-State: model and proofs only (`model/core.rs`). No server code.
+State: server, account page, extension test work. Not built: vault key rotation on page (core has it, proved), attachments. Not tried: phone, desktop, Firefox, Safari apps.
 
 ## Docs
 
 - README: users and operators, humanized prose, no implementation detail. This file: what next code change needs, caveman.
 - Docs and comments state current truth only. No history: no "was", "previously", "no longer", no decision dates, no story of how code got here. Git keeps history.
 - Line stays only while next change needs it. Settled or stale = delete. Change = edit line in place, never append correction.
-- README never claims proof beyond what `model/check.sh` checks. Model proof is not code proof; say which.
+- README never claims proof beyond what `scripts/check.sh` checks, nor app support beyond what ran.
 
 ## Principles
 
@@ -20,71 +20,109 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 3. Only passkey, device secret or approval makes session.
 4. Proof covers code that runs.
 5. Official apps work unmodified.
-6. Least code, least trust.
+6. Request costs little more than its system calls.
+7. Least code, least trust.
 
 ## 1. Server never holds key that opens vault
 
-- Vault items, wrapped keys, passkey key sets = opaque bytes. Server never parses or decrypts them.
-- PRF output never leaves browser. Build passkey JSON sent to server field by field.
-- No recovery code, no escrow, no operator bypass. Two passkeys at signup.
+- Vault items, wrapped keys, passkey key sets = opaque bytes. Server never decrypts them; reads only JSON member names of item to separate its own from app's.
+- PRF output never leaves browser. `vault.js` builds JSON sent to server field by field.
+- SDK makes account keys only through call that posts them. Page answers that call itself (`makeAccount`); only wrapped keys go on to `/api/join`.
+- Page policy: `default-src 'none'`, own files only. No third-party script, font, analytics.
+- No recovery code, no escrow, no operator bypass. Page asks for second passkey right after first.
 
 ## 2. Stored data never breaks
 
-- Storage = append-only checksummed log on ordinary filesystem, state in memory. Append and fsync before reply. Compaction writes new file, then renames.
-- Item revision = milliseconds, strictly increasing per user. Apps send back exact value; accept write only on exact match.
-- Rotation replaces all items and all passkey key sets in one step, or nothing.
+- One file, `nuthatch.log`: magic, blocks, synced zeros. Block = whole batch or absent. Format in `engine.rs`, records in `wire.rs`.
+- Permanent, add but never change: record tags and field order (`wire::fields`), first byte of item, `Head` layout, `KNOWN` order (`vault.rs`), public key first byte (`webauthn.rs`), field names of structs kept in `info`, `profile`, `keys`, `wrapped`.
+- Log holds deltas, not requests: code of `decide` may change, meaning of old delta may not.
+- Append, `fdatasync`, then answer. Any write error = process ends: state is ahead of disk.
+- Bad block with whole block after it = saved data damaged = refuse to start. Bad block at end = batch cut short, nobody was told; drop, rewrite file.
+- Versions of one item never share a second, account revision rises with every change. Some apps cut revision to seconds, so core compares seconds.
 
 ## 3. Only passkey, device secret or approval makes session
 
-- One record per device. No session table. Token names user, device, epoch, expiry. Epoch bump clears devices and approvals.
-- No password anywhere: no password grant, hint, KDF setting, TOTP. Device-approval login uses password grant's wire shape; its password field holds access code only.
-- Adding, removing passkeys and rotation need passkey assertion under two minutes old. Approved device alone cannot.
-- Request identity comes only from token verifier. Handlers never read user id from body or path.
+- One record per device. No session table. Token = 57 fixed bytes plus HMAC, third part of a JWT-shaped string; first two parts only for apps, server never reads them.
+- Token names user, device, epoch, expiry. Epoch bump clears devices and requests to join.
+- No password anywhere. Approved device signs in with password grant's wire shape; its password field holds access code only.
+- Adding, removing passkeys, rotation, deletion need passkey touch under two minutes old (`strong`). Approved device alone cannot.
+- Request identity comes only from `App::claims`. Handlers see vault only through `State::session`. Never take user id from body or path.
+- Challenges and invitations = signed statements, never stored. Challenge works once: passkey remembers newest it answered. Invitation holds account id, so it makes one account.
+- Unanswered requests to join live in memory only, at most 16 per user.
 
 ## 4. Proof covers code that runs
 
-- Core = one pure function `step(state, request, now, random)`. No clock, randomness or I/O inside. One writer.
-- Executable core `ensures` equality with model. No `assume`, no `admit`.
-- Trusted code (`external_body`, `assume_specification`) in named files only. Each entry = one line in proof doc saying what is believed.
-- Theorem states wanted property in own words. Never reuse predicate that code checks: proves nothing. `check.sh` exists to catch this.
-- New rule = new theorem plus broken variant in `check.sh`.
+- `decide` reads one user and answers, `alter` is only function that changes state, for requests and for log alike. Both proved equal to `model.rs`. No clock, randomness or I/O inside. One writer.
+- Theorems about model in `theorems.rs`. Theorem states wanted property in own words; never reuse predicate that code checks: proves nothing.
+- New rule = new theorem plus broken variant in `scripts/check.sh`.
+- No `assume`, no `admit`. `external_body` only in `crypto.rs`; what it believes stands at its top. `check.sh` enforces both.
+- Trusted outside proof: `webauthn.rs`, `disk.rs`, routing. Keep small; move rule into core when it guards vault.
 
 ## 5. Official apps work unmodified
 
-- Wire formats stay in shell, outside proof. App release changes shell, not core.
-- V2 account encryption only. Oldest app version 2026.10.1.
-- RP ID = exact vault hostname: extension derives it from server URL. Permanent; changing it locks every vault.
-- App behaviour claims need run against real app. Reading app source is not evidence.
+- App behaviour claims need run against real app. Reading app source is not evidence: released build differs from source tree.
+- `e2e/extension.mjs` = official extension in real Chromium behind TLS proxy. Run before claiming extension works. CI pins 2026.10.1, oldest supported app version.
+- Store item members server does not own exactly as sent, unknown kinds too. Members apps expect though absent = `KNOWN`, sent as null.
+- V2 account encryption only.
+- RP ID = exact hostname of `NUTHATCH_ORIGIN`: extension derives it from server URL. Permanent; changing it locks every vault.
+- 403 to signed-in app signs it out. Use only on page's own calls.
+- Push carries item's revision, never clock: apps skip news no newer than own copy.
 
-## 6. Least code, least trust
+## 6. Request costs little more than its system calls
 
-- Crypto = AWS-LC through `aws-lc-rs`, one module, nothing else calls it. MAC and hash = SHA-384 family.
+- One thread, one `epoll` loop (`net.rs`). Turn = read all, run all, one flush for all changes, send all. No locks, channels, async runtime.
+- No answer leaves before changes of its turn are synced. Nothing to sync = answer at once.
+- Bound = floor: bare loop with same bytes and same flush. `cargo bench` prints both. Judge change by `over` and `ratio`, on musl target.
+- Response body is written straight into connection's buffer, length patched after. One spare buffer kept by loop.
+- Work once per item at write, not per sync: item stored as ready JSON, cipher front = template.
+- Zeros synced ahead of log end: change overwrites, so one flush, not two.
+- Token check = one MAC, no JSON.
+- Allocator = mimalloc, Microsoft's bindings, on every target.
+
+## 7. Least code, least trust
+
+- Crypto = AWS-LC through `aws-lc-rs`, one module (`crypto.rs`), nothing else calls it. MAC and hash = SHA-384 family; SHA-256 and SHA-1 only where WebAuthn and WebSocket fix them.
+- `unsafe` forbidden in server crate.
 - Perimeter (mTLS, Cloudflare) stays outside: never read client certificate, never trust it. Proofs hold without it.
 - First check problem exists, then simplest design. Prefer deleting to adding. One implementation per concern. Abstraction only for second real use.
 - Comments rare: only what code cannot say. Files small, single-purpose.
 - Dependencies latest stable. Official actions pinned to `v{major}`. Other CI downloads pinned by version and SHA-256.
 - No outbound requests. No organizations, Send, emergency access, SSO, icons, admin web page. Operator work = CLI on host.
-- Account page (signup, passkeys, rotation) embedded in binary, uses Bitwarden's `sdk-internal` unmodified. SDK only there: server crates never depend on it.
+- Account page = plain HTML, CSS, two modules. No framework, no bundler. Bitwarden's `sdk-internal` unmodified, only there: server crates never depend on it.
 
 ## Licence
 
-- Nuthatch = MIT: source, binary, image, `Cargo.toml`, image label.
-- README caveat, one line, added with the page: "MIT licensed. The account page includes [Bitwarden's SDK](https://github.com/bitwarden/sdk-internal), which is GPL-3.0."
+- Nuthatch = MIT: source, binary, image, `Cargo.toml`. README caveat about SDK stays one line.
 
 ## Commands
 
 ```bash
-VERUS=/path/to/verus model/check.sh   # version in .github/workflows/quality-gate.yml
+cd web && npm ci && npm run build       # first: server embeds web/dist
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+scripts/check.sh                        # proofs; verus and cargo-verus on PATH, version in quality-gate.yml
+cargo bench --target x86_64-unknown-linux-musl
+npm ci --prefix e2e && node e2e/extension.mjs <unpacked extension>
 ```
 
 ## Layout
 
 | Path | Holds |
 |---|---|
-| `model/core.rs` | State, requests, `step`, theorems |
-| `model/check.sh` | Runs proofs, then broken variants that must fail |
+| `crates/core/src/model.rs` | State, requests, `decide`, `alter`, as mathematics |
+| `crates/core/src/theorems.rs` | What must hold of model |
+| `crates/core/src/state.rs` | State that runs, proved equal to model |
+| `crates/core/src/engine.rs` | State plus log: serve, seal block, snapshot, recover |
+| `crates/core/src/{wire,token,table,bytes}.rs` | Records, sealed statements, map, byte strings |
+| `crates/core/src/crypto.rs` | Trusted: AWS-LC |
+| `crates/server/src/net.rs` | Loop, connections, timeouts |
+| `crates/server/src/{http,hub,json,text}.rs` | HTTP, WebSocket and SignalR, JSON, ids and dates |
+| `crates/server/src/{api,account,vault,page}.rs` | Routes; accounts, sign-in, devices; items; page files |
+| `crates/server/src/{app,disk,webauthn}.rs` | What handlers share; log file; passkey responses |
+| `crates/server/tests` | Real binary over TCP, software passkey |
+| `web/src` | Account page; `vault.js` = keys, `page.js` = screens |
+| `e2e` | Official extension in Chromium |
 | `icon/mark.svg` | Icon source; `favicon.svg` = mark on tile |
-| `.github/workflows/quality-gate.yml` | Same check on every push and pull request; pins Verus |
 
 ## Commits and releases
 
