@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Proves the core, then removes one rule at a time from the model; each variant must fail.
+#   verus and cargo-verus must be on PATH (version in .github/workflows/quality-gate.yml)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+src=crates/core/src
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+bad=0
+
+cargo verus focus -p nuthatch-core --locked -- --triggers-mode silent 2>&1 | tee "$work/log" | grep '^error' || true
+grep -o 'verification results.*, 0 errors' "$work/log" || { tail -40 "$work/log"; exit 1; }
+
+# the model and its theorems alone
+printf 'pub mod model;\nmod theorems;\n' >"$work/lib.rs"
+cp $src/theorems.rs "$work"
+theorems() { verus --crate-type=lib --triggers-mode silent "$work/lib.rs" 2>&1; }
+
+without() { # name, rule, replacement
+    local model; model=$(<$src/model.rs)
+    [[ $model == *"$2"* ]] || { echo "STALE $1: rule not in model.rs"; bad=1; return; }
+    printf '%s\n' "${model/"$2"/"$3"}" >"$work/model.rs"
+    out=$(theorems) || true
+    # a proof must fail; a variant that does not compile shows nothing
+    if grep -qE 'verified, [1-9][0-9]* errors' <<<"$out"; then
+        echo "ok    without $1: $(grep -oE 'theorems.rs:[0-9]+' <<<"$out" | sed 's/.*://' | sort -un | while read -r n; do
+            head -n "$n" $src/theorems.rs | grep -oE '^proof fn [a-z_]+' | tail -1 | cut -c10-; done | sort -u | paste -sd' ')"
+    else
+        echo "FAIL  without $1"; bad=1
+    fi
+}
+
+cp $src/model.rs "$work"
+theorems | grep -q ', 0 errors' || { echo "FAIL  model alone"; exit 1; }
+
+without "single-use passkey response"  $'    &&& u.passkeys[by.cred].used < by.issued\n' ''
+without "passkey match"                $'    &&& u.passkeys[by.cred].public == by.public\n' ''
+without "passkey response lifetime"    $'    &&& now <= by.issued + TOUCH_LIFE\n' ''
+without "approval"                     $'    &&& u.asks[rq].key is Some\n' ''
+without "access code"                  $'    &&& u.asks[rq].code == code\n' ''
+without "single-use approval"          'asks: u.asks.remove(rq), ..u }' '..u }'
+without "refresh secret"               $'&& u.devices[dev].secret\n                        == secret' ''
+without "strength only from a passkey" 'grant(uid, dev, u, now, None))
+                    } else {
+                        deny
+                    },
+                    Req::Knock' 'grant(uid, dev, u, now, Some(now)))
+                    } else {
+                        deny
+                    },
+                    Req::Knock'
+without "recent passkey to add one"    'if fresh(c, now) && !u.passkeys' 'if !u.passkeys'
+without "recent passkey to rotate"     'if !fresh(c, now)' 'if false'
+without "recent passkey to leave"      'Op::Leave => if fresh(c, now)' 'Op::Leave => if true'
+without "last passkey rule"            ' && u.passkeys.dom().len() > 1' ''
+without "epoch check"                  'c.epoch == u.epoch && now' 'now'
+without "device check"                 ' && u.devices.contains_key(c.dev)' ''
+without "epoch step"                   '(u.epoch + 1) as u64' 'u.epoch'
+without "revision check"               'if cur != base' 'if false'
+without "rising revisions"             'if now > u.rev { now }' 'if true { now }'
+without "complete rotation"            $'    &&& wrapped.dom() == u.passkeys.dom()\n' ''
+without "invitation"                   'None => match r {
+                Req::Join { until, profile, keys, cred, passkey, .. } => if now < until' 'None => match r {
+                Req::Join { until, profile, keys, cred, passkey, .. } => if true'
+without "limit on asks"                ' || !room(u.asks, now)' ''
+exit $bad
