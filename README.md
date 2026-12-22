@@ -65,7 +65,7 @@ Versions before 2026.10.1 are not supported.
 
 ## Features
 
-All item types, folders, archive, trash, import and export work. Changes show at once in browser extensions and desktop apps. Phone apps show them at their next sync, because this server does not use the push services of Apple and Google. Accounts have Bitwarden's premium flag, which enables one-time codes and the health report in the apps. For the report, the app sends the first five characters of each password's SHA-1 hash to Have I Been Pwned.
+All item types, folders, archive, trash, import and export work. Changes show at once in open browser extensions and desktop apps. Phone apps show them at their next sync, because this server does not use the push services of Apple and Google. Accounts have Bitwarden's premium flag, which enables one-time codes and the health report in the apps. For the report, the app sends the first five characters of each password's SHA-1 hash to Have I Been Pwned.
 
 Exports ask for a verification code. The apps say it was emailed; the account page shows it instead. Items are deleted after 30 days in the trash.
 
@@ -89,16 +89,18 @@ To check the proofs, put Verus `0.2026.12.06.d8ac11a` on your `PATH` and run `sc
 
 ## Performance
 
-The image is a 4 MB download. The server runs one thread and holds the vaults in memory, about 4 MB plus their size. PostgreSQL has a change on disk before the app is told it is saved.
+The image is a 4 MB download. The server runs one thread and holds the vaults in memory: 6 MB in all when empty, 11 MB with 500 items. PostgreSQL has a change on disk before the app is told it is saved.
 
-The table shows server CPU time per request on a shared 2-core virtual machine. The baseline makes the same system calls and commits, and does nothing else.
+The table shows CPU time per request on a shared 2-core virtual machine, without PostgreSQL's own. The baseline makes the same system calls and commits, and does nothing else.
 
 | Request | Nuthatch | Baseline |
 |---|---|---|
-| Revision date | 7 µs | 5 µs |
-| Change an item | 40 µs | 31 µs |
-| Change an item, 64 clients at once | 12 µs | 6 µs |
-| Full sync of 500 items (580 KB) | 220 µs | 86 µs |
+| Revision date | 9 µs | 6 µs |
+| Change an item | 43 µs | 32 µs |
+| Change an item, 64 clients at once | 12 µs | 8 µs |
+| Full sync of 500 items (580 KB) | 250 µs | 110 µs |
+
+One change is saved in 0.16 ms, against 0.15 ms for the baseline.
 
 `cargo bench --target x86_64-unknown-linux-musl` runs these measurements, with `DATABASE_URL` set.
 
