@@ -1,4 +1,4 @@
-//! Statements this server signs for itself: access tokens, challenges, invitations.
+//! Statements this server signs for itself: access tokens, challenges, invitations, links to files.
 //!
 //! One fixed layout, 57 bytes and a 48-byte tag, so checking one is a MAC and no parsing.
 
@@ -21,6 +21,8 @@ const ACCESS: u8 = 1;
 const CHALLENGE: u8 = 2;
 
 const INVITATION: u8 = 3;
+
+const LINK: u8 = 4;
 
 #[derive(Clone, Copy)]
 struct Fields {
@@ -207,6 +209,32 @@ pub fn open_invitation(key: &Key, bytes: &[u8]) -> (r: Option<(u128, u64)>)
 {
     match open(key, bytes) {
         Some(f) if f.kind == INVITATION && f.b == 0 && f.x == 0 && f.z == 0 => Some((f.a, f.y)),
+        _ => None,
+    }
+}
+
+pub closed spec fn link_bytes(key: Seq<u8>, uid: u128, file: u128, until: u64) -> Seq<u8> {
+    sealed(key, Fields { kind: LINK, a: uid, b: file, x: 0, y: until, z: 0 })
+}
+
+/// Lets whoever holds it read one file: apps ask for it signed in, and follow it without their token.
+pub fn link(key: &Key, uid: u128, file: u128, until: u64) -> (out: Vec<u8>)
+    ensures
+        out@ == link_bytes(key@, uid, file, until),
+{
+    seal(key, Fields { kind: LINK, a: uid, b: file, x: 0, y: until, z: 0 })
+}
+
+/// Whose file, which, and until when.
+pub fn open_link(key: &Key, bytes: &[u8]) -> (r: Option<(u128, u128, u64)>)
+    ensures
+        match r {
+            Some((uid, file, until)) => bytes@ == link_bytes(key@, uid, file, until),
+            None => true,
+        },
+{
+    match open(key, bytes) {
+        Some(f) if f.kind == LINK && f.x == 0 && f.z == 0 => Some((f.a, f.b, f.y)),
         _ => None,
     }
 }
