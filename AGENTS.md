@@ -2,7 +2,7 @@
 
 Nuthatch = self-hosted Bitwarden server. Passkey only, personal vaults only. Rust core verified in Verus. Goal: rules that guard vault proved on code that runs.
 
-State: server, account page work. Tests run official Chromium extension and Linux desktop app. Not built: vault key rotation on page (core has it, proved), attachments. Not tried: phones, Firefox, Safari, desktop on macOS and Windows.
+State: server, account page work. Tests run official Chromium extension and Linux desktop app. Tried by hand: Android. Not built: vault key rotation on page (core has it, proved), attachments. Not tried: iOS, Firefox, Safari, desktop on macOS and Windows.
 
 ## Docs
 
@@ -69,6 +69,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - `e2e` = person's main paths in official extension and desktop app, behind TLS proxy. New path = new step there. Run before claiming app works. CI pins 2026.10.1, oldest supported app version. Apps reach this machine only: Bitwarden's live flags change their screens. Flake = find cause, may be server's. Never job retry or bigger sleep. Reproduce: 3 runs at once.
 - Hide what server lacks: apps obey policies of an accepted organization and show it nowhere (`POLICY_HOLDER`). No PIN where passkey signs in; PIN stays where sign-in needs approval. Not hidden = 400 with one sentence, app shows it. Policy or flag needs run in each app it goes to.
 - Premium always on. `creationDate` stays old: young account = setup cards and extra requests.
+- Android opens vault after approval only when token answer has `Key`, and as trusted device would ask for approval after every lock: it gets `KeyConnectorOption` instead. Apps differ in case of request names: Bitwarden's server ignores it.
 - Export needs code that Bitwarden emails. Page shows it. Made from time and user, never stored; guards nothing on server.
 - Apps promise trash is emptied after 30 days: sync does it.
 - Store item members server does not own exactly as sent, unknown kinds too. Members apps expect though absent = `KNOWN`, sent as null.

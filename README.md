@@ -48,20 +48,24 @@ The connection to PostgreSQL is not encrypted, so keep the two on one host or a 
 
 Choose **Self-hosted** on the login screen of the app and enter the server's URL. In the extension for Chrome, Edge and other Chromium browsers, choose **Log in with passkey**.
 
-In any other app, enter your email address and choose **Log in with device**. Then sign in to the account page at the server's URL and approve the request. Both screens show the same five words; if they differ, deny the request.
+In any other app, enter your email address and choose **Log in with device**. Then approve the request on the account page at the server's URL, or in the settings of an app that is signed in, under pending requests. Both screens show the same five words; if they differ, deny the request.
+
+In these apps, set up a PIN or biometrics next. Without one, an app signs out when it restarts and needs approval again. On Android, also change the session timeout action to **Lock**.
 
 | App | Status |
 |---|---|
 | Chromium extension 2026.10.1 | Tested on every change |
 | Linux desktop app 2026.10.1 | Tested on every change |
 | Chromium extension 2026.11.2 | Tested by hand. The item list sometimes keeps loading after sign-in; **Sync now** in the settings fixes it |
-| Firefox and Safari extensions, macOS and Windows desktop apps, iOS, Android | Not tested |
+| Android 2026.12.0 (F-Droid build) | Tested by hand in an emulator |
+| iOS 2026.12.0 | Not run. The app's code for reading responses accepts every response of this server |
+| Firefox and Safari extensions, macOS and Windows desktop apps | Not tested |
 
 Versions before 2026.10.1 are not supported.
 
 ## Features
 
-All item types, folders, archive, trash, import, export and live sync work. Accounts have Bitwarden's premium flag, which enables one-time codes and the health report in the apps. For the report, the app sends the first five characters of each password's SHA-1 hash to Have I Been Pwned.
+All item types, folders, archive, trash, import and export work. Changes show at once in browser extensions and desktop apps. Phone apps show them at their next sync, because this server does not use the push services of Apple and Google. Accounts have Bitwarden's premium flag, which enables one-time codes and the health report in the apps. For the report, the app sends the first five characters of each password's SHA-1 hash to Have I Been Pwned.
 
 Exports ask for a verification code. The apps say it was emailed; the account page shows it instead. Items are deleted after 30 days in the trash.
 
