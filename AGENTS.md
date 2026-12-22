@@ -2,13 +2,14 @@
 
 Nuthatch = self-hosted Bitwarden server. Passkey only, personal vaults only. Rust core verified in Verus. Goal: rules that guard vault proved on code that runs.
 
-State: server, account page, extension test work. Not built: vault key rotation on page (core has it, proved), attachments. Not tried: phone, desktop, Firefox, Safari apps.
+State: server, account page work. Tests run official Chromium extension and Linux desktop app. Not built: vault key rotation on page (core has it, proved), attachments. Not tried: phones, Firefox, Safari, desktop on macOS and Windows.
 
 ## Docs
 
 - README: users and operators, humanized prose, no implementation detail. This file: what next code change needs, caveman.
 - Docs and comments state current truth only. No history: no "was", "previously", "no longer", no decision dates, no story of how code got here. Git keeps history.
 - Line stays only while next change needs it. Settled or stale = delete. Change = edit line in place, never append correction.
+- Text a person sees (page, refusals, CLI, README) = plain, exact, short: what is so, then what to do. No comfort, no picture, no praise. One name per thing: passkey, account, vault, item, device, sign in. Refusals show inside apps: one sentence.
 - README never claims proof beyond what `scripts/check.sh` checks, nor app support beyond what ran.
 
 ## Principles
@@ -63,7 +64,11 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 ## 5. Official apps work unmodified
 
 - App behaviour claims need run against real app. Reading app source is not evidence: released build differs from source tree.
-- `e2e/extension.mjs` = official extension in real Chromium behind TLS proxy. Run before claiming extension works. CI pins 2026.10.1, oldest supported app version. Browser reaches own server only: Bitwarden's live flags change its screens. Flake = find cause. Never job retry or bigger sleep. Reproduce: 3 runs at once.
+- `e2e` = person's main paths in official extension and desktop app, behind TLS proxy. New path = new step there. Run before claiming app works. CI pins 2026.10.1, oldest supported app version. Apps reach this machine only: Bitwarden's live flags change their screens. Flake = find cause, may be server's. Never job retry or bigger sleep. Reproduce: 3 runs at once.
+- Hide what server lacks: apps obey policies of an accepted organization and show it nowhere (`POLICY_HOLDER`). No PIN where passkey signs in; PIN stays where sign-in needs approval. Not hidden = 400 with one sentence, app shows it. Policy or flag needs run in each app it goes to.
+- Premium always on. `creationDate` stays old: young account = setup cards and extra requests.
+- Export needs code that Bitwarden emails. Page shows it. Made from time and user, never stored; guards nothing on server.
+- Apps promise trash is emptied after 30 days: sync does it.
 - Store item members server does not own exactly as sent, unknown kinds too. Members apps expect though absent = `KNOWN`, sent as null.
 - V2 account encryption only.
 - RP ID = exact hostname of `NUTHATCH_ORIGIN`: extension derives it from server URL. Permanent; changing it locks every vault.
@@ -72,7 +77,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 
 ## 6. Request costs little more than its system calls
 
-- One thread, one `epoll` loop (`net.rs`). Turn = read all, run all, one flush for all changes, send all. No locks, channels, async runtime.
+- One thread, one `epoll` loop (`net.rs`). Turn = read all, run all, one flush for all changes, send all, then close dead sockets. No locks, channels, async runtime.
 - No answer leaves before changes of its turn are synced. Nothing to sync = answer at once.
 - Bound = floor: bare loop with same bytes and same flush. `cargo bench` prints both. Judge change by `over` and `ratio`, on musl target.
 - Two builds: `NUTHATCH=<binary> cargo bench`, ABBA order, compare best and range.
@@ -86,11 +91,11 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 
 - Crypto = AWS-LC through `aws-lc-rs`, one module (`crypto.rs`), nothing else calls it. MAC and hash = SHA-384 family; SHA-256 and SHA-1 only where WebAuthn and WebSocket fix them.
 - `unsafe` forbidden in server crate.
-- Perimeter (mTLS, Cloudflare) stays outside: never read client certificate, never trust it. Proofs hold without it.
+- Plain HTTP/1.1. TLS, client certificates = proxy's work: no TLS library, never trust what proxy checked. Proofs hold without it.
 - First check problem exists, then simplest design. Prefer deleting to adding. One implementation per concern. Abstraction only for second real use.
 - Comments rare: only what code cannot say. Files small, single-purpose.
 - Dependencies latest stable. Official actions pinned to `v{major}`. Other CI downloads pinned by version and SHA-256.
-- No outbound requests. No organizations, Send, emergency access, SSO, icons, admin web page. Operator work = CLI on host.
+- No outbound requests. No organizations, Send, emergency access, SSO, website icons (one globe for all), admin web page. Operator work = CLI on host.
 - Account page = plain HTML, CSS, two modules. No framework, no bundler. Bitwarden's `sdk-internal` unmodified, only there: server crates never depend on it.
 
 ## Licence
@@ -105,7 +110,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 scripts/check.sh                        # proofs; verus and cargo-verus on PATH, version in quality-gate.yml
 cargo bench --target x86_64-unknown-linux-musl
-npm ci --prefix e2e && node e2e/extension.mjs <unpacked extension>
+npm ci --prefix e2e
+EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concurrency=2 e2e/*.test.mjs
 ```
 
 ## Layout
@@ -124,7 +130,7 @@ npm ci --prefix e2e && node e2e/extension.mjs <unpacked extension>
 | `crates/server/src/{app,disk,webauthn}.rs` | What handlers share; log file; passkey responses |
 | `crates/server/tests` | Real binary over TCP, software passkey |
 | `web/src` | Account page; `vault.js` = keys, `page.js` = screens |
-| `e2e` | Official extension in Chromium |
+| `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser |
 | `icon/mark.svg` | Icon source; `favicon.svg` = mark on tile |
 
 ## Commits and releases
