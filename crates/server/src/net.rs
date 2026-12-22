@@ -8,7 +8,7 @@ use crate::api::{self, Next};
 use crate::app::App;
 use crate::db::Db;
 use crate::http::{MAX_OPEN_BODY, Parsed, Reply, parse};
-use crate::hub::{self, Push, Seat};
+use crate::hub::{self, Push, Seat, Socket};
 use crate::page;
 use anyhow::{Context, Result};
 use rustix::buffer::spare_capacity;
@@ -51,7 +51,8 @@ struct Conn {
     blocked: bool,
     /// told to go on sending a body
     continued: bool,
-    seat: Option<Seat>,
+    /// for live updates, once it is no longer one for requests
+    socket: Option<Socket>,
     /// seconds: last sign of life, start of the request being read, last ping
     seen: u64,
     began: Option<u64>,
@@ -203,7 +204,7 @@ impl Loop {
                 last: false,
                 blocked: false,
                 continued: false,
-                seat: None,
+                socket: None,
                 seen: time,
                 began: None,
                 pinged: time,
@@ -245,8 +246,8 @@ impl Loop {
         let Some(conn) = self.conns.get_mut(i).and_then(Option::as_mut) else {
             return;
         };
-        if conn.seat.is_some() {
-            match hub::receive(&mut conn.input, &mut conn.output) {
+        if let Some(socket) = &mut conn.socket {
+            match hub::receive(socket, time, &mut conn.input, &mut conn.output) {
                 Ok(n) => drop(conn.input.drain(..n)),
                 Err(()) => conn.last = true,
             }
@@ -257,7 +258,7 @@ impl Loop {
             conn.output = std::mem::take(&mut self.spare);
         }
         let mut used = 0;
-        while used < conn.input.len() && !conn.last && conn.seat.is_none() {
+        while used < conn.input.len() && !conn.last && conn.socket.is_none() {
             match parse(&conn.input[used..]) {
                 Parsed::Whole(r, n) => {
                     self.app.about = None;
@@ -265,7 +266,7 @@ impl Loop {
                     if !page::serve(&r, &mut re) {
                         if let Next::Socket(seat) = api::route(&mut self.app, &r, &mut re) {
                             page::upgrade(&mut re, &hub::accept(r.headers.socket_key));
-                            conn.seat = Some(seat);
+                            conn.socket = Some(Socket::new(seat));
                             conn.pinged = time;
                         }
                         conn.hold = conn.hold.max(self.app.settled(self.app.about));
@@ -367,9 +368,10 @@ impl Loop {
             let mut frame = None;
             for (i, conn) in self.conns.iter_mut().enumerate() {
                 if let Some(conn) = conn
-                    && conn.seat.as_ref().is_some_and(|seat| push.reaches(seat))
+                    && let Some(socket) = &mut conn.socket
+                    && push.reaches(&socket.seat)
                 {
-                    conn.output.extend_from_slice(frame.get_or_insert_with(|| push.frame()));
+                    socket.tell(&push, frame.get_or_insert_with(|| push.frame()), &mut conn.output);
                     self.ready.push(i);
                 }
             }
@@ -382,7 +384,7 @@ impl Loop {
             let Some(conn) = &mut self.conns[i] else {
                 continue;
             };
-            let gone = match &conn.seat {
+            let gone = match conn.socket.as_ref().map(|socket| &socket.seat) {
                 None => time > conn.seen + IDLE || conn.began.is_some_and(|began| time > began + REQUEST),
                 // a socket outlives its hour-long token, not its device
                 Some(Seat::User(c)) => {
@@ -395,10 +397,17 @@ impl Loop {
             };
             if gone {
                 self.close(i);
-            } else if conn.seat.is_some() && !conn.blocked && time >= conn.pinged + PING {
-                conn.pinged = time;
-                conn.output.extend_from_slice(&hub::ping());
-                self.flush(i);
+            } else if let Some(socket) = &mut conn.socket
+                && !conn.blocked
+            {
+                socket.answer_at(time, &mut conn.output);
+                if time >= conn.pinged + PING {
+                    conn.pinged = time;
+                    conn.output.extend_from_slice(&hub::ping());
+                }
+                if !conn.output.is_empty() {
+                    self.flush(i);
+                }
             }
         }
     }
