@@ -421,7 +421,7 @@ fn bad_tokens_and_large_bodies_are_refused() {
     assert_eq!(app.call("GET", "/api/sync", Value::Null).status, 401);
 
     let mut http = Http::new(s.port);
-    http.send("POST", "/api/ciphers/import", &[], &[]);
+    http.send("POST", "/api/ciphers/import", &[], &[]).unwrap();
     assert_eq!(http.read().unwrap().status, 401);
     use std::io::Write;
     http.stream.write_all(b"POST /api/ciphers/import HTTP/1.1\r\ncontent-length: 9000000\r\n\r\n").unwrap();
@@ -433,8 +433,8 @@ fn pipelined_requests_are_answered_in_order() {
     let s = Server::start();
     let mut http = Http::new(s.port);
     for _ in 0..20 {
-        http.send("GET", "/api/config", &[], b"");
-        http.send("GET", "/api/nowhere", &[], b"");
+        http.send("GET", "/api/config", &[], b"").unwrap();
+        http.send("GET", "/api/nowhere", &[], b"").unwrap();
     }
     for _ in 0..20 {
         assert_eq!(http.read().unwrap().status, 200);
@@ -457,7 +457,7 @@ fn a_large_vault_reaches_a_slow_reader() {
     .ok();
     let bearer = format!("Bearer {}", app.token);
     for _ in 0..3 {
-        app.http.send("GET", "/api/sync", &[("authorization", &bearer)], b"");
+        app.http.send("GET", "/api/sync", &[("authorization", &bearer)], b"").unwrap();
     }
     std::thread::sleep(std::time::Duration::from_millis(300));
     // the server is not stuck on it

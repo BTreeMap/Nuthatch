@@ -65,7 +65,7 @@ fn query<'a>(r: &Request<'a>, name: &str) -> Option<std::borrow::Cow<'a, str>> {
     form_urlencoded::parse(r.query.as_bytes()).find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v)
 }
 
-fn socket(app: &App, r: &Request, rest: &[&str]) -> Answer<Seat> {
+fn socket(app: &mut App, r: &Request, rest: &[&str]) -> Answer<Seat> {
     if r.headers.socket_key.is_empty() {
         return Err(UNREADABLE);
     }
@@ -73,6 +73,7 @@ fn socket(app: &App, r: &Request, rest: &[&str]) -> Answer<Seat> {
         ["hub"] => {
             let given = query(r, "access_token");
             let c = app.claims(given.as_deref().map_or(r.headers.token, str::as_bytes))?;
+            app.about = Some(c.uid);
             app.user(&c)?;
             Ok(Seat::User(c))
         }
@@ -191,6 +192,7 @@ fn api(app: &mut App, r: &Request, rest: &[&str], re: &mut Reply) -> Answer {
     }
 
     let c = app.claims(r.headers.token)?;
+    app.about = Some(c.uid);
     app.user(&c)?;
     match (r.method, rest) {
         (Get, ["accounts", "revision-date"]) => {

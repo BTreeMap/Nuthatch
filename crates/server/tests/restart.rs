@@ -5,7 +5,8 @@ mod common;
 use aws_lc_rs::digest::{SHA384, digest};
 use common::*;
 use serde_json::{Value, json};
-use std::os::unix::fs::FileExt;
+use std::sync::Mutex;
+use std::time::Duration;
 
 fn sorted(mut sync: Value) -> Value {
     for list in ["ciphers", "folders"] {
@@ -38,29 +39,71 @@ fn everything_answered_survives_a_kill() {
     }
 }
 
-#[test]
-fn a_write_cut_short_is_dropped_and_the_rest_kept() {
+/// Eight apps write as fast as they can until `end` stops the server; then everything answered must be there.
+fn end_while_writing(end: fn(&mut Server)) {
     let mut s = Server::start();
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
-    app.call("POST", "/api/ciphers", cipher("2.kept|x|y")).ok();
+    for round in 0..3 {
+        let apps: Vec<_> = (0..8).map(|n| App::login(&s, &key, 10 + n)).collect();
+        let answered = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for (n, mut app) in apps.into_iter().enumerate() {
+                let answered = &answered;
+                scope.spawn(move || {
+                    for i in 0.. {
+                        let name = format!("2.{round} {n} {i}|x|y");
+                        match app.try_call("POST", "/api/ciphers", cipher(&name)) {
+                            Ok(a) => assert_eq!(a.status, 200),
+                            Err(_) => break,
+                        }
+                        answered.lock().unwrap().push(name);
+                    }
+                });
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            end(&mut s);
+        });
+        s.boot();
+        app.reconnect(&s);
+        let sync = app.sync();
+        let kept: std::collections::HashSet<_> =
+            sync["ciphers"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+        let answered = answered.into_inner().unwrap();
+        assert!(answered.len() > 50, "only {} answers", answered.len());
+        assert!(answered.iter().all(|name| kept.contains(name.as_str())));
+    }
+}
+
+#[test]
+fn everything_answered_survives_a_kill_while_writing() {
+    end_while_writing(Server::kill);
+}
+
+#[test]
+fn everything_answered_survives_the_loss_of_the_database() {
+    end_while_writing(|s| {
+        s.sql("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'nuthatch' AND pid <> pg_backend_pid()");
+        assert!(s.ended().contains("cannot save changes"));
+    });
+}
+
+#[test]
+fn a_second_server_takes_over_when_the_first_stops() {
+    let mut s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    let second = s.spawn();
+    for i in 0..20 {
+        app.call("POST", "/api/ciphers", cipher(&format!("2.{i}|x|y"))).ok();
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let before = sorted(app.sync());
-    app.call("POST", "/api/ciphers", cipher("2.torn|x|y")).ok();
+    assert!(std::net::TcpStream::connect(("127.0.0.1", second.1)).is_err(), "it waits");
     s.kill();
-    // damage the end of the last block, as if its last sector never landed
-    let bytes = std::fs::read(s.log()).unwrap();
-    let end = bytes.iter().rposition(|b| *b != 0).unwrap();
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(s.log())
-        .unwrap()
-        .write_all_at(&[0; 40], end as u64 - 39)
-        .unwrap();
-    s.boot();
+    s.adopt(second).unwrap();
     app.reconnect(&s);
     assert_eq!(sorted(app.sync()), before);
-    s.kill();
-    s.boot();
 }
 
 #[test]
@@ -72,15 +115,30 @@ fn damage_to_saved_data_stops_the_server() {
         app.call("POST", "/api/ciphers", cipher(&format!("2.{i}|x|y"))).ok();
     }
     s.kill();
-    let file = std::fs::OpenOptions::new().read(true).write(true).open(s.log()).unwrap();
-    let mut b = [0];
-    file.read_exact_at(&mut b, 200).unwrap();
-    file.write_all_at(&[b[0] ^ 1], 200).unwrap();
-    let error = s.try_boot().unwrap_err();
-    assert!(error.contains("is corrupt at byte"), "{error}");
-
-    std::fs::write(s.log(), b"something else entirely").unwrap();
-    assert!(s.try_boot().unwrap_err().contains("is not a Nuthatch log"));
+    let mut fails = |change: &str, undo: &str, says: &str| {
+        s.sql(change);
+        let error = s.try_boot().unwrap_err();
+        assert!(error.contains(says), "{error}");
+        s.sql(undo);
+    };
+    fails(
+        "UPDATE nuthatch_log SET block = set_bit(block, 800, 1 - get_bit(block, 800)) WHERE at = 16",
+        "UPDATE nuthatch_log SET block = set_bit(block, 800, 1 - get_bit(block, 800)) WHERE at = 16",
+        "is damaged at offset 16.",
+    );
+    fails(
+        "WITH gone AS (DELETE FROM nuthatch_log WHERE at = (SELECT at FROM nuthatch_log ORDER BY at OFFSET 3 LIMIT 1) RETURNING *) SELECT * INTO gone FROM gone",
+        "INSERT INTO nuthatch_log SELECT * FROM gone",
+        "is damaged at offset",
+    );
+    fails(
+        "UPDATE nuthatch_log SET block = 'something else' WHERE at = 0",
+        "UPDATE nuthatch_log SET block = 'NUTHATCH log 1' || '\\x0a00'::bytea WHERE at = 0",
+        "has an unknown version",
+    );
+    s.boot();
+    app.reconnect(&s);
+    assert_eq!(app.sync()["ciphers"].as_array().unwrap().len(), 5);
 }
 
 #[test]
@@ -94,7 +152,8 @@ fn the_log_is_rewritten_when_mostly_garbage() {
     for _ in 0..200 {
         app.call("PUT", &format!("{path}/partial"), json!({"folderId": null, "favorite": true})).ok();
     }
-    let size = std::fs::metadata(s.log()).unwrap().len();
+    let size = &s.sql("SELECT sum(length(block))::bigint FROM nuthatch_log")[0][0];
+    let size = i64::from_be_bytes(size[..].try_into().unwrap());
     assert!(size < 20 << 20, "40 MB written, {size} bytes kept");
     let before = app.sync();
     s.kill();
@@ -103,24 +162,65 @@ fn the_log_is_rewritten_when_mostly_garbage() {
     assert_eq!(app.sync(), before);
 }
 
+#[test]
+fn a_dump_is_whole_whatever_the_server_does_meanwhile() {
+    let mut s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    let big = "x".repeat(200_000);
+    let made = app.call("POST", "/api/ciphers", cipher(&format!("2.{big}|x|y"))).ok().json();
+    let before = app.sync();
+    // what pg_dump does: one snapshot, then the rows
+    let mut dump = database(&s.database);
+    dump.rows("BEGIN ISOLATION LEVEL REPEATABLE READ").unwrap();
+    let count = |rows: Vec<Vec<bytes::Bytes>>| i64::from_be_bytes(rows[0][0][..].try_into().unwrap());
+    let rows = count(dump.rows("SELECT count(*) FROM nuthatch_log").unwrap());
+    let path = format!("/api/ciphers/{}/partial", made["id"].as_str().unwrap());
+    let mut most = 0;
+    for _ in 0..60 {
+        app.call("PUT", &path, json!({"folderId": null, "favorite": true})).ok();
+        let now = count(s.sql("SELECT count(*) FROM nuthatch_log"));
+        if now < most {
+            most = 0;
+            break;
+        }
+        most = now;
+    }
+    assert_eq!(most, 0, "the log was rewritten");
+    let dumped = dump.rows("SELECT at, block FROM nuthatch_log").unwrap();
+    assert_eq!(dumped.len() as i64, rows);
+
+    s.kill();
+    let mut db = database(&s.database);
+    db.rows("DELETE FROM nuthatch_log").unwrap();
+    db.prepare("put", "INSERT INTO nuthatch_log VALUES ($1, $2)").unwrap();
+    for row in dumped {
+        db.bind("put", &[&[&row[0]], &[&row[1]]]).unwrap();
+    }
+    db.sync().unwrap();
+    db.finish().unwrap();
+    s.boot();
+    app.reconnect(&s);
+    assert_eq!(app.sync(), before);
+}
+
 /// Puts other bytes of the same length in the log, with checksums to match.
 fn edit_log(s: &Server, from: &[u8], to: &[u8]) -> usize {
-    let mut log = std::fs::read(s.log()).unwrap();
-    let (mut at, mut edits) = (16, 0);
-    while log[at..at + 48] != [0; 48] {
-        let len = u64::from_le_bytes(log[at + 56..at + 64].try_into().unwrap()) as usize;
-        let end = at + 64 + len;
-        for i in at + 64..=end - from.len() {
-            if log[i..].starts_with(from) {
-                log[i..i + to.len()].copy_from_slice(to);
-                edits += 1;
-            }
+    let mut db = database(&s.database);
+    db.prepare("put", "UPDATE nuthatch_log SET block = $2 WHERE at = $1").unwrap();
+    let mut edits = 0;
+    for row in db.rows("SELECT at, block FROM nuthatch_log WHERE at > 0").unwrap() {
+        let mut block = row[1].to_vec();
+        while let Some(i) = block.windows(from.len()).position(|w| w == from) {
+            block[i..i + to.len()].copy_from_slice(to);
+            edits += 1;
         }
-        let tag = digest(&SHA384, &log[at + 48..end]);
-        log[at..at + 48].copy_from_slice(tag.as_ref());
-        at = end;
+        let tag = digest(&SHA384, &block[48..]);
+        block[..48].copy_from_slice(tag.as_ref());
+        db.bind("put", &[&[&row[0]], &[&block]]).unwrap();
+        db.sync().unwrap();
+        db.finish().unwrap();
     }
-    std::fs::write(s.log(), log).unwrap();
     edits
 }
 
@@ -171,15 +271,4 @@ fn the_trash_is_emptied_after_30_days() {
         s.boot();
         app.reconnect(&s);
     }
-}
-
-#[test]
-fn one_server_per_directory() {
-    let s = Server::start();
-    let mut second = Server::start();
-    second.kill();
-    let own = std::mem::replace(&mut second.dir, s.dir.clone());
-    let error = second.try_boot().unwrap_err();
-    second.dir = own;
-    assert!(error.contains("another server is using"), "{error}");
 }

@@ -10,10 +10,14 @@ repository.workspace = true
 [dependencies]
 anyhow = "1"
 base64 = "0.23"
+bytes = "1"
+fallible-iterator = "0.2"
 form_urlencoded = "1"
 httparse = "1"
 mimalloc = { git = "https://github.com/microsoft/mimalloc", tag = "v3.7.2" }
 nuthatch-core = { path = "../core" }
+percent-encoding = "2"
+postgres-protocol = "0.6"
 rustix = { version = "1", features = ["event", "fs", "net"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

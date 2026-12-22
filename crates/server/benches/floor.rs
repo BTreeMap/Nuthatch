@@ -1,9 +1,9 @@
 //! Server CPU per request, next to the least this machine allows.
 //!
 //! The floor is a bare `epoll` loop that answers every read with the bytes the server sent, and for a
-//! change writes and syncs as many bytes as the server logged. Same system calls, no other work: the gap
+//! change first commits as many bytes to the same PostgreSQL. Same system calls, no other work: the gap
 //! is what Nuthatch adds. A shared machine only adds time, so each number is the best of several rounds,
-//! server and floor taking turns.
+//! server and floor taking turns. `DATABASE_URL` names the database, as for the tests.
 //!
 //! ```bash
 //! cargo bench                  # all scenarios
@@ -18,10 +18,8 @@ use rustix::buffer::spare_capacity;
 use rustix::event::epoll;
 use rustix::net::{RecvFlags, SendFlags, recv, send};
 use serde_json::{Value, json};
-use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -30,7 +28,7 @@ struct Scenario {
     name: &'static str,
     /// one per connection
     requests: Vec<Vec<u8>>,
-    /// bytes one answer puts in the log; zero for reads
+    /// bytes one answer adds to the log; zero for reads
     logged: usize,
 }
 
@@ -116,15 +114,21 @@ struct Floor {
     stop: Arc<AtomicBool>,
 }
 
-fn floor(dir: &std::path::Path, request: usize, answer: Vec<u8>, logged: usize) -> Floor {
+fn floor(database: &str, request: usize, answer: Vec<u8>, logged: usize) -> Floor {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (task, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
-    let log = dir.join("floor");
+    let log = (logged > 0).then(|| {
+        let mut db = common::database(database);
+        db.rows("CREATE TABLE IF NOT EXISTS floor (at bigserial PRIMARY KEY, block bytea STORAGE EXTERNAL NOT NULL)")
+            .unwrap();
+        db.prepare("append", "INSERT INTO floor (block) VALUES ($1)").unwrap();
+        db
+    });
     let (t, s) = (task.clone(), stop.clone());
     std::thread::spawn(move || {
         t.store(rustix::thread::gettid().as_raw_nonzero().get() as u64, Relaxed);
-        bare(&listener, &s, request, &answer, &log, logged);
+        bare(&listener, &s, request, &answer, log, logged);
     });
     while task.load(Relaxed) == 0 {
         std::thread::yield_now();
@@ -137,18 +141,10 @@ fn bare(
     stop: &AtomicBool,
     request: usize,
     answer: &[u8],
-    log: &std::path::Path,
+    mut log: Option<pg::Pg>,
     logged: usize,
 ) {
-    const SIZE: usize = 64 << 20;
-    let file: Option<File> = (logged > 0).then(|| {
-        let f = OpenOptions::new().create(true).truncate(true).write(true).open(log).unwrap();
-        f.write_all_at(&vec![0; SIZE], 0).unwrap();
-        f.sync_all().unwrap();
-        f
-    });
     let block = vec![1; logged];
-    let mut at = 0;
     listener.set_nonblocking(true).unwrap();
     let poll = epoll::create(epoll::CreateFlags::empty()).unwrap();
     epoll::add(&poll, listener, epoll::EventData::new_u64(u64::MAX), epoll::EventFlags::IN).unwrap();
@@ -179,14 +175,10 @@ fn bare(
                 Ok(_) => {}
             }
         }
-        if let Some(file) = file.as_ref().filter(|_| !ready.is_empty()) {
-            let n = logged * ready.len();
-            if at + n > SIZE {
-                at = 0;
-            }
-            file.write_all_at(&block.repeat(ready.len()), at as u64).unwrap();
-            rustix::fs::fdatasync(file).unwrap();
-            at += n;
+        if let Some(db) = log.as_mut().filter(|_| !ready.is_empty()) {
+            db.bind("append", &[&vec![&block[..]; ready.len()]]).unwrap();
+            db.sync().unwrap();
+            db.finish().unwrap();
         }
         for i in ready {
             let mut sent = 0;
@@ -246,37 +238,40 @@ fn main() {
     ];
 
     println!(
-        "{:<20} {:>8} {:>8} {:>8} {:>7}   {:>9} {:>9}",
-        "CPU per request, µs", "server", "floor", "over", "ratio", "p50 µs", "p99 µs"
+        "{:<20} {:>8} {:>8} {:>8} {:>7}   {:>9} {:>9} {:>9}",
+        "CPU per request, µs", "server", "floor", "over", "ratio", "p50 µs", "p99 µs", "floor p50"
     );
     for sc in scenarios.iter().filter(|sc| sc.name.contains(&only)) {
         let answer = capture(s.port, &sc.requests[0]);
-        let floor = floor(&s.dir, sc.requests[0].len(), answer, sc.logged);
+        let floor = floor(&s.database, sc.requests[0].len(), answer, sc.logged);
         let measure = |port: u16, task: String| {
             let before = cpu(&task);
             let (n, took) = drive(port, &sc.requests, Duration::from_millis(1500));
             ((cpu(&task) - before) as f64 / n as f64 / 1000.0, took)
         };
-        let (mut ours, mut bare, mut took) = (f64::MAX, f64::MAX, Vec::new());
+        let (mut ours, mut bare) = ((f64::MAX, Vec::new()), (f64::MAX, Vec::new()));
         for _ in 0..rounds {
-            let (c, t) = measure(s.port, format!("{}", s.pid()));
-            if c < ours {
-                (ours, took) = (c, t);
+            let one = measure(s.port, format!("{}", s.pid()));
+            let two = measure(floor.port, format!("self/task/{}", floor.task.load(Relaxed)));
+            for (best, new) in [(&mut ours, one), (&mut bare, two)] {
+                if new.0 < best.0 {
+                    *best = new;
+                }
             }
-            bare = bare.min(measure(floor.port, format!("self/task/{}", floor.task.load(Relaxed))).0);
         }
         floor.stop.store(true, Relaxed);
         drop(TcpStream::connect(("127.0.0.1", floor.port)));
-        let at = |q: usize| took[took.len() * q / 100] as f64 / 1000.0;
+        let at = |took: &[u64], q: usize| took[took.len() * q / 100] as f64 / 1000.0;
         println!(
-            "{:<20} {:>8.1} {:>8.1} {:>8.1} {:>7.2}   {:>9.0} {:>9.0}",
+            "{:<20} {:>8.1} {:>8.1} {:>8.1} {:>7.2}   {:>9.0} {:>9.0} {:>9.0}",
             sc.name,
-            ours,
-            bare,
-            ours - bare,
-            ours / bare,
-            at(50),
-            at(99)
+            ours.0,
+            bare.0,
+            ours.0 - bare.0,
+            ours.0 / bare.0,
+            at(&ours.1, 50),
+            at(&ours.1, 99),
+            at(&bare.1, 50)
         );
     }
 }

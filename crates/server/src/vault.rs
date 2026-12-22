@@ -88,6 +88,11 @@ impl Head {
         })
     }
 
+    /// What decides the length and the text of a cipher's front, but for ids and dates of fixed length.
+    fn shape(&self) -> (u64, u64, bool, bool, u32) {
+        (self.deleted, self.archived, self.folder == 0, self.favorite, self.known)
+    }
+
     fn bytes(&self) -> [u8; HEAD] {
         let mut b = [0; HEAD];
         b[0] = CIPHER;
@@ -155,71 +160,66 @@ impl Sent {
     }
 }
 
-/// Most bytes `Ciphers::put` adds to a stored cipher.
+/// Most bytes `Front::put` adds to a stored cipher.
 const AROUND: usize = 768;
 
-/// What every cipher begins with, copied whole; id and dates go over the zeros.
-const TO_ID: &str = r#"{"object":"cipherDetails","id":""#;
-const TO_REVISION: &str = r#"00000000-0000-0000-0000-000000000000","revisionDate":""#;
-const TO_CREATION: &str = r#"0000-00-00T00:00:00.000Z","creationDate":""#;
-const REST: &str = r#"0000-00-00T00:00:00.000Z","organizationId":null,"organizationUseTotp":true,"attachments":null,"collectionIds":[],"edit":true,"viewPassword":true,"permissions":{"delete":true,"restore":true},"deletedDate":"#;
-const REVISION: usize = TO_ID.len() + TO_REVISION.len();
-const CREATION: usize = REVISION + TO_CREATION.len();
-const FRONT: usize = CREATION + REST.len();
-const TEMPLATE: [u8; FRONT] = {
-    let parts = [TO_ID.as_bytes(), TO_REVISION.as_bytes(), TO_CREATION.as_bytes(), REST.as_bytes()];
-    let mut all = [0; FRONT];
-    let (mut n, mut at) = (0, 0);
-    while n < parts.len() {
-        let mut i = 0;
-        while i < parts[n].len() {
-            all[at] = parts[n][i];
-            (i, at) = (i + 1, at + 1);
-        }
-        n += 1;
-    }
-    all
-};
+/// Where they start in `Front::text`.
+const ID: usize = r#"{"object":"cipherDetails","id":""#.len();
+const REVISION: usize = ID + 36 + r#"","revisionDate":""#.len();
+const CREATION: usize = REVISION + 24 + r#"","creationDate":""#.len();
+const FOLDER_ID: usize = CREATION + 24 + r#"","folderId":""#.len();
 
-/// Writes ciphers, remembering the absent members of the last one: most items of a vault lack the same.
+/// What goes before the members an app sent. Most items of a vault share all of it but ids and dates, so the last
+/// one is kept, and those are written over.
 #[derive(Default)]
-struct Ciphers {
-    known: u32,
-    absent: Vec<u8>,
+struct Front {
+    head: Head,
+    text: Vec<u8>,
 }
 
-impl Ciphers {
+impl Front {
     fn put(&mut self, out: &mut Vec<u8>, id: u128, item: &Item) {
         let Some(head) = Head::of(&item.blob) else { return };
-        let mut front = TEMPLATE;
-        front[TO_ID.len()..][..36].copy_from_slice(&uuid(id));
-        front[REVISION..][..24].copy_from_slice(&date(item.rev));
-        front[CREATION..][..24].copy_from_slice(&date(head.created));
-        out.extend_from_slice(&front);
-        out.maybe_date(head.deleted).raw(r#","archivedDate":"#).maybe_date(head.archived);
-        out.raw(r#","folderId":"#).maybe_id(head.folder);
-        out.raw(if head.favorite { r#","favorite":true"# } else { r#","favorite":false"# });
-        if self.known != head.known {
-            self.known = head.known;
-            self.absent.clear();
-            for (bit, name) in KNOWN.iter().enumerate() {
-                if head.known & 1 << bit == 0 {
-                    let none = if *name == "reprompt" { "\":0" } else { "\":null" };
-                    self.absent.raw(",\"").raw(name).raw(none);
-                }
-            }
-            self.absent.push(b',');
+        if self.text.is_empty() || head.shape() != self.head.shape() {
+            self.render(head);
         }
-        out.extend_from_slice(&self.absent);
+        let mut over = |at: usize, with: &[u8]| self.text[at..at + with.len()].copy_from_slice(with);
+        over(ID, &uuid(id));
+        over(REVISION, &date(item.rev));
+        over(CREATION, &date(head.created));
+        if head.folder != 0 {
+            over(FOLDER_ID, &uuid(head.folder));
+        }
+        out.extend_from_slice(&self.text);
         out.extend_from_slice(&item.blob[HEAD..]);
         out.push(b'}');
+    }
+
+    fn render(&mut self, head: Head) {
+        self.head = head;
+        self.text.clear();
+        let out = &mut self.text;
+        out.raw(r#"{"object":"cipherDetails","id":"#).id(0);
+        out.raw(r#","revisionDate":"#).date(0);
+        out.raw(r#","creationDate":"#).date(0);
+        out.raw(r#","folderId":"#).maybe_id(head.folder);
+        out.raw(r#","deletedDate":"#).maybe_date(head.deleted);
+        out.raw(r#","archivedDate":"#).maybe_date(head.archived);
+        out.raw(if head.favorite { r#","favorite":true"# } else { r#","favorite":false"# });
+        out.raw(r#","organizationId":null,"organizationUseTotp":true,"attachments":null,"collectionIds":[],"edit":true,"viewPassword":true,"permissions":{"delete":true,"restore":true},"#);
+        for (bit, name) in KNOWN.iter().enumerate() {
+            if head.known & 1 << bit == 0 {
+                let none = if *name == "reprompt" { "\":0," } else { "\":null," };
+                out.raw("\"").raw(name).raw(none);
+            }
+        }
     }
 }
 
 /// A list of ciphers.
 pub fn put_ciphers<'a>(out: &mut Vec<u8>, items: impl IntoIterator<Item = (u128, &'a Item)>) {
-    let mut ciphers = Ciphers::default();
-    out.list(items, |out, (id, item)| ciphers.put(out, id, item));
+    let mut front = Front::default();
+    out.list(items, |out, (id, item)| front.put(out, id, item));
 }
 
 pub fn put_folder(out: &mut Vec<u8>, id: u128, item: &Item) {
@@ -273,7 +273,7 @@ fn change(app: &mut App, c: &Claims, id: u128, f: impl FnOnce(&mut Head)) -> Ans
 
 pub fn show(app: &App, c: &Claims, id: u128, out: &mut Vec<u8>) -> Answer {
     let item = find(app, c, id, CIPHER)?;
-    Ciphers::default().put(out, id, item);
+    Front::default().put(out, id, item);
     Ok(())
 }
 

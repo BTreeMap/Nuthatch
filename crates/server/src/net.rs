@@ -1,14 +1,14 @@
-//! The loop: one thread, every connection, one flush per turn.
+//! The loop: one thread, every connection, one commit at a time.
 //!
-//! A turn reads what the kernel has, runs every whole request, writes all their changes to the log
-//! with one flush, then sends the answers. So no answer shows a change that a power cut could undo,
-//! and nothing needs a lock.
+//! A turn reads what the kernel has, runs every whole request and sends the answers. Changes are saved in the
+//! background: what comes in during one commit shares the next. An answer that shows a change waits until that is
+//! saved, so none shows what a power cut could undo. Nothing else waits, and nothing needs a lock.
 
 use crate::api::{self, Next};
 use crate::app::App;
-use crate::disk::Disk;
+use crate::db::Db;
 use crate::http::{MAX_OPEN_BODY, Parsed, Reply, parse};
-use crate::hub::{self, Seat};
+use crate::hub::{self, Push, Seat};
 use crate::page;
 use anyhow::{Context, Result};
 use rustix::buffer::spare_capacity;
@@ -20,6 +20,7 @@ use std::os::fd::OwnedFd;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const LISTENER: u64 = u64::MAX;
+const DATABASE: u64 = u64::MAX - 1;
 const MAX_CONNECTIONS: usize = 4096;
 /// Room for a request without its body, and for most with one.
 const READ: usize = 8 << 10;
@@ -42,6 +43,8 @@ struct Conn {
     output: Vec<u8>,
     /// bytes of `output` the kernel has taken
     sent: usize,
+    /// commit that `output` waits for
+    hold: u64,
     /// close once `output` is sent
     last: bool,
     /// waiting for the socket to take more
@@ -57,7 +60,9 @@ struct Conn {
 
 pub struct Loop {
     app: App,
-    disk: Disk,
+    db: Db,
+    /// the database socket is to take more
+    writing: bool,
     poll: OwnedFd,
     listener: TcpListener,
     conns: Vec<Option<Conn>>,
@@ -65,6 +70,10 @@ pub struct Loop {
     open: usize,
     /// connections with something to send
     ready: Vec<usize>,
+    /// connections whose answer waits for a commit
+    held: Vec<usize>,
+    /// live updates, and the commit each waits for
+    news: Vec<(u64, Push)>,
     /// One output buffer for whoever answers next. A sync fills hundreds of kilobytes: growing a new
     /// buffer to that size, page by page, costs more than filling it.
     spare: Vec<u8>,
@@ -73,21 +82,25 @@ pub struct Loop {
 }
 
 impl Loop {
-    pub fn new(app: App, disk: Disk, listener: TcpListener) -> Result<Loop> {
+    pub fn new(app: App, db: Db, listener: TcpListener) -> Result<Loop> {
         listener.set_nonblocking(true)?;
         // accepted sockets inherit it
         sockopt::set_tcp_nodelay(&listener, true)?;
         let poll = epoll::create(epoll::CreateFlags::CLOEXEC)?;
         epoll::add(&poll, &listener, epoll::EventData::new_u64(LISTENER), epoll::EventFlags::IN)?;
+        epoll::add(&poll, db.fd(), epoll::EventData::new_u64(DATABASE), epoll::EventFlags::IN)?;
         Ok(Loop {
             app,
-            disk,
+            db,
+            writing: false,
             poll,
             listener,
             conns: Vec::new(),
             free: Vec::new(),
             open: 0,
             ready: Vec::new(),
+            held: Vec::new(),
+            news: Vec::new(),
             spare: Vec::new(),
             start: Instant::now(),
             swept: 0,
@@ -117,6 +130,14 @@ impl Loop {
                 self.accept(time);
                 continue;
             }
+            if data == DATABASE {
+                // state is ahead of the log now: stopping is the only safe answer to an error
+                if self.db.saved().context("cannot save changes")? {
+                    self.app.commit_done();
+                    self.ready.append(&mut self.held);
+                }
+                continue;
+            }
             let i = data as usize;
             if flags.contains(epoll::EventFlags::OUT) {
                 self.ready.push(i);
@@ -124,12 +145,7 @@ impl Loop {
                 self.readable(i, time);
             }
         }
-        if self.app.engine().dirty() {
-            let at = self.disk.end();
-            let block = self.app.with(|e| e.seal(at));
-            // state is ahead of the disk now: stopping is the only safe answer to an error
-            self.disk.append(&block).context("cannot write the log")?;
-        }
+        self.save().context("cannot save changes")?;
         self.tell();
         while let Some(i) = self.ready.pop() {
             self.flush(i);
@@ -138,10 +154,27 @@ impl Loop {
         if time >= self.swept + SWEEP {
             self.sweep(time);
         }
-        self.disk.prepare().context("cannot extend the log")?;
-        if self.disk.wants_compaction() {
-            let block = self.app.with(|e| e.compact());
-            self.disk.replace(&block).context("cannot rewrite the log")?;
+        Ok(())
+    }
+
+    /// Starts the next commit, unless one is under way.
+    fn save(&mut self) -> Result<()> {
+        if !self.db.busy() && self.app.engine().unsaved() > 0 {
+            if self.db.wants_compaction() {
+                let block = self.app.with(|e| e.compact());
+                self.db.replace(&block)?;
+            } else {
+                let at = self.db.end();
+                let block = self.app.with(|e| e.seal(at));
+                self.db.append(&block)?;
+            }
+            self.app.batch += 1;
+        }
+        if self.writing != self.db.blocked() {
+            self.writing = !self.writing;
+            let more = if self.writing { epoll::EventFlags::OUT } else { epoll::EventFlags::empty() };
+            let flags = epoll::EventFlags::IN | more;
+            epoll::modify(&self.poll, self.db.fd(), epoll::EventData::new_u64(DATABASE), flags)?;
         }
         Ok(())
     }
@@ -166,6 +199,7 @@ impl Loop {
                 input: Vec::with_capacity(READ),
                 output: Vec::new(),
                 sent: 0,
+                hold: 0,
                 last: false,
                 blocked: false,
                 continued: false,
@@ -226,13 +260,15 @@ impl Loop {
         while used < conn.input.len() && !conn.last && conn.seat.is_none() {
             match parse(&conn.input[used..]) {
                 Parsed::Whole(r, n) => {
+                    self.app.about = None;
                     let mut re = Reply::new(&mut conn.output, api::cors(r.headers.origin), r.close);
-                    if !page::serve(&r, &mut re)
-                        && let Next::Socket(seat) = api::route(&mut self.app, &r, &mut re)
-                    {
-                        page::upgrade(&mut re, &hub::accept(r.headers.socket_key));
-                        conn.seat = Some(seat);
-                        conn.pinged = time;
+                    if !page::serve(&r, &mut re) {
+                        if let Next::Socket(seat) = api::route(&mut self.app, &r, &mut re) {
+                            page::upgrade(&mut re, &hub::accept(r.headers.socket_key));
+                            conn.seat = Some(seat);
+                            conn.pinged = time;
+                        }
+                        conn.hold = conn.hold.max(self.app.settled(self.app.about));
                     }
                     conn.last = r.close;
                     conn.continued = false;
@@ -244,6 +280,7 @@ impl Loop {
                     let big = total > MAX_OPEN_BODY;
                     if big && self.app.claims(token).and_then(|c| self.app.user(&c).map(drop)).is_err() {
                         Reply::new(&mut conn.output, None, true).error(401, "Sign in again.");
+                        conn.hold = conn.hold.max(self.app.settled(None));
                         conn.last = true;
                         break;
                     }
@@ -272,18 +309,16 @@ impl Loop {
         } else {
             conn.input.drain(..used);
         }
-        // nothing unsynced: no reason to wait for the rest of the turn
-        if self.app.engine().dirty() || !self.app.pushes.is_empty() {
-            self.ready.push(i)
-        } else {
-            self.flush(i)
-        }
+        self.flush(i);
     }
 
     fn flush(&mut self, i: usize) {
         let Some(conn) = self.conns.get_mut(i).and_then(Option::as_mut) else {
             return;
         };
+        if conn.hold > self.app.saved {
+            return self.held.push(i);
+        }
         while conn.sent < conn.output.len() {
             match send(&conn.fd, &conn.output[conn.sent..], SendFlags::NOSIGNAL) {
                 Ok(n) => conn.sent += n,
@@ -323,9 +358,12 @@ impl Loop {
         }
     }
 
-    /// Live updates, after the changes they announce are on disk.
+    /// Live updates, once the changes they announce are saved.
     fn tell(&mut self) {
         for push in std::mem::take(&mut self.app.pushes) {
+            self.news.push((self.app.settled(Some(push.uid)), push));
+        }
+        for (_, push) in self.news.extract_if(.., |(hold, _)| *hold <= self.app.saved) {
             let mut frame = None;
             for (i, conn) in self.conns.iter_mut().enumerate() {
                 if let Some(conn) = conn
@@ -350,7 +388,8 @@ impl Loop {
                 Some(Seat::User(c)) => {
                     let now = self.app.now;
                     let c = nuthatch_core::state::Claims { exp: now + 1, ..*c };
-                    conn.blocked && time > conn.pinged + IDLE || self.app.user(&c).is_err()
+                    let settled = self.app.settled(Some(c.uid)) <= self.app.saved;
+                    conn.blocked && time > conn.pinged + IDLE || settled && self.app.user(&c).is_err()
                 }
                 Some(Seat::Guest(rq)) => !self.app.asks.contains_key(rq),
             };

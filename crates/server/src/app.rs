@@ -22,6 +22,13 @@ pub struct App {
     /// request to join, its account, its end
     pub asks: HashMap<u128, (u128, u64)>,
     pub pushes: Vec<Push>,
+    /// Whom the request at hand is about, once known. Answers show nothing of other users: that is proved.
+    pub about: Option<u128>,
+    /// number of the commit that new changes go into, and of the last one done
+    pub batch: u64,
+    pub saved: u64,
+    /// users with changes not yet saved, and the commit that saves the last of them
+    unsaved: HashMap<u128, u64>,
 }
 
 /// One key per kind of statement.
@@ -89,6 +96,10 @@ impl App {
             emails,
             asks: HashMap::new(),
             pushes: Vec::new(),
+            about: None,
+            batch: 1,
+            saved: 0,
+            unsaved: HashMap::new(),
         }
     }
 
@@ -104,8 +115,28 @@ impl App {
     }
 
     pub fn serve(&mut self, r: Req) -> Resp {
-        let now = self.now;
-        self.with(|e| e.serve(r, now))
+        let (now, uid, before) = (self.now, r.subject(), self.engine().unsaved());
+        let resp = self.with(|e| e.serve(r, now));
+        if self.engine().unsaved() > before {
+            self.unsaved.insert(uid, self.batch);
+        }
+        resp
+    }
+
+    /// The commit after which nothing that shows this user can be undone. Without a user, that nothing at all can.
+    pub fn settled(&self, about: Option<u128>) -> u64 {
+        match about {
+            _ if self.unsaved.is_empty() => 0,
+            Some(uid) => self.unsaved.get(&uid).copied().unwrap_or(0),
+            None if self.engine().unsaved() > 0 => self.batch,
+            None => self.batch - 1,
+        }
+    }
+
+    /// The commit under way is done.
+    pub fn commit_done(&mut self) {
+        self.saved = self.batch - 1;
+        self.unsaved.retain(|_, batch| *batch > self.saved);
     }
 
     /// Claims of an access token this server made. Whether they still hold is for the core to say.

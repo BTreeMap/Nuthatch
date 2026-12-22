@@ -1,19 +1,19 @@
 mod account;
 mod api;
 mod app;
-mod disk;
+mod db;
 mod http;
 mod hub;
 mod json;
 mod net;
 mod page;
+mod pg;
 mod text;
 mod vault;
 mod webauthn;
 
 use anyhow::{Context, Result, bail};
 use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
-use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use webauthn::Site;
 
@@ -26,7 +26,7 @@ nuthatch invite [days]   print an invitation link for one account (default: 7 da
 
 NUTHATCH_ORIGIN          public URL, such as https://vault.example.org; passkeys are bound to its hostname
 NUTHATCH_SERVER_SECRET   at least 32 characters; signs tokens and invitations
-NUTHATCH_DATA            data directory (default: /data)
+DATABASE_URL             PostgreSQL 18 or later, such as postgres://user:password@host:5432/database
 NUTHATCH_LISTEN          listen address (default: [::]:8080)";
 
 fn main() -> Result<()> {
@@ -82,8 +82,7 @@ fn invite(days: u64) -> Result<()> {
 
 fn serve() -> Result<()> {
     let (site, secret) = (site()?, secret()?);
-    let dir = PathBuf::from(var("NUTHATCH_DATA").unwrap_or_else(|_| "/data".into()));
-    let (disk, engine) = disk::Disk::open(&dir)?;
+    let (db, engine) = db::Db::open(&var("DATABASE_URL")?)?;
     let listener = match var("NUTHATCH_LISTEN") {
         Ok(listen) => TcpListener::bind(&listen).with_context(|| format!("cannot listen on {listen}"))?,
         // [::] takes IPv4 too, except on hosts without IPv6
@@ -100,5 +99,5 @@ fn serve() -> Result<()> {
         app.site.origin,
         app.emails.len()
     );
-    net::Loop::new(app, disk, listener)?.run()
+    net::Loop::new(app, db, listener)?.run()
 }
