@@ -124,9 +124,6 @@ impl Loop {
                 self.readable(i, time);
             }
         }
-        if time >= self.swept + SWEEP {
-            self.sweep(time);
-        }
         if self.app.engine().dirty() {
             let at = self.disk.end();
             let block = self.app.with(|e| e.seal(at));
@@ -136,6 +133,10 @@ impl Loop {
         self.tell();
         while let Some(i) = self.ready.pop() {
             self.flush(i);
+        }
+        // last, so that a device hears it was signed out before its socket closes
+        if time >= self.swept + SWEEP {
+            self.sweep(time);
         }
         self.disk.prepare().context("extend the log")?;
         if self.disk.wants_compaction() {
@@ -358,7 +359,7 @@ impl Loop {
             } else if conn.seat.is_some() && !conn.blocked && time >= conn.pinged + PING {
                 conn.pinged = time;
                 conn.output.extend_from_slice(&hub::ping());
-                self.ready.push(i);
+                self.flush(i);
             }
         }
     }
