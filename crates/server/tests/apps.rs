@@ -508,16 +508,54 @@ fn a_large_vault_reaches_a_slow_reader() {
 
 /// A device's socket for live updates.
 fn listen(s: &Server, app: &App) -> Http {
+    let mut socket = connect(s, &format!("hub?access_token={}", app.token));
+    greet(&mut socket);
+    socket
+}
+
+fn connect(s: &Server, hub: &str) -> Http {
     use std::io::Write;
     let mut socket = Http::new(s.port);
     let hello =
         "upgrade: websocket\r\nconnection: upgrade\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
-    let get = format!("GET /notifications/hub?access_token={} HTTP/1.1\r\n{hello}\r\n", app.token);
+    let get = format!("GET /notifications/{hub} HTTP/1.1\r\n{hello}\r\n");
     socket.stream.write_all(get.as_bytes()).unwrap();
     assert_eq!(socket.read().unwrap().status, 101);
-    // SignalR's handshake as one masked frame; the mask is zero
-    socket.stream.write_all(b"\x81\x83\0\0\0\0{}\x1e").unwrap();
     socket
+}
+
+/// SignalR's handshake as one masked frame; the mask is zero.
+fn greet(socket: &mut Http) {
+    use std::io::Write;
+    socket.stream.write_all(b"\x81\x83\0\0\0\0{}\x1e").unwrap();
+}
+
+/// It does nothing else while it waits, so a missed approval would leave it waiting.
+#[test]
+fn a_waiting_device_hears_of_its_approval_once_whenever_it_listens() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut laptop = App::login(&s, &key, 1);
+    for approved in ["before it connects", "before it greets", "after it greets"] {
+        let knock = json!({"email": "a@example.org", "deviceIdentifier": device_id(2), "publicKey": "k", "accessCode": "c", "type": 0});
+        let ask =
+            Http::new(s.port).call("POST", "/api/auth-requests", &[], knock.to_string().as_bytes()).ok();
+        let id = ask.json()["id"].as_str().unwrap().to_owned();
+        let mut approve = |now| {
+            if now == approved {
+                let yes = json!({"key": "4.c2VhbGVk", "requestApproved": true});
+                laptop.call("PUT", &format!("/api/auth-requests/{id}"), yes).ok();
+            }
+        };
+        approve("before it connects");
+        let mut phone = connect(&s, &format!("anonymous-hub?Token={id}"));
+        approve("before it greets");
+        greet(&mut phone);
+        assert_eq!(phone.frame(), b"{}\x1e");
+        approve("after it greets");
+        let heard = phone.rest().windows(27).filter(|w| w == b"AuthRequestResponseRecieved").count();
+        assert_eq!(heard, 1, "approved {approved}");
+    }
 }
 
 #[test]

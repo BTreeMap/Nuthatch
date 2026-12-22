@@ -154,17 +154,19 @@ const MAX_FRAME: usize = 4096;
 /// Answer to SignalR's handshake.
 const HELLO: &[u8] = b"\x82\x03{}\x1e";
 
-/// A socket for live updates. The app takes them once its handshake is answered, and then syncs, which brings all
-/// from before.
+/// A socket for live updates. The app takes them once its handshake is answered. A signed-in device then syncs, which
+/// brings all from before. A waiting one does not, so it is told if its request is approved already.
 pub struct Socket {
     pub seat: Seat,
     asked: bool,
     answered: bool,
+    /// a waiting device has heard all it waits for
+    done: bool,
 }
 
 impl Socket {
     pub fn new(seat: Seat) -> Socket {
-        Socket { seat, asked: false, answered: false }
+        Socket { seat, asked: false, answered: false, done: false }
     }
 
     /// The app sent its handshake and has no answer.
@@ -184,8 +186,9 @@ impl Socket {
         if push.topic == Topic::SignedOut {
             self.answer(out);
         }
-        if self.answered {
+        if self.answered && !self.done {
             out.extend_from_slice(frame);
+            self.done = push.guest;
         }
     }
 }

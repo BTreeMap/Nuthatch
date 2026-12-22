@@ -244,6 +244,13 @@ impl Http {
         }
     }
 
+    /// All that comes until nothing has for half a second.
+    pub fn rest(&mut self) -> Vec<u8> {
+        self.stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        while self.fill().is_ok() {}
+        std::mem::take(&mut self.buf)
+    }
+
     /// The next WebSocket frame's contents.
     pub fn frame(&mut self) -> Vec<u8> {
         loop {

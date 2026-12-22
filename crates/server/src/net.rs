@@ -384,6 +384,12 @@ impl Loop {
             {
                 return true;
             }
+            if let Seat::Guest(rq) = socket.seat
+                && socket.waits()
+                && let Some(uid) = self.app.approved(rq)
+            {
+                self.app.pushes.push(Push::guest(uid, rq, self.app.now));
+            }
             socket.answer(output);
             self.ready.push(*i);
             false

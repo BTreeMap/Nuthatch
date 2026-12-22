@@ -186,6 +186,13 @@ impl App {
         self.arriving.get(&dev).is_some_and(|at| self.now.abs_diff(*at) < ARRIVAL)
     }
 
+    /// Whose vault a waiting device was let into by this request.
+    pub fn approved(&self, rq: u128) -> Option<u128> {
+        let (uid, _) = *self.asks.get(&rq)?;
+        let (_, user) = self.engine().state().users().into_iter().find(|(id, _)| *id == uid)?;
+        user.asks.get(rq)?.key.is_some().then_some(uid)
+    }
+
     pub fn id() -> u128 {
         u128::from_be_bytes(random())
     }
