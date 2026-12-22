@@ -158,40 +158,32 @@ const PAUSE: u64 = 3;
 
 /// A socket for live updates.
 ///
-/// An app that signs in or starts asks for its vault, and asks again once its handshake is answered. The extension
-/// (2026.11) handles both at a time if they meet, and may then show no items until the next change. So the answer
-/// comes a few seconds late: by then the first is done, and the second finds nothing new. Updates wait with it.
+/// An app that signs in asks for its vault, and asks again once its handshake is answered. If the two meet, the
+/// extension (2026.11) may show no items until the next change. So the answer comes a few seconds late: by then the
+/// first is done. Updates from before the answer are left out: the second brings them.
 pub struct Socket {
     pub seat: Seat,
     /// when the app sent its handshake, in seconds
     asked: Option<u64>,
-    /// updates from before the answer; none once that is sent
-    early: Option<Vec<u8>>,
+    answered: bool,
 }
 
 impl Socket {
     pub fn new(seat: Seat) -> Socket {
-        Socket { seat, asked: None, early: Some(Vec::new()) }
-    }
-
-    fn hear(&mut self, time: u64, out: &mut Vec<u8>) {
-        self.asked = self.asked.or(Some(time));
-        if let Seat::Guest(_) = self.seat {
-            self.answer(out);
-        }
+        Socket { seat, asked: None, answered: false }
     }
 
     /// Answers the handshake if it is time to.
     pub fn answer_at(&mut self, time: u64, out: &mut Vec<u8>) {
-        if self.asked.is_some_and(|asked| time >= asked + PAUSE) {
+        let pause = if let Seat::Guest(_) = self.seat { 0 } else { PAUSE };
+        if self.asked.is_some_and(|asked| time >= asked + pause) {
             self.answer(out);
         }
     }
 
     fn answer(&mut self, out: &mut Vec<u8>) {
-        if let Some(early) = self.early.take() {
+        if !std::mem::replace(&mut self.answered, true) {
             out.extend_from_slice(HELLO);
-            out.extend(early);
         }
     }
 
@@ -200,7 +192,9 @@ impl Socket {
         if push.topic == Topic::SignedOut && self.asked.is_some() {
             self.answer(out);
         }
-        self.early.as_mut().unwrap_or(out).extend_from_slice(frame);
+        if self.answered {
+            out.extend_from_slice(frame);
+        }
     }
 }
 
@@ -235,7 +229,10 @@ pub fn receive(socket: &mut Socket, time: u64, buf: &mut [u8], out: &mut Vec<u8>
         body.iter_mut().enumerate().for_each(|(i, x)| *x ^= mask[i % 4]);
         match first & 15 {
             // SignalR's handshake
-            1 | 2 if body.ends_with(b"\x1e") && body.starts_with(b"{") => socket.hear(time, out),
+            1 | 2 if body.ends_with(b"\x1e") && body.starts_with(b"{") => {
+                socket.asked.get_or_insert(time);
+                socket.answer_at(time, out);
+            }
             8 => {
                 out.extend(frame(8, &body[..body.len().min(2)]));
                 return Err(());
@@ -263,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn answers_a_handshake_late_and_updates_after_it() {
+    fn answers_a_handshake_late_and_leaves_out_updates_before() {
         let c = Claims { uid: 1, dev: 2, epoch: 0, exp: 0, strong: None };
         let mut socket = Socket::new(Seat::User(c));
         let mut out = Vec::new();
@@ -276,7 +273,7 @@ mod tests {
         socket.answer_at(13, &mut out);
         socket.answer_at(14, &mut out);
         socket.tell(&update, b"third", &mut out);
-        assert_eq!(out, [HELLO, b"firstsecondthird"].concat());
+        assert_eq!(out, [HELLO, b"third"].concat());
     }
 
     #[test]

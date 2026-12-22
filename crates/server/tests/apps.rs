@@ -547,14 +547,12 @@ fn a_change_is_pushed_with_its_revision() {
     let made = a.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json();
     let id = made["id"].as_str().unwrap().to_owned();
 
-    // the handshake is answered late, and updates wait for it
+    // the handshake is answered late, and updates before that are left out
     let mut socket = listen(&s, &b);
     let start = std::time::Instant::now();
-    let id_of = |frame: Vec<u8>| frame.windows(36).any(|w| w == id.as_bytes());
     a.call("PUT", &format!("/api/ciphers/{id}/partial"), json!({"folderId": null, "favorite": true})).ok();
     assert_eq!(socket.frame(), b"{}\x1e");
     assert!((2..10).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
-    assert!(id_of(socket.frame()));
 
     // edits this fast push the revision ahead of the clock
     for favorite in [true, false, true] {
