@@ -153,43 +153,35 @@ const MAX_FRAME: usize = 4096;
 
 /// Answer to SignalR's handshake.
 const HELLO: &[u8] = b"\x82\x03{}\x1e";
-/// Seconds an app waits for it.
-const PAUSE: u64 = 3;
 
-/// A socket for live updates.
-///
-/// An app that signs in asks for its vault, and asks again once its handshake is answered. If the two meet, the
-/// extension (2026.11) may show no items until the next change. So the answer comes a few seconds late: by then the
-/// first is done. Updates from before the answer are left out: the second brings them.
+/// A socket for live updates. The app takes them once its handshake is answered, and then syncs, which brings all
+/// from before.
 pub struct Socket {
     pub seat: Seat,
-    /// when the app sent its handshake, in seconds
-    asked: Option<u64>,
+    asked: bool,
     answered: bool,
 }
 
 impl Socket {
     pub fn new(seat: Seat) -> Socket {
-        Socket { seat, asked: None, answered: false }
+        Socket { seat, asked: false, answered: false }
     }
 
-    /// Answers the handshake if it is time to.
-    pub fn answer_at(&mut self, time: u64, out: &mut Vec<u8>) {
-        let pause = if let Seat::Guest(_) = self.seat { 0 } else { PAUSE };
-        if self.asked.is_some_and(|asked| time >= asked + pause) {
-            self.answer(out);
-        }
+    /// The app sent its handshake and has no answer.
+    pub fn waits(&self) -> bool {
+        self.asked && !self.answered
     }
 
-    fn answer(&mut self, out: &mut Vec<u8>) {
-        if !std::mem::replace(&mut self.answered, true) {
+    pub fn answer(&mut self, out: &mut Vec<u8>) {
+        if self.waits() {
+            self.answered = true;
             out.extend_from_slice(HELLO);
         }
     }
 
     pub fn tell(&mut self, push: &Push, frame: &[u8], out: &mut Vec<u8>) {
         // nothing to wait for on a device that forgets its vault
-        if push.topic == Topic::SignedOut && self.asked.is_some() {
+        if push.topic == Topic::SignedOut {
             self.answer(out);
         }
         if self.answered {
@@ -199,7 +191,7 @@ impl Socket {
 }
 
 /// Handles what an app sent, from the front of `buf`. Returns bytes used; `Err` closes the socket.
-pub fn receive(socket: &mut Socket, time: u64, buf: &mut [u8], out: &mut Vec<u8>) -> Result<usize, ()> {
+pub fn receive(socket: &mut Socket, buf: &mut [u8], out: &mut Vec<u8>) -> Result<usize, ()> {
     let mut at = 0;
     loop {
         let b = &mut buf[at..];
@@ -229,10 +221,7 @@ pub fn receive(socket: &mut Socket, time: u64, buf: &mut [u8], out: &mut Vec<u8>
         body.iter_mut().enumerate().for_each(|(i, x)| *x ^= mask[i % 4]);
         match first & 15 {
             // SignalR's handshake
-            1 | 2 if body.ends_with(b"\x1e") && body.starts_with(b"{") => {
-                socket.asked.get_or_insert(time);
-                socket.answer_at(time, out);
-            }
+            1 | 2 if body.ends_with(b"\x1e") && body.starts_with(b"{") => socket.asked = true,
             8 => {
                 out.extend(frame(8, &body[..body.len().min(2)]));
                 return Err(());
@@ -260,42 +249,33 @@ mod tests {
     }
 
     #[test]
-    fn answers_a_handshake_late_and_leaves_out_updates_before() {
-        let c = Claims { uid: 1, dev: 2, epoch: 0, exp: 0, strong: None };
-        let mut socket = Socket::new(Seat::User(c));
+    fn updates_start_with_the_answer() {
+        let mut socket = Socket::new(Seat::User(Claims { uid: 1, dev: 2, epoch: 0, exp: 0, strong: None }));
         let mut out = Vec::new();
         let update = Push::account(1, Topic::Vault, 0, 0);
+        socket.answer(&mut out);
+        assert_eq!(receive(&mut socket, &mut handshake(), &mut out), Ok(9));
         socket.tell(&update, b"first", &mut out);
-        assert_eq!(receive(&mut socket, 10, &mut handshake(), &mut out), Ok(9));
-        socket.tell(&update, b"second", &mut out);
-        socket.answer_at(12, &mut out);
         assert_eq!(out, b"");
-        socket.answer_at(13, &mut out);
-        socket.answer_at(14, &mut out);
-        socket.tell(&update, b"third", &mut out);
-        assert_eq!(out, [HELLO, b"third"].concat());
+        socket.answer(&mut out);
+        socket.answer(&mut out);
+        socket.tell(&update, b"second", &mut out);
+        assert_eq!(out, [HELLO, b"second"].concat());
     }
 
     #[test]
-    fn tells_a_sign_out_at_once() {
+    fn a_sign_out_does_not_wait() {
         let mut socket = Socket::new(Seat::User(Claims { uid: 1, dev: 2, epoch: 0, exp: 0, strong: None }));
         let mut out = Vec::new();
-        assert_eq!(receive(&mut socket, 10, &mut handshake(), &mut out), Ok(9));
+        assert_eq!(receive(&mut socket, &mut handshake(), &mut out), Ok(9));
         socket.tell(&Push::account(1, Topic::SignedOut, 0, 0), b"bye", &mut out);
         assert_eq!(out, [HELLO, b"bye"].concat());
     }
 
     #[test]
-    fn answers_a_guest_at_once() {
-        let mut out = Vec::new();
-        assert_eq!(receive(&mut Socket::new(Seat::Guest(1)), 10, &mut handshake(), &mut out), Ok(9));
-        assert_eq!(out, HELLO);
-    }
-
-    #[test]
     fn waits_for_the_rest_of_a_frame() {
         let mut out = Vec::new();
-        let mut receive = |sent: &mut [u8]| receive(&mut Socket::new(Seat::Guest(1)), 0, sent, &mut out);
+        let mut receive = |sent: &mut [u8]| receive(&mut Socket::new(Seat::Guest(1)), sent, &mut out);
         assert_eq!(receive(&mut [0x81]), Ok(0));
         assert_eq!(receive(&mut [0x89, 0x82, 1, 2, 3, 4, 5]), Ok(0));
         assert_eq!(receive(&mut [0x01, 0x80, 0, 0, 0, 0]), Err(()));

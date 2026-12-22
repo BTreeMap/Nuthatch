@@ -423,6 +423,7 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
     }
     out.raw("}}");
     app.asks.retain(|rq, _| parse_uuid(&g.request) != Some(*rq));
+    app.signed_in(c.dev);
     Ok(())
 }
 
@@ -561,6 +562,7 @@ pub fn keys(app: &App, c: &Claims, out: &mut Vec<u8>) -> Answer {
 
 pub fn sync(app: &mut App, c: &Claims, domains: bool, out: &mut Vec<u8>) -> Answer {
     vault::empty_trash(app, c)?;
+    app.synced(c.dev);
     let u = app.user(c)?;
     out.raw(r#"{"object":"sync","profile":"#);
     put_profile(u, c, out);

@@ -34,6 +34,8 @@ const SWEEP: u64 = 5;
 const IDLE: u64 = 120;
 /// from the first byte of a request to its last
 const REQUEST: u64 = 300;
+/// nanoseconds between looks at handshakes that wait for an answer
+const GREET: i64 = 250_000_000;
 /// SignalR clients hang up after 30 seconds of silence
 const PING: u64 = 15;
 
@@ -73,6 +75,8 @@ pub struct Loop {
     ready: Vec<usize>,
     /// connections whose answer waits for a commit
     held: Vec<usize>,
+    /// sockets whose handshake waits for an answer
+    asking: Vec<usize>,
     /// live updates, and the commit each waits for
     news: Vec<(u64, Push)>,
     /// One output buffer for whoever answers next. A sync fills hundreds of kilobytes: growing a new
@@ -101,6 +105,7 @@ impl Loop {
             open: 0,
             ready: Vec::new(),
             held: Vec::new(),
+            asking: Vec::new(),
             news: Vec::new(),
             spare: Vec::new(),
             start: Instant::now(),
@@ -112,7 +117,10 @@ impl Loop {
         let mut events = Vec::with_capacity(256);
         loop {
             // with nobody connected there is nothing to time out
-            let wait = Timespec { tv_sec: SWEEP as i64, tv_nsec: 0 };
+            let wait = match self.asking[..] {
+                [] => Timespec { tv_sec: SWEEP as i64, tv_nsec: 0 },
+                _ => Timespec { tv_sec: 0, tv_nsec: GREET },
+            };
             events.clear();
             match epoll::wait(&self.poll, spare_capacity(&mut events), (self.open > 0).then_some(&wait)) {
                 Ok(_) | Err(Errno::INTR) => {}
@@ -147,6 +155,7 @@ impl Loop {
             }
         }
         self.save().context("cannot save changes")?;
+        self.greet();
         self.tell();
         while let Some(i) = self.ready.pop() {
             self.flush(i);
@@ -247,9 +256,12 @@ impl Loop {
             return;
         };
         if let Some(socket) = &mut conn.socket {
-            match hub::receive(socket, time, &mut conn.input, &mut conn.output) {
+            match hub::receive(socket, &mut conn.input, &mut conn.output) {
                 Ok(n) => drop(conn.input.drain(..n)),
                 Err(()) => conn.last = true,
+            }
+            if socket.waits() && !self.asking.contains(&i) {
+                self.asking.push(i);
             }
             self.ready.push(i);
             return;
@@ -359,6 +371,25 @@ impl Loop {
         }
     }
 
+    /// Answers handshakes, except of apps that are still busy with their sign-in.
+    fn greet(&mut self) {
+        self.asking.retain(|i| {
+            // the place may be another's by now
+            let Some(Conn { socket: Some(socket), output, .. }) = &mut self.conns[*i] else {
+                return false;
+            };
+            if socket.waits()
+                && let Seat::User(c) = &socket.seat
+                && self.app.arrives(c.dev)
+            {
+                return true;
+            }
+            socket.answer(output);
+            self.ready.push(*i);
+            false
+        });
+    }
+
     /// Live updates, once the changes they announce are saved.
     fn tell(&mut self) {
         for push in std::mem::take(&mut self.app.pushes) {
@@ -397,17 +428,10 @@ impl Loop {
             };
             if gone {
                 self.close(i);
-            } else if let Some(socket) = &mut conn.socket
-                && !conn.blocked
-            {
-                socket.answer_at(time, &mut conn.output);
-                if time >= conn.pinged + PING {
-                    conn.pinged = time;
-                    conn.output.extend_from_slice(&hub::ping());
-                }
-                if !conn.output.is_empty() {
-                    self.flush(i);
-                }
+            } else if conn.socket.is_some() && !conn.blocked && time >= conn.pinged + PING {
+                conn.pinged = time;
+                conn.output.extend_from_slice(&hub::ping());
+                self.flush(i);
             }
         }
     }

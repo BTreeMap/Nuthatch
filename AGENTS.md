@@ -76,7 +76,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - V2 account encryption only.
 - RP ID = exact hostname of `NUTHATCH_ORIGIN`: extension derives it from server URL. Permanent; changing it locks every vault.
 - 403 to signed-in app signs it out. Use only on page's own calls.
-- SignalR handshake answered 3 to 8 seconds late, updates before that left out. App syncs again once answered, and extension 2026.11 loses its list when two syncs meet.
+- App syncs once SignalR handshake is answered. Device signing in: answer 3 seconds after its last sync. Sooner = two syncs meet, extension 2026.11 shows empty list. Later = sync takes back what user just saved. Any other device: answer at once.
 - Push carries item's revision, never clock: apps skip news no newer than own copy.
 
 ## 6. Request costs little more than its system calls

@@ -543,16 +543,20 @@ fn a_device_signed_out_is_told_and_only_that_one() {
 fn a_change_is_pushed_with_its_revision() {
     let s = Server::start();
     let key = join(&s, "a@example.org");
-    let (mut a, b) = (App::login(&s, &key, 1), App::login(&s, &key, 2));
+    let (mut a, mut b) = (App::login(&s, &key, 1), App::login(&s, &key, 2));
     let made = a.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json();
     let id = made["id"].as_str().unwrap().to_owned();
 
-    // the handshake is answered late, and updates before that are left out
+    // while a device signs in, its handshake waits until it has had time to open its vault; later ones do not
+    b.sync();
+    for late in [true, false] {
+        let start = std::time::Instant::now();
+        let mut socket = listen(&s, &b);
+        assert_eq!(socket.frame(), b"{}\x1e");
+        assert_eq!(start.elapsed().as_millis() > 2500, late, "{:?}", start.elapsed());
+    }
     let mut socket = listen(&s, &b);
-    let start = std::time::Instant::now();
-    a.call("PUT", &format!("/api/ciphers/{id}/partial"), json!({"folderId": null, "favorite": true})).ok();
     assert_eq!(socket.frame(), b"{}\x1e");
-    assert!((2..10).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
 
     // edits this fast push the revision ahead of the clock
     for favorite in [true, false, true] {

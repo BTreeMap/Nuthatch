@@ -22,6 +22,8 @@ pub struct App {
     /// request to join, its account, its end
     pub asks: HashMap<u128, (u128, u64)>,
     pub pushes: Vec<Push>,
+    /// devices that just signed in, and when each was last given something to open its vault with
+    arriving: HashMap<u128, u64>,
     /// Whom the request at hand is about, once known. Answers show nothing of other users: that is proved.
     pub about: Option<u128>,
     /// number of the commit that new changes go into, and of the last one done
@@ -83,6 +85,9 @@ pub const NOT_FOUND: Refusal = Refusal(404, "Not found.");
 pub const UNREADABLE: Refusal = Refusal(400, "Invalid request.");
 pub const SIGNED_OUT: Refusal = Refusal(401, "Sign in again.");
 pub const STALE: Refusal = Refusal(400, "This item was changed on another device. Sync and try again.");
+/// Milliseconds an app needs to take in its vault.
+const ARRIVAL: u64 = 3000;
+
 pub const NEEDS_TOUCH: Refusal = Refusal(403, "This needs a passkey sign-in within the last two minutes.");
 
 impl App {
@@ -96,6 +101,7 @@ impl App {
             emails,
             asks: HashMap::new(),
             pushes: Vec::new(),
+            arriving: HashMap::new(),
             about: None,
             batch: 1,
             saved: 0,
@@ -159,6 +165,25 @@ impl App {
             Resp::Denied if self.user(c).is_err() => Err(SIGNED_OUT),
             Resp::Denied | Resp::Token(_) => Err(NEEDS_TOUCH),
         }
+    }
+
+    pub fn signed_in(&mut self, dev: u128) {
+        let now = self.now;
+        // phones never open a socket
+        self.arriving.retain(|_, at| now.abs_diff(*at) < ARRIVAL);
+        self.arriving.insert(dev, now);
+    }
+
+    pub fn synced(&mut self, dev: u128) {
+        if let Some(at) = self.arriving.get_mut(&dev) {
+            *at = self.now;
+        }
+    }
+
+    /// An app that signs in asks for its vault, and asks again once its socket is answered. If the two meet, the
+    /// extension (2026.11) may show no items. If the second is late, it may take back what the user did meanwhile.
+    pub fn arrives(&self, dev: u128) -> bool {
+        self.arriving.get(&dev).is_some_and(|at| self.now.abs_diff(*at) < ARRIVAL)
     }
 
     pub fn id() -> u128 {
