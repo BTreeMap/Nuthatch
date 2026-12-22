@@ -473,7 +473,8 @@ fn bad_tokens_and_large_bodies_are_refused() {
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
     let good = app.token.clone();
-    for i in [good.len() - 1, good.len() - 60, good.len() - 130] {
+    // in the last part: the server reads no other
+    for i in [good.len() - 1, good.len() - 60, good.len() - 110] {
         let mut t = good.clone().into_bytes();
         t[i] = if t[i] == b'A' { b'B' } else { b'A' };
         app.token = String::from_utf8(t).unwrap();

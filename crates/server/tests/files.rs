@@ -297,7 +297,7 @@ fn nobody_reaches_the_files_of_others() {
     let good = link(&mut app, &mine, &file);
     assert_eq!(other.http.call("GET", &good, &[], b"").ok().body, b"secret");
     let sealed = B64.decode(good.strip_prefix("/files/").unwrap()).unwrap();
-    for at in [0, 1, 20, 40, 45, 60, 104] {
+    for at in [0, 1, 20, 40, 45, 60, 88] {
         let mut bad = sealed.clone();
         bad[at] ^= 1;
         assert_eq!(
@@ -306,7 +306,7 @@ fn nobody_reaches_the_files_of_others() {
             "{at}"
         );
     }
-    let signer = Key::derive(SECRET.as_bytes(), b"link");
+    let signer = Key::derive(SECRET.as_bytes(), "nuthatch 2026-12-22 links to files");
     let (uid, id, until) = token::open_link(&signer, &sealed).unwrap();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
     assert!((now + 240_000..=now + 300_000).contains(&until));

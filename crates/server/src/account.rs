@@ -462,7 +462,7 @@ fn put_token(app: &App, c: &Claims, client: &str, out: &mut Vec<u8>) {
         scope: ["api", "offline_access"],
         amr: ["Application"],
     };
-    put_b64(out, br#"{"alg":"HS384","typ":"JWT"}"#);
+    put_b64(out, br#"{"alg":"BLAKE3","typ":"JWT"}"#);
     out.push(b'.');
     put_b64(out, &bytes(&said));
     out.push(b'.');

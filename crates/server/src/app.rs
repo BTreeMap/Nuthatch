@@ -51,11 +51,11 @@ pub struct Keys {
 impl Keys {
     pub fn new(secret: &[u8]) -> Keys {
         Keys {
-            access: Key::derive(secret, b"access"),
-            challenge: Key::derive(secret, b"challenge"),
-            invitation: Key::derive(secret, b"invitation"),
-            code: Key::derive(secret, b"code"),
-            link: Key::derive(secret, b"link"),
+            access: Key::derive(secret, "nuthatch 2026-12-22 access tokens"),
+            challenge: Key::derive(secret, "nuthatch 2026-12-22 passkey challenges"),
+            invitation: Key::derive(secret, "nuthatch 2026-12-22 invitations"),
+            code: Key::derive(secret, "nuthatch 2026-12-22 export codes"),
+            link: Key::derive(secret, "nuthatch 2026-12-22 links to files"),
         }
     }
 }

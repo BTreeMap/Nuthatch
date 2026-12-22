@@ -1,9 +1,9 @@
 //! Statements this server signs for itself: access tokens, challenges, invitations, links to files.
 //!
-//! One fixed layout, 57 bytes and a 48-byte tag, so checking one is a MAC and no parsing.
+//! One fixed layout, 57 bytes and a 32-byte tag, so checking one is a MAC and no parsing.
 
 #[cfg(verus_keep_ghost)]
-use crate::crypto::hmac384;
+use crate::crypto::tag_of;
 use crate::crypto::{Key, TAG};
 use crate::model::Claims;
 use vstd::bytes::*;
@@ -40,7 +40,7 @@ spec fn body(f: Fields) -> Seq<u8> {
 }
 
 spec fn sealed(key: Seq<u8>, f: Fields) -> Seq<u8> {
-    body(f) + hmac384(key, body(f))
+    body(f) + tag_of(key, body(f))
 }
 
 fn seal(key: &Key, f: Fields) -> (out: Vec<u8>)
@@ -71,7 +71,7 @@ fn open(key: &Key, bytes: &[u8]) -> (r: Option<Fields>)
     ensures
         match r {
             Some(f) => bytes@ == sealed(key@, f),
-            None => forall|f: Fields| bytes@ != #[trigger] sealed(key@, f) || hmac384(key@, body(f)).len() != TAG,
+            None => forall|f: Fields| bytes@ != #[trigger] sealed(key@, f) || tag_of(key@, body(f)).len() != TAG,
         },
 {
     proof {
@@ -85,10 +85,10 @@ fn open(key: &Key, bytes: &[u8]) -> (r: Option<Fields>)
     let head = slice_subrange(bytes, 0, BODY);
     if !key.check(head, slice_subrange(bytes, BODY, SEALED)) {
         proof {
-            assert forall|f: Fields| bytes@ != #[trigger] sealed(key@, f) || hmac384(key@, body(f)).len() != TAG by {
-                if bytes@ == sealed(key@, f) && hmac384(key@, body(f)).len() == TAG {
+            assert forall|f: Fields| bytes@ != #[trigger] sealed(key@, f) || tag_of(key@, body(f)).len() != TAG by {
+                if bytes@ == sealed(key@, f) && tag_of(key@, body(f)).len() == TAG {
                     assert(head@ =~= body(f));
-                    assert(bytes@.subrange(BODY as int, SEALED as int) =~= hmac384(key@, body(f)));
+                    assert(bytes@.subrange(BODY as int, SEALED as int) =~= tag_of(key@, body(f)));
                 }
             }
         }

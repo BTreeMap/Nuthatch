@@ -1,63 +1,62 @@
-//! Trusted: every call into AWS-LC, and what the proofs believe about it.
+//! Trusted: every call into AWS-LC and BLAKE3, and what the proofs believe about them.
 //!
-//! - `hash2` is SHA-384 of its two arguments joined.
-//! - `Key::tag` is HMAC-SHA-384; `Key::check` compares in constant time.
+//! - `hash2` is BLAKE3 of its two arguments joined.
+//! - `Key::tag` is BLAKE3 with a key; `Key::check` compares in constant time.
 //!
 //! That nobody finds two inputs with one hash, or a tag without the key, is assumed in words, never used by a proof.
+//!
+//! What only this server reads is BLAKE3. SHA-256, SHA-1 and the signatures are what WebAuthn and WebSocket ask for.
 
-use aws_lc_rs::{constant_time, digest, hmac, rand, signature};
+use aws_lc_rs::{digest, rand, signature};
 use vstd::prelude::*;
 
 verus! {
 
-pub const TAG: usize = 48;
+pub const TAG: usize = 32;
 
-pub uninterp spec fn sha384(m: Seq<u8>) -> Seq<u8>;
+pub uninterp spec fn hash_of(m: Seq<u8>) -> Seq<u8>;
 
-pub uninterp spec fn hmac384(key: Seq<u8>, m: Seq<u8>) -> Seq<u8>;
+pub uninterp spec fn tag_of(key: Seq<u8>, m: Seq<u8>) -> Seq<u8>;
 
 #[verifier::external_body]
 pub fn hash2(a: &[u8], b: &[u8]) -> (h: Vec<u8>)
     ensures
-        h@ == sha384(a@ + b@),
+        h@ == hash_of(a@ + b@),
         h.len() == TAG,
 {
-    let mut c = digest::Context::new(&digest::SHA384);
-    c.update(a);
-    c.update(b);
-    c.finish().as_ref().to_vec()
+    blake3::Hasher::new().update(a).update(b).finalize().as_bytes().to_vec()
 }
 
 #[verifier::external_body]
 pub struct Key {
-    key: hmac::Key,
+    key: [u8; 32],
 }
 
 impl Key {
     pub uninterp spec fn view(&self) -> Seq<u8>;
 
-    /// one key per use, all from one secret
+    /// One key per use, all from one secret. `purpose` is the same for ever, and nothing else in the world uses it.
     #[verifier::external_body]
-    pub fn derive(secret: &[u8], label: &[u8]) -> Key {
-        let root = hmac::Key::new(hmac::HMAC_SHA384, secret);
-        Key { key: hmac::Key::new(hmac::HMAC_SHA384, hmac::sign(&root, label).as_ref()) }
+    pub fn derive(secret: &[u8], purpose: &str) -> Key {
+        Key { key: blake3::derive_key(purpose, secret) }
     }
 
     #[verifier::external_body]
     pub fn tag(&self, m: &[u8]) -> (t: Vec<u8>)
         ensures
-            t@ == hmac384(self@, m@),
+            t@ == tag_of(self@, m@),
             t.len() == TAG,
     {
-        hmac::sign(&self.key, m).as_ref().to_vec()
+        blake3::keyed_hash(&self.key, m).as_bytes().to_vec()
     }
 
     #[verifier::external_body]
     pub fn check(&self, m: &[u8], tag: &[u8]) -> (ok: bool)
         ensures
-            ok == (tag@ == hmac384(self@, m@)),
+            ok == (tag@ == tag_of(self@, m@)),
     {
-        constant_time::verify_slices_are_equal(hmac::sign(&self.key, m).as_ref(), tag).is_ok()
+        // comparing with a `blake3::Hash` takes the same time wherever the two differ
+        <[u8; TAG]>::try_from(tag).is_ok_and(|tag| blake3::keyed_hash(&self.key, m) == tag)
     }
 }
 

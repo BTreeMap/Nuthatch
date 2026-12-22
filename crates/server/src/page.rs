@@ -2,7 +2,7 @@
 
 use crate::http::{Method, Reply, Request};
 use crate::text::b64;
-use nuthatch_core::crypto::sha256;
+use nuthatch_core::crypto::hash;
 use std::sync::LazyLock;
 
 struct File {
@@ -17,7 +17,7 @@ static FILES: LazyLock<Vec<File>> = LazyLock::new(|| {
     macro_rules! file {
         ($path:literal, $name:literal, $kind:literal) => {{
             let bytes = include_bytes!(concat!("../../../web/dist/", $name, ".br"));
-            File { path: $path, kind: $kind, bytes, tag: format!("\"{}\"", b64(&sha256(bytes)[..12])) }
+            File { path: $path, kind: $kind, bytes, tag: format!("\"{}\"", b64(&hash(bytes)[..12])) }
         }};
     }
     vec![

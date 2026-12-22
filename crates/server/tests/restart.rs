@@ -2,8 +2,8 @@
 
 mod common;
 
-use aws_lc_rs::digest::{SHA384, digest};
 use common::*;
+use nuthatch_core::crypto::hash;
 use serde_json::{Value, json};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -221,8 +221,8 @@ fn edit_log(s: &Server, from: &[u8], to: &[u8]) -> usize {
             block[i..i + to.len()].copy_from_slice(to);
             edits += 1;
         }
-        let tag = digest(&SHA384, &block[48..]);
-        block[..48].copy_from_slice(tag.as_ref());
+        let tag = hash(&block[32..]);
+        block[..32].copy_from_slice(&tag);
         db.bind("put", &[&[&row[0]], &[&block]]).unwrap();
         db.sync().unwrap();
         db.finish().unwrap();

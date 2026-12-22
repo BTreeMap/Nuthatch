@@ -1,12 +1,12 @@
 //! State, the log bytes that rebuild it, and how a restart reads them.
 //!
 //! log   = magic, blocks
-//! block = SHA-384 of the rest, own offset, payload length, payload
+//! block = BLAKE3 of the rest, own offset, payload length, payload
 //!
 //! One block per batch: a batch is whole in the log or absent.
 
 #[cfg(verus_keep_ghost)]
-use crate::crypto::sha384;
+use crate::crypto::hash_of;
 use crate::crypto::{TAG, hash2};
 use crate::model;
 use crate::state::{Delta, Device, Item, Passkey, Req, Resp, State, User};
@@ -55,7 +55,7 @@ pub open spec fn sound(rs: Seq<Rec>) -> bool {
 
 pub open spec fn block(at: int, payload: Seq<u8>) -> Seq<u8> {
     let rest = spec_u64_to_le_bytes(at as u64) + spec_u64_to_le_bytes(payload.len() as u64) + payload;
-    sha384(rest) + rest
+    hash_of(rest) + rest
 }
 
 pub open spec fn layout(at: int, bs: Seq<Seq<Rec>>) -> Seq<u8>
@@ -85,14 +85,14 @@ pub open spec fn opens(b: Seq<u8>, at: int) -> bool {
     &&& b.len() >= HEAD
     &&& spec_u64_from_le_bytes(b.subrange(TAG as int, TAG + 8)) == at
     &&& HEAD + len <= b.len()
-    &&& b.take(TAG as int) == sha384(b.subrange(TAG as int, HEAD + len))
+    &&& b.take(TAG as int) == hash_of(b.subrange(TAG as int, HEAD + len))
 }
 
 /// a log holding these blocks
 pub open spec fn written(log: Seq<u8>, bs: Seq<Seq<Rec>>) -> bool {
     &&& log == MAGIC@ + layout(MAGIC@.len() as int, bs)
     &&& forall|i: int| 0 <= i < bs.len() ==> sound(#[trigger] bs[i])
-    &&& forall|m: Seq<u8>| (#[trigger] sha384(m)).len() == TAG
+    &&& forall|m: Seq<u8>| (#[trigger] hash_of(m)).len() == TAG
 }
 
 pub struct Engine {
@@ -703,7 +703,7 @@ proof fn block_opens(at: int, payload: Seq<u8>, rest: Seq<u8>)
     requires
         0 <= at <= u64::MAX,
         payload.len() <= u64::MAX,
-        forall|m: Seq<u8>| (#[trigger] sha384(m)).len() == TAG,
+        forall|m: Seq<u8>| (#[trigger] hash_of(m)).len() == TAG,
     ensures
         opens(block(at, payload) + rest, at),
         spec_u64_from_le_bytes((block(at, payload) + rest).subrange(TAG + 8, HEAD as int)) == payload.len(),
@@ -716,7 +716,7 @@ proof fn block_opens(at: int, payload: Seq<u8>, rest: Seq<u8>)
     let inner = a + l + payload;
     assert(b.subrange(TAG as int, TAG + 8) =~= a);
     assert(b.subrange(TAG + 8, HEAD as int) =~= l);
-    assert(b.take(TAG as int) =~= sha384(inner));
+    assert(b.take(TAG as int) =~= hash_of(inner));
     assert(b.subrange(TAG as int, HEAD + payload.len()) =~= inner);
     assert(b.subrange(HEAD as int, HEAD + payload.len()) =~= payload);
 }
