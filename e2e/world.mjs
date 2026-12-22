@@ -152,7 +152,7 @@ async function start() {
     // locking makes the extension reload itself, which an unpacked one survives only in developer mode
     await page.goto("chrome://extensions");
     await page.evaluate(() => chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }));
-    return new Browser(page, await page.context().newCDPSession(page));
+    return new Browser(page, await page.context().newCDPSession(page), journal);
   }
 
   const apps = [];
@@ -235,9 +235,10 @@ const exact = (name) => ({ name, exact: typeof name === "string" });
 
 /** One person's browser: a tab, a passkey provider whose user always says yes, and the extension. */
 class Browser {
-  constructor(page, cdp) {
+  constructor(page, cdp, journal) {
     this.page = page;
     this.cdp = cdp;
+    this.journal = journal;
   }
 
   /** Ends with the tab's debugging session: tabs that hold passkeys must stay open. */
@@ -260,7 +261,7 @@ class Browser {
   async window() {
     const opened = this.page.context().waitForEvent("page");
     await this.cdp.send("Target.createTarget", { url: "about:blank", newWindow: true });
-    return new Browser(await opened);
+    return new Browser(await opened, undefined, this.journal);
   }
 
   async join(link, email) {
@@ -346,9 +347,15 @@ class Browser {
     await this.reads("self-hosted");
   }
 
+  /** Ends when the extension has asked for news, 3 seconds later. Until then a person has not changed anything yet. */
   async signIn() {
+    const before = this.journal.length;
     await this.press("Log in with passkey");
     await this.page.waitForURL(/#\/tabs\/vault/);
+    for (const end = Date.now() + 20_000; !this.journal.slice(before).some((l) => l.includes("/revision-date")); ) {
+      assert.ok(Date.now() < end, "the extension does not ask for news");
+      await this.page.waitForTimeout(100);
+    }
   }
 
   dialog = () => this.page.locator(".cdk-overlay-container");
