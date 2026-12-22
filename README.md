@@ -2,7 +2,7 @@
 
 Nuthatch is an unofficial, self-hosted Bitwarden server. It uses passkeys instead of a master password, and its core is verified with [Verus](https://github.com/verus-lang/verus).
 
-Bitwarden apps encrypt a vault before they send it, so the server stores ciphertext. The server still decides who can sign in, which devices can join, and which of two conflicting edits is kept. In Nuthatch a small core makes these decisions, and its properties are proved on the code that runs. It is meant for one person or a small group.
+Bitwarden apps encrypt a vault before they send it, so the server stores ciphertext. The server still decides who can sign in, which devices can join, and which of two conflicting edits is kept. In Nuthatch a small core makes these decisions, and its properties are proved on the code that runs. The data is kept in PostgreSQL. It is meant for one person or a small group.
 
 This is an early version. Keep a copy of your passwords elsewhere.
 
@@ -23,12 +23,26 @@ Passkeys are bound to the hostname, so it cannot be changed later.
 
 | Variable | Description |
 |---|---|
+| `DATABASE_URL` | PostgreSQL 18 or later, as `postgres://user:password@host:5432/database` |
 | `NUTHATCH_ORIGIN` | Public URL |
 | `NUTHATCH_SERVER_SECRET` | At least 32 characters. Signs access tokens and invitations. Changing it invalidates open invitations and can sign apps out; stored data does not depend on it |
-| `NUTHATCH_DATA` | Data directory (default: `/data`) |
 | `NUTHATCH_LISTEN` | Listen address (default: `[::]:8080`) |
 
-All data is in one file, `nuthatch.log`. To back it up, stop the server, copy the file, and start the server again.
+All data is in one table, `nuthatch_log`. Back it up with `pg_dump`; the server can keep running:
+
+```bash
+docker compose exec -T postgres pg_dump -U nuthatch -Fc nuthatch > nuthatch.dump
+```
+
+To restore it:
+
+```bash
+docker compose stop nuthatch
+docker compose exec -T postgres pg_restore -U nuthatch -d nuthatch --clean --if-exists < nuthatch.dump
+docker compose start nuthatch
+```
+
+The connection to PostgreSQL is not encrypted, so keep the two on one host or a private network. Connect directly, not through a pooler. One server uses a database at a time. A second one waits and takes over when the first stops.
 
 ## Connecting apps
 
@@ -65,15 +79,15 @@ Verus proves the following about the code in [`crates/core`](crates/core/src):
 - An invitation creates one account.
 - Reading the log restores the state that was written, except for sign-in requests that were still pending.
 
-The proofs assume that Verus, the Rust compiler, Rust's standard library and the cryptography in [AWS-LC](https://github.com/aws/aws-lc) are correct. They do not cover the code around the core (HTTP, parsing of passkey responses, file access, the account page) or the apps. A compromised server could still withhold data, serve an old copy, or change the account page.
+The proofs assume that Verus, the Rust compiler, Rust's standard library and the cryptography in [AWS-LC](https://github.com/aws/aws-lc) are correct. They do not cover PostgreSQL, the code around the core (HTTP, parsing of passkey responses, database access, the account page) or the apps. A compromised server could still withhold data, serve an old copy, or change the account page.
 
 To check the proofs, put Verus `0.2026.12.06.d8ac11a` on your `PATH` and run `scripts/check.sh`. It also removes one rule at a time and confirms that a proof then fails.
 
 ## Performance
 
-The image is a 4 MB download. The server runs one thread and uses about 4 MB of memory plus the size of the vaults. A change is synced to disk before it is acknowledged.
+The image is a 4 MB download. The server runs one thread and holds the vaults in memory, about 4 MB plus their size. PostgreSQL has a change on disk before the app is told it is saved.
 
-The table shows server CPU time per request on a shared 2-core virtual machine. The baseline makes the same system calls and does nothing else.
+The table shows server CPU time per request on a shared 2-core virtual machine. The baseline makes the same system calls and commits, and does nothing else.
 
 | Request | Nuthatch | Baseline |
 |---|---|---|
@@ -82,7 +96,7 @@ The table shows server CPU time per request on a shared 2-core virtual machine. 
 | Change an item, 64 clients at once | 12 µs | 6 µs |
 | Full sync of 500 items (580 KB) | 220 µs | 86 µs |
 
-`cargo bench --target x86_64-unknown-linux-musl` runs these measurements.
+`cargo bench --target x86_64-unknown-linux-musl` runs these measurements, with `DATABASE_URL` set.
 
 ## Name
 

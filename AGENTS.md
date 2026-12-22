@@ -34,11 +34,13 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 
 ## 2. Stored data never breaks
 
-- One file, `nuthatch.log`: magic, blocks, synced zeros. Block = whole batch or absent. Format in `engine.rs`, records in `wire.rs`.
+- PostgreSQL 18 or later, nothing else. One table, `nuthatch_log`: one row per block, `at` = its offset. Rows in order = the log: magic, blocks. Format in `engine.rs`, records in `wire.rs`. State lives in memory; table is read once, at start.
 - Permanent, add but never change: record tags and field order (`wire::fields`), first byte of item, `Head` layout, `KNOWN` order (`vault.rs`), public key first byte (`webauthn.rs`), field names of structs kept in `info`, `profile`, `keys`, `wrapped`.
 - Log holds deltas, not requests: code of `decide` may change, meaning of old delta may not.
-- Append, `fdatasync`, then answer. Any write error = process ends: state is ahead of disk.
-- Bad block with whole block after it = saved data damaged = refuse to start. Bad block at end = batch cut short, nobody was told; drop, rewrite file.
+- Commit, then answer. Session sets `synchronous_commit = on` itself. Any database error = process ends: state is ahead of log. Restart waits for database.
+- One writer: session holds advisory lock as long as it serves. Second server waits for it, then reads log. Pooler breaks this: connect directly.
+- Any bytes that are no whole block at their offset = damage = refuse to start.
+- Snapshot replaces log in one transaction by `DELETE`, never `TRUNCATE`: a dump under way must see old rows.
 - Versions of one item never share a second, account revision rises with every change. Some apps cut revision to seconds, so core compares seconds.
 
 ## 3. Only passkey, device secret or approval makes session
@@ -59,7 +61,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - New rule = new theorem plus broken variant in `scripts/check.sh`.
 - Prove own logic, trust std. Std has the operation = call it, never rewrite it to get a proof. `vstd` specifies it = use that. It does not = state the assumption in `stdlib.rs`: one line of std, one ordinary test.
 - Trusted code only in `stdlib.rs` and `crypto.rs`; `check.sh` enforces. No `admit`.
-- Trusted outside proof: `webauthn.rs`, `disk.rs`, routing. Keep small; move rule into core when it guards vault.
+- Trusted outside proof: `webauthn.rs`, `db.rs`, routing. Keep small; move rule into core when it guards vault.
 
 ## 5. Official apps work unmodified
 
@@ -77,19 +79,19 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 
 ## 6. Request costs little more than its system calls
 
-- One thread, one `epoll` loop (`net.rs`). Turn = read all, run all, one flush for all changes, send all, then close dead sockets. No locks, channels, async runtime.
-- No answer leaves before changes of its turn are synced. Nothing to sync = answer at once.
-- Bound = floor: bare loop with same bytes and same flush. `cargo bench` prints both. Judge change by `over` and `ratio`, on musl target.
+- One thread, one `epoll` loop (`net.rs`). Turn = read all, run all, start commit, send what may leave, then close dead sockets. No locks, channels, async runtime. Nothing blocks once serving.
+- One commit at a time; changes made meanwhile share next one.
+- Answer waits only while its user has unsaved changes (`App::settled`): others cannot show in it, that is proved. `App::about` names user; unnamed = waits for everything. Same for live updates.
+- Bound = floor: bare loop with same bytes and same commit. `cargo bench` prints both. Judge change by `over` and `ratio`, on musl target.
 - Two builds: `NUTHATCH=<binary> cargo bench`, ABBA order, compare best and range.
 - Response body is written straight into connection's buffer, length patched after. One spare buffer kept by loop.
 - Work once per item at write, not per sync: item stored as ready JSON, cipher front = template.
-- Zeros synced ahead of log end: change overwrites, so one flush, not two.
 - Token check = one MAC, no JSON.
 - Allocator = mimalloc, Microsoft's bindings, on every target.
 
 ## 7. Least code, least trust
 
-- Crypto = AWS-LC through `aws-lc-rs`, one module (`crypto.rs`), nothing else calls it. MAC and hash = SHA-384 family; SHA-256 and SHA-1 only where WebAuthn and WebSocket fix them.
+- Crypto = AWS-LC through `aws-lc-rs`, one module (`crypto.rs`), nothing else calls it. Exception: `postgres-protocol` signs in to database with its own. MAC and hash = SHA-384 family; SHA-256 and SHA-1 only where WebAuthn and WebSocket fix them.
 - `unsafe` forbidden in server crate.
 - Plain HTTP/1.1. TLS, client certificates = proxy's work: no TLS library, never trust what proxy checked. Proofs hold without it.
 - First check problem exists, then simplest design. Prefer deleting to adding. One implementation per concern. Abstraction only for second real use.
@@ -106,6 +108,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 
 ```bash
 cd web && npm ci && npm run build       # first: server embeds web/dist
+export DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres   # user may create databases
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 scripts/check.sh                        # proofs; verus and cargo-verus on PATH, version in quality-gate.yml
@@ -127,7 +130,8 @@ EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concur
 | `crates/server/src/net.rs` | Loop, connections, timeouts |
 | `crates/server/src/{http,hub,json,text}.rs` | HTTP, WebSocket and SignalR, JSON, ids and dates |
 | `crates/server/src/{api,account,vault,page}.rs` | Routes; accounts, sign-in, devices; items; page files |
-| `crates/server/src/{app,disk,webauthn}.rs` | What handlers share; log file; passkey responses |
+| `crates/server/src/{app,webauthn}.rs` | What handlers share; passkey responses |
+| `crates/server/src/{db,pg}.rs` | Log in PostgreSQL; its client |
 | `crates/server/tests` | Real binary over TCP, software passkey |
 | `web/src` | Account page; `vault.js` = keys, `page.js` = screens |
 | `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser |
