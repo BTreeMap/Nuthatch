@@ -44,7 +44,7 @@ This was tested against a stand-in for the relay, not yet with Bitwarden's relay
 
 ### Database and backup
 
-All data is in two tables: `nuthatch_log` for accounts and items, `nuthatch_file` for the contents of attachments. An attachment takes 1.02 times its size on disk. Back both up with `pg_dump`; the server can keep running:
+All data is in three tables: `nuthatch_log` for accounts and items, `nuthatch_address` for the email address of each account, and `nuthatch_file` for the contents of attachments. An attachment takes 1.02 times its size on disk. Back up all three with `pg_dump`; the server can keep running:
 
 ```bash
 docker compose exec -T postgres pg_dump -U nuthatch -Fc nuthatch > nuthatch.dump
@@ -59,6 +59,8 @@ docker compose start nuthatch
 ```
 
 The server opens two connections to PostgreSQL. They are not encrypted, so keep both programs on one host or a private network, and connect directly, not through a pooler. Only one server uses a database at a time. If you start a second one, it waits and takes over when the first stops.
+
+If PostgreSQL restarts, the server connects again by itself. Requests wait for that, and after about 10 seconds they fail with a message that says so. If a change cannot be saved, the app gets an error and the change is undone. If the data of an account is damaged, the server says so in its log and refuses that account only.
 
 ## Connecting apps
 
@@ -99,7 +101,7 @@ Verus proves the following about the code in [`crates/core`](crates/core/src):
 - Removing a passkey ends all earlier sessions. Signing out a device ends its session at once.
 - When two devices edit the same version of an item, the second edit is refused.
 - An invitation creates one account.
-- Reading the log restores the state that was written, except for sign-in requests that were still pending.
+- Reading an account from the database gives the account that was saved. The server refuses it if a row in between is missing, or if a row was changed or belongs to another account.
 
 The proofs assume that Verus, the Rust compiler, Rust's standard library, [AWS-LC](https://github.com/aws/aws-lc) and [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) are correct. They do not cover PostgreSQL, the code around the core (HTTP, parsing of passkey responses, database access, the account page) or the apps. A compromised server could still withhold data, serve an old copy, or change the account page.
 
@@ -107,18 +109,18 @@ To check the proofs, put Verus `0.2026.12.06.d8ac11a` on your `PATH` and run `sc
 
 ## Performance
 
-The image is a 5 MB download. One thread serves all requests and holds the vaults in memory: 6 MB in all when empty, and 10 to 14 MB with 500 items. Attachments stay in the database and pass through in small pieces. PostgreSQL has a change on disk before the app is told it is saved.
+The image is a 5 MB download. One thread serves all requests and holds the vaults in memory: 6 MB in all when empty, and 10 to 16 MB with 500 items. Attachments stay in the database and pass through in small pieces. PostgreSQL has a change on disk before the app is told it is saved.
 
 The table shows CPU time per request on a shared 2-core virtual machine, without PostgreSQL's own. The baseline makes the same system calls and commits, and does nothing else.
 
 | Request | Nuthatch | Baseline |
 |---|---|---|
 | Revision date | 6 µs | 4 µs |
-| Change an item | 33 µs | 26 µs |
+| Change an item | 36 µs | 26 µs |
 | Change an item, 64 clients at once | 9 µs | 5 µs |
-| Full sync of 500 items (580 KB) | 214 µs | 81 µs |
+| Full sync of 500 items (580 KB) | 234 µs | 99 µs |
 
-One change is saved in 0.12 ms, and in 0.11 ms by the baseline. On the same machine, without a network in between, a 105 MB attachment is saved in 0.5 s and fetched in 0.3 s.
+One change is saved in 0.14 ms, and in 0.12 ms by the baseline. On the same machine, without a network in between, a 105 MB attachment is saved in 0.5 s and fetched in 0.3 s.
 
 `cargo bench --target x86_64-unknown-linux-musl` runs these measurements, with `DATABASE_URL` set.
 
