@@ -6,7 +6,7 @@ use aws_lc_rs::digest::{SHA384, digest};
 use common::*;
 use serde_json::{Value, json};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn sorted(mut sync: Value) -> Value {
     for list in ["ciphers", "folders"] {
@@ -61,7 +61,11 @@ fn end_while_writing(end: fn(&mut Server)) {
                     }
                 });
             }
-            std::thread::sleep(Duration::from_millis(300));
+            // however slow the disk is
+            let late = Instant::now() + Duration::from_secs(60);
+            while answered.lock().unwrap().len() < 100 && Instant::now() < late {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             end(&mut s);
         });
         s.boot();
@@ -70,7 +74,7 @@ fn end_while_writing(end: fn(&mut Server)) {
         let kept: std::collections::HashSet<_> =
             sync["ciphers"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
         let answered = answered.into_inner().unwrap();
-        assert!(answered.len() > 50, "only {} answers", answered.len());
+        assert!(answered.len() >= 100, "only {} answers", answered.len());
         assert!(answered.iter().all(|name| kept.contains(name.as_str())));
     }
 }
