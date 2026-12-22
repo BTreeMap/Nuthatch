@@ -2,10 +2,9 @@
 //! not hold up a change.
 //!
 //! What a part belongs to is for the log to say. Parts are written before the log names their file whole, and
-//! deleted after it has dropped it, so a stop in between leaves parts nobody asks for: `open` deletes them. The
-//! session does not wait for the disk. The log's next commit does, for all that PostgreSQL wrote before it.
+//! deleted after it has dropped it, so a stop in between leaves parts nobody asks for: `open` deletes them. This
+//! connection does not wait for the disk. The log's next commit does, for all that PostgreSQL wrote before it.
 
-use crate::db::patient;
 use crate::pg::{Pg, Refused, Target};
 use anyhow::{Result, bail};
 use bytes::Bytes;
@@ -45,9 +44,10 @@ pub struct Parts {
 pub type Done = (Ticket, Option<Vec<Bytes>>);
 
 impl Parts {
-    /// Connects, and deletes what no file in `known` consists of. To be called only while the log is locked.
-    pub fn open(to: &Target, known: &HashSet<Name>) -> Result<Parts> {
-        let mut pg = patient(to)?;
+    /// Connects, and deletes what no file in `known` consists of, except of owners in `broken`: which files they have
+    /// is not known. To be called only while the log is locked.
+    pub fn open(to: &Target, known: &HashSet<Name>, broken: &[u128]) -> Result<Parts> {
+        let mut pg = Pg::connect(to)?;
         pg.rows("SET synchronous_commit = off")?;
         pg.rows(
             "CREATE TABLE IF NOT EXISTS nuthatch_file (owner uuid, file uuid, part int, \
@@ -72,7 +72,7 @@ impl Parts {
         let mut parts = Parts { pg, asked: VecDeque::new(), rows: Vec::new(), failed: false };
         for row in parts.pg.rows("SELECT owner, file FROM nuthatch_file WHERE part = 0")? {
             let [owner, file] = [0, 1].map(|i| u128::from_be_bytes(row[i][..].try_into().expect("a uuid")));
-            if !known.contains(&Name { owner, file }) {
+            if !known.contains(&Name { owner, file }) && !broken.contains(&owner) {
                 parts.pg.bind("erase", &[&[&owner.to_be_bytes()], &[&file.to_be_bytes()]])?;
                 parts.pg.sync()?;
                 parts.pg.finish()?;
@@ -86,7 +86,7 @@ impl Parts {
         &self.pg
     }
 
-    /// A lost connection shows in `turn`, whose caller then ends the process.
+    /// A lost connection shows in `turn`.
     fn ask(&mut self, what: &str, values: &[&[&[u8]]], ticket: Option<Ticket>) {
         let _ = self.pg.bind(what, values).and_then(|()| self.pg.sync());
         self.asked.push_back(ticket);

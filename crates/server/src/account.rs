@@ -99,7 +99,13 @@ fn invited(app: &App, invite: &str, email: &str) -> Answer<(u128, u64)> {
     if signed != digest(email) || app.now >= until {
         return Err(UNINVITED);
     }
-    if app.emails.contains_key(email) { Err(USED) } else { Ok((uid, until)) }
+    match app.emails.get(email) {
+        Some(owner) => {
+            app.concerns(*owner);
+            Err(USED)
+        }
+        None => Ok((uid, until)),
+    }
 }
 
 // Passkeys
@@ -236,7 +242,7 @@ pub fn join(app: &mut App, body: &[u8]) -> Answer {
     let (cred, passkey) = new_passkey(app, &join.passkey, uid)?;
     let profile = Profile { email: email.clone(), name: None, color: None, created: app.now }.bytes();
     let keys = join.keys.get().as_bytes().to_vec();
-    match app.serve(Req::Join { uid, until, profile, keys, cred, passkey }) {
+    match app.serve(Req::Join { uid, until, profile, keys, cred, passkey })? {
         Resp::Done => {
             app.emails.insert(email, uid);
             Ok(())
@@ -348,7 +354,7 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
     if g.kind == "refresh_token" {
         let b = unb64_exact::<REFRESH>(g.refresh.as_bytes()).ok_or(SIGNED_OUT)?;
         let id = |at: usize| u128::from_be_bytes(b[at..at + 16].try_into().expect("sixteen bytes"));
-        return match app.serve(Req::Refresh { uid: id(0), dev: id(16), secret: hash(&b[32..]) }) {
+        return match app.serve(Req::Refresh { uid: id(0), dev: id(16), secret: hash(&b[32..]) })? {
             Resp::Token(c) => {
                 out.raw(r#"{"access_token":""#);
                 put_token(app, &c, &g.client, out);
@@ -377,7 +383,7 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
         "webauthn" => {
             let sent: Assertion = serde_json::from_str(&g.response).map_err(|_| UNREADABLE)?;
             let seen = sent.read(&app.site, &app.keys.challenge).ok_or(FAILED)?;
-            let public = app.engine().state().passkey(seen.uid, seen.cred).ok_or(FAILED)?.public.clone();
+            let public = app.here(seen.uid)?.passkey(seen.uid, seen.cred).ok_or(FAILED)?.public.clone();
             if !seen.signed_by(&public) {
                 return Err(FAILED);
             }
@@ -389,7 +395,7 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
             let uid = *app.emails.get(&normal(&g.username)).ok_or(NOT_APPROVED)?;
             let rq = parse_uuid(&g.request).ok_or(UNREADABLE)?;
             let code = hash(g.code.as_bytes());
-            approved = app.engine().state().ask(uid, rq, &code).and_then(|ask| ask.key.clone());
+            approved = app.here(uid)?.ask(uid, rq, &code).and_then(|ask| ask.key.clone());
             (Req::Enter { uid, rq, code, device: device() }, None)
         }
         "password" => {
@@ -400,7 +406,7 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
         }
         _ => return Err(Refusal(400, "This server does not support this way to sign in.")),
     };
-    let Resp::Token(c) = app.serve(request) else {
+    let Resp::Token(c) = app.serve(request)? else {
         return Err(if cred.is_some() { FAILED } else { NOT_APPROVED });
     };
 
@@ -638,13 +644,11 @@ pub fn check_code(app: &App, c: &Claims, body: &[u8]) -> Answer {
 pub const DOMAINS: &str = r#"{"object":"domains","equivalentDomains":[],"globalEquivalentDomains":[]}"#;
 
 pub fn leave(app: &mut App, c: &Claims) -> Answer {
-    let email = Profile::of(app.user(c)?).email;
     app.act(c, Op::Leave).map_err(|e| match e.0 {
         // 403 would sign the app out without a word
         403 => Refusal(400, "You can delete your account only on the account page."),
         _ => e,
     })?;
-    app.emails.remove(&email);
     app.erased.push((c.uid, None));
     app.pushes.push(Push::account(c.uid, Topic::SignedOut, 0, app.now));
     Ok(())
@@ -699,8 +703,7 @@ pub fn concerns_phones(app: &App, push: &Push) -> bool {
     if push.topic == Topic::SignedOut {
         return true;
     }
-    let users = app.engine().state().users();
-    let devices = users.iter().find(|(uid, _)| *uid == push.uid).map(|(_, u)| u.devices.pairs());
+    let devices = app.peek(push.uid).map(|u| u.devices.pairs());
     devices.unwrap_or_default().iter().any(|(dev, d)| Some(*dev) != push.by && is_phone(d))
 }
 
@@ -770,7 +773,7 @@ pub fn knock(app: &mut App, device: u8, body: &[u8], out: &mut Vec<u8>) -> Answe
     let dev = parse_uuid(&k.device_identifier).ok_or(UNREADABLE)?;
     let (rq, code) = (App::id(), hash(k.access_code.as_bytes()));
     let info = bytes(&AskInfo { key: k.public_key, r#type: device, created: app.now });
-    if app.serve(Req::Knock { uid, rq, dev, code: code.clone(), info }) != Resp::Done {
+    if app.serve(Req::Knock { uid, rq, dev, code: code.clone(), info })? != Resp::Done {
         return Err(Refusal(
             429,
             "Too many sign-in requests are waiting. Answer them, or try again in 15 minutes.",
@@ -780,14 +783,14 @@ pub fn knock(app: &mut App, device: u8, body: &[u8], out: &mut Vec<u8>) -> Answe
     app.asks.retain(|_, (_, until)| *until >= now);
     app.asks.insert(rq, (uid, now + ASK_LIFE));
     app.pushes.push(Push::account(uid, Topic::Asked, rq, now));
-    put_ask(app, rq, app.engine().state().ask(uid, rq, &code).ok_or(NOT_FOUND)?, out);
+    put_ask(app, rq, app.here(uid)?.ask(uid, rq, &code).ok_or(NOT_FOUND)?, out);
     Ok(())
 }
 
 /// The waiting device looks, with its access code.
 pub fn waiting(app: &App, rq: u128, code: &str, out: &mut Vec<u8>) -> Answer {
-    let (uid, _) = app.asks.get(&rq).ok_or(NOT_FOUND)?;
-    let ask = app.engine().state().ask(*uid, rq, &hash(code.as_bytes())).ok_or(NOT_FOUND)?;
+    let (uid, _) = *app.asks.get(&rq).ok_or(NOT_FOUND)?;
+    let ask = app.here(uid)?.ask(uid, rq, &hash(code.as_bytes())).ok_or(NOT_FOUND)?;
     put_ask(app, rq, ask, out);
     Ok(())
 }

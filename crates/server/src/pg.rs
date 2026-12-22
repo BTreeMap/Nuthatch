@@ -18,8 +18,9 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 /// Session settings. Whatever the server's defaults, a commit waits for the disk, and a quiet connection stays.
-/// A lost one ends within half a minute, so that a second server can take over.
-const SETTINGS: [(&str, &str); 9] = [
+/// A lost one ends within half a minute, so that a second server can take over. Every statement names its rows by
+/// key, so all are planned once, by index: a small table without statistics would tempt PostgreSQL to read it whole.
+const SETTINGS: [(&str, &str); 15] = [
     ("application_name", "nuthatch"),
     ("synchronous_commit", "on"),
     ("statement_timeout", "0"),
@@ -29,6 +30,12 @@ const SETTINGS: [(&str, &str); 9] = [
     ("tcp_keepalives_idle", "10"),
     ("tcp_keepalives_interval", "5"),
     ("tcp_keepalives_count", "3"),
+    ("plan_cache_mode", "force_generic_plan"),
+    ("enable_seqscan", "off"),
+    ("enable_bitmapscan", "off"),
+    ("enable_hashjoin", "off"),
+    ("enable_mergejoin", "off"),
+    ("jit", "off"),
 ];
 
 pub struct Target {
@@ -96,9 +103,9 @@ impl Refused {
         e
     }
 
-    /// It is starting, stopping or full.
+    /// It is starting, stopping, recovering from a crash, or short of something.
     fn passes(&self) -> bool {
-        self.code == "57P03" || self.code == "53300"
+        matches!(&*self.code, "57P01" | "57P02" | "57P03") || self.code.starts_with("53")
     }
 }
 

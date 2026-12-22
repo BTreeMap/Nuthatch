@@ -1,17 +1,14 @@
-//! How a delta is written in the log, and that reading it back gives the same delta.
+//! How a delta is stored, and that reading it back gives the same delta.
 //!
 //! record = tag, count of numbers, count of strings, numbers (16 bytes), strings (length, bytes)
 
 use crate::model;
-use crate::state::{Delta, Device, Item, Passkey};
+use crate::state::{Ask, Delta, Device, Item, Passkey};
 use vstd::bytes::*;
 use vstd::prelude::*;
 use vstd::slice::{slice_subrange, slice_to_vec};
 
 verus! {
-
-/// one line of the log
-pub type Rec = (u128, model::Delta);
 
 pub open spec fn numbers(ns: Seq<u128>) -> Seq<u8>
     decreases ns.len(),
@@ -37,68 +34,73 @@ pub open spec fn frame(tag: u8, ns: Seq<u128>, ps: Seq<Seq<u8>>) -> Seq<u8> {
     seq![tag, ns.len() as u8, ps.len() as u8] + numbers(ns) + strings(ps)
 }
 
-/// tags and field order are the disk format: add, never change
-pub open spec fn fields(r: Rec) -> (u8, Seq<u128>, Seq<Seq<u8>>) {
-    let uid = r.0;
-    match r.1 {
-        model::Delta::Open { epoch, rev, profile, keys } => (
-            1,
-            seq![uid, epoch as u128, rev as u128],
-            seq![profile, keys],
-        ),
+/// tags and field order are the stored format: add, never change
+pub open spec fn fields(d: model::Delta) -> (u8, Seq<u128>, Seq<Seq<u8>>) {
+    match d {
+        model::Delta::Open { epoch, rev, profile, keys } => (1, seq![epoch as u128, rev as u128], seq![profile, keys]),
         model::Delta::Join { rev, profile, keys, cred, passkey } => (
             2,
-            seq![uid, rev as u128, cred, passkey.used as u128],
+            seq![rev as u128, cred, passkey.used as u128],
             seq![profile, keys, passkey.public, passkey.info, passkey.wrapped],
         ),
-        model::Delta::Profile { rev, profile } => (3, seq![uid, rev as u128], seq![profile]),
-        model::Delta::Put { rev, id, item } => (4, seq![uid, rev as u128, id, item.rev as u128], seq![item.blob]),
-        model::Delta::Cut { rev, id } => (5, seq![uid, rev as u128, id], seq![]),
+        model::Delta::Profile { rev, profile } => (3, seq![rev as u128], seq![profile]),
+        model::Delta::Put { rev, id, item } => (4, seq![rev as u128, id, item.rev as u128], seq![item.blob]),
+        model::Delta::Cut { rev, id } => (5, seq![rev as u128, id], seq![]),
         model::Delta::Login { dev, device, cred, used } => (
             6,
-            seq![uid, dev, cred, used as u128],
+            seq![dev, cred, used as u128],
             seq![device.secret, device.info],
         ),
-        model::Delta::Enter { dev, device, rq } => (7, seq![uid, dev, rq], seq![device.secret, device.info]),
-        model::Delta::DropDevice { dev } => (8, seq![uid, dev], seq![]),
+        model::Delta::Enter { dev, device, rq } => (7, seq![dev, rq], seq![device.secret, device.info]),
+        model::Delta::DropDevice { dev } => (8, seq![dev], seq![]),
         model::Delta::AddPasskey { cred, passkey } => (
             9,
-            seq![uid, cred, passkey.used as u128],
+            seq![cred, passkey.used as u128],
             seq![passkey.public, passkey.info, passkey.wrapped],
         ),
-        model::Delta::DropPasskey { cred } => (10, seq![uid, cred], seq![]),
-        model::Delta::Rekey { rev, keys } => (11, seq![uid, rev as u128], seq![keys]),
-        model::Delta::Rewrap { cred, wrapped } => (12, seq![uid, cred], seq![wrapped]),
-        model::Delta::Leave => (13, seq![uid], seq![]),
-        model::Delta::Ask { .. } => (0, seq![], seq![]),
-        model::Delta::Answer { .. } => (0, seq![], seq![]),
+        model::Delta::DropPasskey { cred } => (10, seq![cred], seq![]),
+        model::Delta::Rekey { rev, keys } => (11, seq![rev as u128], seq![keys]),
+        model::Delta::Rewrap { cred, wrapped } => (12, seq![cred], seq![wrapped]),
+        model::Delta::Leave => (13, seq![], seq![]),
+        model::Delta::Ask { rq, ask, now } => (
+            14,
+            seq![rq, ask.dev, ask.until as u128, now as u128],
+            match ask.key {
+                None => seq![ask.code, ask.info],
+                Some(key) => seq![ask.code, ask.info, key],
+            },
+        ),
+        model::Delta::Answer { rq, key } => (
+            15,
+            seq![rq],
+            match key {
+                None => seq![],
+                Some(key) => seq![key],
+            },
+        ),
     }
 }
 
 /// every length fits its field
-pub open spec fn fits(r: Rec) -> bool {
-    forall|i: int| 0 <= i < fields(r).2.len() ==> (#[trigger] fields(r).2[i]).len() <= u64::MAX
+pub open spec fn fits(d: model::Delta) -> bool {
+    forall|i: int| 0 <= i < fields(d).2.len() ==> (#[trigger] fields(d).2[i]).len() <= u64::MAX
 }
 
-pub open spec fn encoded(r: Rec) -> Seq<u8> {
-    frame(fields(r).0, fields(r).1, fields(r).2)
+pub open spec fn encoded(d: model::Delta) -> Seq<u8> {
+    frame(fields(d).0, fields(d).1, fields(d).2)
 }
 
-pub open spec fn encoded_all(rs: Seq<Rec>) -> Seq<u8>
-    decreases rs.len(),
+pub open spec fn encoded_all(ds: Seq<model::Delta>) -> Seq<u8>
+    decreases ds.len(),
 {
-    if rs.len() == 0 {
+    if ds.len() == 0 {
         Seq::empty()
     } else {
-        encoded(rs[0]) + encoded_all(rs.skip(1))
+        encoded(ds[0]) + encoded_all(ds.skip(1))
     }
 }
 
-pub open spec fn sound(r: Rec) -> bool {
-    model::durable(r.1) && fits(r)
-}
-
-pub proof fn encoded_append(a: Seq<Rec>, b: Seq<Rec>)
+pub proof fn encoded_append(a: Seq<model::Delta>, b: Seq<model::Delta>)
     ensures
         encoded_all(a + b) == encoded_all(a) + encoded_all(b),
     decreases a.len(),
@@ -114,13 +116,13 @@ pub proof fn encoded_append(a: Seq<Rec>, b: Seq<Rec>)
     }
 }
 
-pub proof fn encoded_one(r: Rec)
+pub proof fn encoded_one(d: model::Delta)
     ensures
-        encoded_all(seq![r]) == encoded(r),
+        encoded_all(seq![d]) == encoded(d),
 {
     reveal_with_fuel(encoded_all, 2);
-    assert(seq![r].skip(1) =~= Seq::empty());
-    assert(encoded(r) + Seq::<u8>::empty() =~= encoded(r));
+    assert(seq![d].skip(1) =~= Seq::empty());
+    assert(encoded(d) + Seq::<u8>::empty() =~= encoded(d));
 }
 
 fn put_u64(out: &mut Vec<u8>, x: u64)
@@ -196,13 +198,10 @@ fn put_frame(out: &mut Vec<u8>, tag: u8, ns: &[u128], ps: &[&Vec<u8>])
     assert(out@ =~= start + frame(tag, ns@, texts));
 }
 
-/// Writes a durable delta. Asks and answers are not written.
-pub fn put(out: &mut Vec<u8>, uid: u128, d: &Delta)
-    requires
-        model::durable(d@),
+pub fn put(out: &mut Vec<u8>, d: &Delta)
     ensures
-        final(out)@ == old(out)@ + encoded((uid, d@)),
-        fits((uid, d@)),
+        final(out)@ == old(out)@ + encoded(d@),
+        fits(d@),
 {
     let no = Vec::new();
     let no = &no;
@@ -210,65 +209,73 @@ pub fn put(out: &mut Vec<u8>, uid: u128, d: &Delta)
     let (tag, nn, ns, np, ps): (u8, usize, [u128; 4], usize, [&Vec<u8>; 5]) = match d {
         Delta::Open { epoch, rev, profile, keys } => (
             1,
-            3,
-            [uid, *epoch as u128, *rev as u128, 0],
+            2,
+            [*epoch as u128, *rev as u128, 0, 0],
             2,
             [profile, keys, no, no, no],
         ),
         Delta::Join { rev, profile, keys, cred, passkey } => (
             2,
-            4,
-            [uid, *rev as u128, *cred, passkey.used as u128],
+            3,
+            [*rev as u128, *cred, passkey.used as u128, 0],
             5,
             [profile, keys, &passkey.public, &passkey.info, &passkey.wrapped],
         ),
-        Delta::Profile { rev, profile } => (3, 2, [uid, *rev as u128, 0, 0], 1, [profile, no, no, no, no]),
+        Delta::Profile { rev, profile } => (3, 1, [*rev as u128, 0, 0, 0], 1, [profile, no, no, no, no]),
         Delta::Put { rev, id, item } => (
             4,
-            4,
-            [uid, *rev as u128, *id, item.rev as u128],
+            3,
+            [*rev as u128, *id, item.rev as u128, 0],
             1,
             [&item.blob, no, no, no, no],
         ),
-        Delta::Cut { rev, id } => (5, 3, [uid, *rev as u128, *id, 0], 0, [no, no, no, no, no]),
+        Delta::Cut { rev, id } => (5, 2, [*rev as u128, *id, 0, 0], 0, [no, no, no, no, no]),
         Delta::Login { dev, device, cred, used } => (
             6,
-            4,
-            [uid, *dev, *cred, *used as u128],
+            3,
+            [*dev, *cred, *used as u128, 0],
             2,
             [&device.secret, &device.info, no, no, no],
         ),
         Delta::Enter { dev, device, rq } => (
             7,
-            3,
-            [uid, *dev, *rq, 0],
+            2,
+            [*dev, *rq, 0, 0],
             2,
             [&device.secret, &device.info, no, no, no],
         ),
-        Delta::DropDevice { dev } => (8, 2, [uid, *dev, 0, 0], 0, [no, no, no, no, no]),
+        Delta::DropDevice { dev } => (8, 1, [*dev, 0, 0, 0], 0, [no, no, no, no, no]),
         Delta::AddPasskey { cred, passkey } => (
             9,
-            3,
-            [uid, *cred, passkey.used as u128, 0],
+            2,
+            [*cred, passkey.used as u128, 0, 0],
             3,
             [&passkey.public, &passkey.info, &passkey.wrapped, no, no],
         ),
-        Delta::DropPasskey { cred } => (10, 2, [uid, *cred, 0, 0], 0, [no, no, no, no, no]),
-        Delta::Rekey { rev, keys } => (11, 2, [uid, *rev as u128, 0, 0], 1, [keys, no, no, no, no]),
-        Delta::Rewrap { cred, wrapped } => (12, 2, [uid, *cred, 0, 0], 1, [wrapped, no, no, no, no]),
-        Delta::Leave => (13, 1, [uid, 0, 0, 0], 0, [no, no, no, no, no]),
-        Delta::Ask { .. } | Delta::Answer { .. } => return,
+        Delta::DropPasskey { cred } => (10, 1, [*cred, 0, 0, 0], 0, [no, no, no, no, no]),
+        Delta::Rekey { rev, keys } => (11, 1, [*rev as u128, 0, 0, 0], 1, [keys, no, no, no, no]),
+        Delta::Rewrap { cred, wrapped } => (12, 1, [*cred, 0, 0, 0], 1, [wrapped, no, no, no, no]),
+        Delta::Leave => (13, 0, [0, 0, 0, 0], 0, [no, no, no, no, no]),
+        Delta::Ask { rq, ask, now } => {
+            let ns = [*rq, ask.dev, ask.until as u128, *now as u128];
+            match &ask.key {
+                None => (14, 4, ns, 2, [&ask.code, &ask.info, no, no, no]),
+                Some(key) => (14, 4, ns, 3, [&ask.code, &ask.info, key, no, no]),
+            }
+        },
+        Delta::Answer { rq, key: None } => (15, 1, [*rq, 0, 0, 0], 0, [no, no, no, no, no]),
+        Delta::Answer { rq, key: Some(key) } => (15, 1, [*rq, 0, 0, 0], 1, [key, no, no, no, no]),
     };
     let ns = slice_subrange(ns.as_slice(), 0, nn);
     let ps = slice_subrange(ps.as_slice(), 0, np);
     proof {
-        let want = fields((uid, d@));
+        let want = fields(d@);
         assert(ns@ =~= want.1);
         assert(ps@.map_values(|p: &Vec<u8>| p@) =~= want.2);
     }
     put_frame(out, tag, ns, ps);
     proof {
-        let want = fields((uid, d@)).2;
+        let want = fields(d@).2;
         assert forall|i: int| 0 <= i < want.len() implies (#[trigger] want[i]).len() <= u64::MAX by {
             assert(want[i] == ps@[i]@);
         }
@@ -444,23 +451,20 @@ fn get_frame(buf: &[u8], pos: usize, Ghost(want): Ghost<(u8, Seq<u128>, Seq<Seq<
     Some(Frame { tag, ns, ps, next: at })
 }
 
-pub struct Read {
-    pub uid: u128,
-    pub delta: Delta,
-    pub next: usize,
-}
-
-/// Reads one record. `want` and `rest` are what was written there, if anything was.
-pub fn get(buf: &[u8], pos: usize, Ghost(want): Ghost<Rec>, Ghost(rest): Ghost<Seq<u8>>) -> (got: Option<Read>)
+/// Reads one record and says where the next begins. `want` and `rest` are what was written there, if anything was.
+pub fn get(buf: &[u8], pos: usize, Ghost(want): Ghost<model::Delta>, Ghost(rest): Ghost<Seq<u8>>) -> (got: Option<
+    (Delta, usize),
+>)
     requires
         pos <= buf.len(),
     ensures
-        got is Some ==> pos < got->0.next <= buf.len() && model::durable(got->0.delta@),
-        sound(want) && buf@.skip(pos as int) == encoded(want) + rest ==> got is Some && (got->0.uid, got->0.delta@) == want
-            && buf@.skip(got->0.next as int) == rest,
+        got is Some ==> pos < (got->0).1 <= buf.len(),
+        fits(want) && buf@.skip(pos as int) == encoded(want) + rest ==> got is Some && (got->0).0@ == want && buf@.skip(
+            (got->0).1 as int,
+        ) == rest,
 {
     let ghost f = fields(want);
-    let ghost holds = sound(want) && buf@.skip(pos as int) == encoded(want) + rest;
+    let ghost holds = fits(want) && buf@.skip(pos as int) == encoded(want) + rest;
     let mut frame = match get_frame(buf, pos, Ghost(f), Ghost(rest)) {
         Some(frame) => frame,
         None => return None,
@@ -472,7 +476,7 @@ pub fn get(buf: &[u8], pos: usize, Ghost(want): Ghost<Rec>, Ghost(rest): Ghost<S
     let mut ps = frame.ps;
     let (p4, p3, p2, p1, p0);
     let np = ps.len();
-    if np > 5 || ns.len() == 0 {
+    if np > 5 {
         return None;
     }
     p4 = if np > 4 { ps.pop() } else { None };
@@ -487,12 +491,11 @@ pub fn get(buf: &[u8], pos: usize, Ghost(want): Ghost<Rec>, Ghost(rest): Ghost<S
         assert(np > 3 ==> p3 is Some && p3->0@ == all[3]);
         assert(np > 4 ==> p4 is Some && p4->0@ == all[4]);
     }
-    let uid = ns[0];
     let n = |i: usize| -> (x: u128)
         ensures
             i < ns.len() ==> x == ns@[i as int],
         { if i < ns.len() { ns[i] } else { 0 } };
-    let (a, b, c) = (n(1), n(2), n(3));
+    let (a, b, c, e) = (n(0), n(1), n(2), n(3));
     let d = match (frame.tag, p0, p1, p2, p3, p4) {
         (1, Some(profile), Some(keys), None, None, None) => Delta::Open { epoch: a as u64, rev: b as u64, profile, keys },
         (2, Some(profile), Some(keys), Some(public), Some(info), Some(wrapped)) => Delta::Join {
@@ -529,9 +532,15 @@ pub fn get(buf: &[u8], pos: usize, Ghost(want): Ghost<Rec>, Ghost(rest): Ghost<S
         (11, Some(keys), None, None, None, None) => Delta::Rekey { rev: a as u64, keys },
         (12, Some(wrapped), None, None, None, None) => Delta::Rewrap { cred: a, wrapped },
         (13, None, None, None, None, None) => Delta::Leave,
+        (14, Some(code), Some(info), key, None, None) => Delta::Ask {
+            rq: a,
+            ask: Ask { dev: b, code, until: c as u64, info, key },
+            now: e as u64,
+        },
+        (15, key, None, None, None, None) => Delta::Answer { rq: a, key },
         _ => return None,
     };
-    Some(Read { uid, delta: d, next })
+    Some((d, next))
 }
 
 } // verus!

@@ -9,7 +9,8 @@ use crate::json::Put;
 use crate::parts::Name;
 use crate::text::{b64, unb64_exact, uuid_text};
 use crate::vault::{self, CIPHER, FILE, change, find, string, told};
-use nuthatch_core::state::{Claims, Item, Op, State, User};
+use nuthatch_core::engine::Engine;
+use nuthatch_core::state::{Claims, Item, Op, User};
 use nuthatch_core::token::{SEALED, link, open_link};
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -103,10 +104,10 @@ impl<'a> Files<'a> {
     }
 }
 
-/// Every file that is whole.
-pub fn known(s: &State) -> HashSet<Name> {
+/// Every file of these users that is whole.
+pub fn known(e: &Engine, owners: &[u128]) -> HashSet<Name> {
     let mut all = HashSet::new();
-    for (owner, u) in s.users() {
+    for (owner, u) in owners.iter().filter_map(|owner| Some((*owner, e.at(*owner)?.user(*owner)?))) {
         let whole = |(_, item): &(u128, &Item)| Entry::of(item).is_some_and(|e| e.whole);
         all.extend(u.items.pairs().into_iter().filter(whole).map(|(file, _)| Name { owner, file }));
     }
@@ -185,14 +186,12 @@ pub fn show(app: &App, c: &Claims, cipher: u128, file: u128, out: &mut Vec<u8>) 
 }
 
 /// The file a link opens, and its size.
-pub fn follow(app: &mut App, text: &str) -> Answer<(Name, u64)> {
+pub fn follow(app: &App, text: &str) -> Answer<(Name, u64)> {
     let (owner, file, _) = unb64_exact::<SEALED>(text.as_bytes())
         .and_then(|bytes| open_link(&app.keys.link, &bytes))
         .filter(|(_, _, until)| app.now < *until)
         .ok_or(NOT_FOUND)?;
-    app.about = Some(owner);
-    let users = app.engine().state().users();
-    let item = users.iter().find(|(uid, _)| *uid == owner).and_then(|(_, u)| u.items.get(file));
+    let item = app.here(owner)?.user(owner).and_then(|u| u.items.get(file));
     let entry = item.and_then(Entry::of).filter(|e| e.whole).ok_or(NOT_FOUND)?;
     Ok((Name { owner, file }, entry.size))
 }
