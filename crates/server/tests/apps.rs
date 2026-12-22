@@ -147,7 +147,45 @@ fn another_device_joins_by_approval() {
     assert_eq!(laptop.get("/api/devices")["data"].as_array().unwrap().len(), 2);
 
     // an approved device is no passkey
-    assert_eq!(phone.call("DELETE", "/api/accounts", Value::Null).status, 403);
+    let refused = phone.call("DELETE", "/api/accounts", Value::Null);
+    assert_eq!((refused.status, &*refused.message()), (400, "Delete the account on the account page."));
+}
+
+#[test]
+fn android_finds_what_it_needs_to_open_the_vault() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut laptop = App::login(&s, &key, 1);
+    let mut signs_in = |n: u32, kind: &str| {
+        let mut http = Http::new(s.port);
+        let knock = json!({"email": "a@example.org", "deviceIdentifier": device_id(n), "publicKey": "k", "accessCode": "c", "type": 0});
+        let ask = http.call("POST", "/api/auth-requests", &[], knock.to_string().as_bytes()).ok().json();
+        let id = ask["id"].as_str().unwrap();
+        laptop
+            .call(
+                "PUT",
+                &format!("/api/auth-requests/{id}"),
+                json!({"key": "4.c2VhbGVk", "requestApproved": true}),
+            )
+            .ok();
+        let grant = form(&[
+            ("grant_type", "password"),
+            ("username", "a@example.org"),
+            ("password", "c"),
+            ("authRequest", id),
+            ("deviceIdentifier", &device_id(n)),
+            ("deviceType", kind),
+        ]);
+        let login = http.call("POST", "/identity/connect/token", &[], &grant).ok().json();
+        let options = &login["UserDecryptionOptions"];
+        (
+            login["Key"].clone(),
+            options["KeyConnectorOption"].is_object(),
+            options["TrustedDeviceOption"].is_object(),
+        )
+    };
+    assert_eq!(signs_in(2, "0"), (json!("4.c2VhbGVk"), true, false));
+    assert_eq!(signs_in(3, "1"), (Value::Null, false, true));
 }
 
 #[test]
@@ -234,7 +272,7 @@ fn folders_trash_and_bulk() {
     c["favorite"] = json!(true);
     let one = app.call("POST", "/api/ciphers", c).ok().json();
     let two = app
-        .call("POST", "/api/ciphers/create", json!({"cipher": cipher("2.b|b|b"), "collectionIds": []}))
+        .call("POST", "/api/ciphers/create", json!({"Cipher": cipher("2.b|b|b"), "CollectionIds": []}))
         .ok()
         .json();
     assert_eq!(

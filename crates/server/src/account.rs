@@ -357,6 +357,7 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
         }),
     };
     let dev = parse_uuid(&g.device).ok_or(UNREADABLE)?;
+    let mut approved = None;
     let (request, cred) = match &*g.kind {
         "webauthn" => {
             let sent: Assertion = serde_json::from_str(&g.response).map_err(|_| UNREADABLE)?;
@@ -372,7 +373,9 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
         "password" if !g.request.is_empty() => {
             let uid = *app.emails.get(&normal(&g.username)).ok_or(NOT_APPROVED)?;
             let rq = parse_uuid(&g.request).ok_or(UNREADABLE)?;
-            (Req::Enter { uid, rq, code: hash(g.code.as_bytes()), device: device() }, None)
+            let code = hash(g.code.as_bytes());
+            approved = app.engine().state().ask(uid, rq, &code).and_then(|ask| ask.key.clone());
+            (Req::Enter { uid, rq, code, device: device() }, None)
         }
         "password" => {
             return Err(Refusal(400, "Passwords are not supported. Log in with passkey or with device."));
@@ -394,12 +397,22 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
     // apps insist on key-stretching settings even where no password exists
     out.raw(r#","Kdf":0,"KdfIterations":600000,"KdfMemory":null,"KdfParallelism":null"#);
     out.raw(r#","ForcePasswordReset":false,"ResetMasterPassword":false,"MasterPasswordPolicy":null"#);
+    // Android opens the vault with the approved key, which it has already, only when it finds one here too
+    let android = matches!(&*g.device_type, "0" | "16");
+    if let Some(key) = approved.filter(|_| android) {
+        out.raw(r#","Key":"#).text(&String::from_utf8_lossy(&key));
+    }
     out.raw(r#","PrivateKey":"#).text(&keys.pair().wrapped_private_key);
     out.raw(r#","AccountKeys":"#).raw(keys.account_keys.get());
     out.raw(r#","UserDecryptionOptions":{"Object":"userDecryptionOptions","HasMasterPassword":false,"UserKeyId":"#);
     out.text(&keys.user_key_id);
-    // without this Android takes the account for one that still has to choose a password
-    out.raw(r#","TrustedDeviceOption":{"HasAdminApproval":false,"HasLoginApprovingDevice":true,"HasManageResetPasswordPermission":false,"IsTdeOffboarding":false,"EncryptedPrivateKey":null,"EncryptedUserKey":null}"#);
+    // Without one of these, apps want the account to choose a password first. Android would ask for approval again
+    // each time a vault with the first is locked.
+    out.raw(if android {
+        r#","KeyConnectorOption":{"KeyConnectorUrl":""}"#
+    } else {
+        r#","TrustedDeviceOption":{"HasAdminApproval":false,"HasLoginApprovingDevice":true,"HasManageResetPasswordPermission":false,"IsTdeOffboarding":false,"EncryptedPrivateKey":null,"EncryptedUserKey":null}"#
+    });
     if let Some(p) = cred.and_then(|cred| u.passkeys.get(cred)) {
         let (i, w): (PasskeyInfo, Wrapped) = (info(&p.info), info(&p.wrapped));
         out.raw(r#","WebAuthnPrfOption":{"EncryptedPrivateKey":"#).text(&w.encrypted_private_key);
@@ -599,7 +612,11 @@ pub const DOMAINS: &str = r#"{"object":"domains","equivalentDomains":[],"globalE
 
 pub fn leave(app: &mut App, c: &Claims) -> Answer {
     let email = Profile::of(app.user(c)?).email;
-    app.act(c, Op::Leave)?;
+    app.act(c, Op::Leave).map_err(|e| match e.0 {
+        // 403 would sign the app out without a word
+        403 => Refusal(400, "Delete the account on the account page."),
+        _ => e,
+    })?;
     app.emails.remove(&email);
     app.pushes.push(Push::account(c.uid, Topic::SignedOut, 0, app.now));
     Ok(())
