@@ -1,3 +1,4 @@
 target/
 node_modules/
 web/dist/
+e2e/failed/

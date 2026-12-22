@@ -1,4 +1,6 @@
-//! A server process, an app, and a passkey, all as small as the tests need.
+//! A server process with a database of its own, an app, and a passkey, all as small as the tests need.
+//!
+//! `DATABASE_URL` names a PostgreSQL 18 whose user may create databases.
 #![allow(dead_code, reason = "each test file uses a part")]
 
 use aws_lc_rs::digest::{SHA256, digest};
@@ -7,63 +9,106 @@ use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use serde_json::{Value, json};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
+
+#[path = "../../src/pg.rs"]
+pub mod pg;
 
 pub const ORIGIN: &str = "https://vault.example.org";
 const SECRET: &str = "a secret for tests only, 32 characters or more";
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
+/// The databases' server, by its database `name`.
+fn url(name: &str) -> String {
+    let given = std::env::var("DATABASE_URL").expect("DATABASE_URL names a PostgreSQL 18 for tests");
+    let (server, _) = given.rsplit_once('/').unwrap();
+    format!("{server}/{name}")
+}
+
+pub fn database(name: &str) -> pg::Pg {
+    pg::Pg::connect(&pg::Target::parse(&url(name)).unwrap()).unwrap()
+}
+
+pub struct Process {
+    child: Child,
+    said: BufReader<ChildStderr>,
+}
+
+impl Process {
+    /// The next line it says; empty once it has ended.
+    pub fn line(&mut self) -> String {
+        let mut line = String::new();
+        self.said.read_line(&mut line).unwrap();
+        line
+    }
+}
+
 pub struct Server {
-    child: Option<Child>,
-    pub dir: PathBuf,
+    process: Option<Process>,
+    pub database: String,
     pub port: u16,
 }
 
 impl Server {
     pub fn start() -> Server {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("nuthatch-test-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut s = Server { child: None, dir, port: 0 };
+        let database = format!("nuthatch_test_{}_{n}", std::process::id());
+        self::database("postgres").rows(&format!("CREATE DATABASE {database}")).unwrap();
+        let mut s = Server { process: None, database, port: 0 };
         s.boot();
         s
     }
 
-    fn command(dir: &Path) -> Command {
+    fn command(database: &str) -> Command {
         // another build, to compare two
         let binary = std::env::var("NUTHATCH").unwrap_or(env!("CARGO_BIN_EXE_nuthatch").into());
         let mut c = Command::new(binary);
-        c.env("NUTHATCH_ORIGIN", ORIGIN).env("NUTHATCH_SERVER_SECRET", SECRET).env("NUTHATCH_DATA", dir);
+        c.env("NUTHATCH_ORIGIN", ORIGIN)
+            .env("NUTHATCH_SERVER_SECRET", SECRET)
+            .env("DATABASE_URL", url(database));
         c
     }
 
-    pub fn try_boot(&mut self) -> Result<(), String> {
-        self.port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let mut child = Self::command(&self.dir)
+    /// Starts a server process, which may not listen yet.
+    pub fn spawn(&self) -> Process {
+        let mut child = Self::command(&self.database)
             .arg("serve")
-            .env("NUTHATCH_LISTEN", format!("127.0.0.1:{}", self.port))
+            // it takes a free port itself and says which
+            .env("NUTHATCH_LISTEN", "127.0.0.1:0")
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        for _ in 0..500 {
-            if TcpStream::connect(("127.0.0.1", self.port)).is_ok() {
-                self.child = Some(child);
+        let said = BufReader::new(child.stderr.take().unwrap());
+        Process { child, said }
+    }
+
+    /// Makes this process the server once it says where it listens, or returns its last words.
+    pub fn adopt(&mut self, mut process: Process) -> Result<(), String> {
+        let mut said = String::new();
+        loop {
+            let line = process.line();
+            if line.is_empty() {
+                process.child.wait().unwrap();
+                return Err(said);
+            }
+            if line.starts_with("nuthatch ") {
+                let (_, port) = line.split_once(" on 127.0.0.1:").unwrap();
+                self.port = port.split(',').next().unwrap().parse().unwrap();
+                self.process = Some(process);
                 return Ok(());
             }
-            if child.try_wait().unwrap().is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
+            said += &line;
         }
-        let _ = child.kill();
-        let out = child.wait_with_output().unwrap();
-        Err(String::from_utf8_lossy(&out.stderr).into_owned())
+    }
+
+    pub fn try_boot(&mut self) -> Result<(), String> {
+        let process = self.spawn();
+        self.adopt(process)
     }
 
     pub fn boot(&mut self) {
@@ -71,31 +116,41 @@ impl Server {
     }
 
     pub fn pid(&self) -> u32 {
-        self.child.as_ref().unwrap().id()
+        self.process.as_ref().unwrap().child.id()
+    }
+
+    /// Waits for the process to end by itself and returns its last words.
+    pub fn ended(&mut self) -> String {
+        let Process { mut child, mut said } = self.process.take().unwrap();
+        let mut last = String::new();
+        said.read_to_string(&mut last).unwrap();
+        assert!(!child.wait().unwrap().success());
+        last
     }
 
     /// Without warning, as a power cut would.
     pub fn kill(&mut self) {
-        if let Some(mut child) = self.child.take() {
+        if let Some(Process { mut child, .. }) = self.process.take() {
             child.kill().unwrap();
             child.wait().unwrap();
         }
     }
 
     pub fn invite(&self) -> String {
-        let out = Self::command(&self.dir).arg("invite").output().unwrap();
+        let out = Self::command(&self.database).arg("invite").output().unwrap();
         String::from_utf8(out.stdout).unwrap().trim().split("#invite=").nth(1).unwrap().to_owned()
     }
 
-    pub fn log(&self) -> PathBuf {
-        self.dir.join("nuthatch.log")
+    /// Runs a statement in the server's database.
+    pub fn sql(&self, sql: &str) -> Vec<Vec<bytes::Bytes>> {
+        database(&self.database).rows(sql).unwrap()
     }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
         self.kill();
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = database("postgres").rows(&format!("DROP DATABASE {} WITH (FORCE)", self.database));
     }
 }
 
@@ -136,7 +191,13 @@ impl Http {
         Http { stream, buf: Vec::new() }
     }
 
-    pub fn send(&mut self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) {
+    pub fn send(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> std::io::Result<()> {
         let mut text = format!(
             "{method} {path} HTTP/1.1\r\nhost: vault.example.org\r\ncontent-length: {}\r\n",
             body.len()
@@ -144,7 +205,7 @@ impl Http {
         for (k, v) in headers {
             text += &format!("{k}: {v}\r\n");
         }
-        self.stream.write_all(&[text.as_bytes(), b"\r\n", body].concat()).unwrap();
+        self.stream.write_all(&[text.as_bytes(), b"\r\n", body].concat())
     }
 
     pub fn read(&mut self) -> std::io::Result<Answer> {
@@ -169,13 +230,25 @@ impl Http {
 
     pub fn fill(&mut self) -> std::io::Result<()> {
         let mut chunk = [0; 65536];
-        match self.stream.read(&mut chunk)? {
-            0 => Err(std::io::ErrorKind::UnexpectedEof.into()),
-            n => {
-                self.buf.extend_from_slice(&chunk[..n]);
-                Ok(())
+        loop {
+            match self.stream.read(&mut chunk) {
+                Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+                Ok(n) => {
+                    self.buf.extend_from_slice(&chunk[..n]);
+                    return Ok(());
+                }
+                // a program that another test started has ended; with a timeout set, the system does not go on by itself
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
             }
         }
+    }
+
+    /// All that comes until nothing has for half a second.
+    pub fn rest(&mut self) -> Vec<u8> {
+        self.stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        while self.fill().is_ok() {}
+        std::mem::take(&mut self.buf)
     }
 
     /// The next WebSocket frame's contents.
@@ -197,7 +270,7 @@ impl Http {
     }
 
     pub fn call(&mut self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Answer {
-        self.send(method, path, headers, body);
+        self.send(method, path, headers, body).unwrap();
         self.read().unwrap()
     }
 }
@@ -246,6 +319,8 @@ impl Passkey {
     }
 
     pub fn assert(&self, options: &Value) -> Value {
+        // no hand is faster, and a challenge must be newer than the last one answered
+        std::thread::sleep(std::time::Duration::from_millis(2));
         let auth = self.auth(options["rpId"].as_str().unwrap(), self.flags);
         let client = self.client("webauthn.get", options["challenge"].as_str().unwrap());
         let signed = [&auth, digest(&SHA256, &client).as_ref()].concat();
@@ -355,9 +430,14 @@ impl App {
     }
 
     pub fn call(&mut self, method: &str, path: &str, body: Value) -> Answer {
+        self.try_call(method, path, body).unwrap()
+    }
+
+    pub fn try_call(&mut self, method: &str, path: &str, body: Value) -> std::io::Result<Answer> {
         let bearer = format!("Bearer {}", self.token);
         let body = if body.is_null() { String::new() } else { body.to_string() };
-        self.http.call(method, path, &[("authorization", &bearer)], body.as_bytes())
+        self.http.send(method, path, &[("authorization", &bearer)], body.as_bytes())?;
+        self.http.read()
     }
 
     pub fn get(&mut self, path: &str) -> Value {

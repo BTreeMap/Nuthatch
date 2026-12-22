@@ -6,6 +6,9 @@
 <title>Nuthatch</title>
 <link rel="icon" href="favicon.svg">
 <link rel="stylesheet" href="page.css">
+<link rel="modulepreload" href="vault.js">
+<link rel="modulepreload" href="sdk.js">
+<link rel="preload" href="sdk.wasm" as="fetch" crossorigin>
 <script type="module" src="page.js"></script>
 
 <main>
@@ -18,51 +21,55 @@
   <p id="note" role="status" hidden></p>
 
   <section id="join" hidden>
-    <h1>Create your vault</h1>
-    <p>Your passkey is the only key. There is no password to choose, and nobody can reset it, so you will add a second passkey right after this one.</p>
+    <h1>Create account</h1>
+    <p>A passkey unlocks the vault. If every passkey is lost, the vault cannot be recovered.</p>
     <form>
       <label for="email">Email address</label>
       <input id="email" type="email" autocomplete="email" required autofocus>
-      <p class="hint">The apps ask for it when they connect. Nothing is sent to it.</p>
-      <button>Create a passkey</button>
+      <p class="hint">Identifies the account in apps. No email is sent.</p>
+      <button>Create passkey</button>
     </form>
   </section>
 
   <section id="enter" hidden>
-    <h1>Your vault</h1>
-    <p>Sign in to add a device, or to manage your passkeys. To open an account here, ask for an invitation link.</p>
-    <button id="signin">Sign in with a passkey</button>
+    <h1>Account</h1>
+    <p>Manage passkeys and devices. A new account needs an invitation link.</p>
+    <button id="signin">Sign in with passkey</button>
   </section>
 
   <section id="home" hidden>
     <div id="second" class="card" hidden>
       <h2>Add a second passkey</h2>
-      <p>If you lose the only passkey, the vault is gone. Keep the second one somewhere else: another password manager, another phone, or a security key.</p>
-      <button data-do="add">Add a second passkey</button>
+      <p>If the only passkey is lost, the vault cannot be recovered. Keep the second one with another provider or on a security key.</p>
+      <button data-do="add">Add passkey</button>
     </div>
 
-    <h2>Waiting for approval</h2>
-    <ul id="asks"></ul>
+    <h2>Sign-in requests</h2>
+    <ul id="asks" data-none="None"></ul>
     <details>
-      <summary>Connect a device</summary>
+      <summary>Connect an app</summary>
       <ol>
-        <li>Install a Bitwarden app and choose <b>Self-hosted</b> where it asks for the server.</li>
-        <li>Enter <code id="address"></code> as the server URL.</li>
-        <li>In the extension for Chrome, Edge and other Chromium browsers, choose <b>Log in with passkey</b>. You are done.</li>
-        <li>In every other app, enter your email address and choose <b>Log in with device</b>. The request appears above. Approve it if both screens show the same phrase.</li>
+        <li>In a Bitwarden app, choose <b>Self-hosted</b> and enter <code id="address"></code>.</li>
+        <li>In a Chromium extension, choose <b>Log in with passkey</b>.</li>
+        <li>In any other app, enter your email address, choose <b>Log in with device</b>, and approve the request here if both phrases match.</li>
       </ol>
+    </details>
+    <details id="export">
+      <summary>Verification code for exports</summary>
+      <p><output id="code"></output></p>
+      <p>The app says this code was emailed; this server shows it here instead. It changes every 5 minutes.</p>
     </details>
 
     <h2>Passkeys</h2>
     <ul id="passkeys"></ul>
-    <button data-do="add" class="quiet">Add a passkey</button>
+    <button data-do="add" class="quiet">Add passkey</button>
 
     <h2>Devices</h2>
-    <ul id="devices"></ul>
+    <ul id="devices" data-none="None"></ul>
 
-    <h2>Delete the vault</h2>
-    <p>Everything stored on this server goes at once and cannot be brought back.</p>
-    <button id="erase" class="danger">Delete the vault</button>
+    <h2>Delete account</h2>
+    <p>Deletes the account and all items on this server. This cannot be undone.</p>
+    <button id="erase" class="danger">Delete account</button>
   </section>
 </main>
 

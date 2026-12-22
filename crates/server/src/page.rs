@@ -55,9 +55,15 @@ pub fn serve(r: &Request, re: &mut Reply) -> bool {
     }
     let Some(file) = FILES.iter().find(|f| f.path == r.path) else { return false };
     let tag = format!("etag: {}", file.tag);
+    // the page links to its files by version
+    let keep = if file.path != "/" && r.query.starts_with("v=") {
+        "cache-control: public, max-age=31536000, immutable"
+    } else {
+        "cache-control: no-cache"
+    };
     // a proxy may have marked the tag as weak
     if r.headers.if_none_match.strip_prefix(b"W/").unwrap_or(r.headers.if_none_match) == file.tag.as_bytes() {
-        re.bare(304, &[&tag, "cache-control: no-cache"]);
+        re.bare(304, &[&tag, keep]);
         return true;
     }
     re.write(
@@ -65,7 +71,7 @@ pub fn serve(r: &Request, re: &mut Reply) -> bool {
         file.kind,
         &[
             &tag,
-            "cache-control: no-cache",
+            keep,
             "content-encoding: br",
             POLICY,
             "cross-origin-opener-policy: same-origin",

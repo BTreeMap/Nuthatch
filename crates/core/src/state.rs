@@ -70,6 +70,20 @@ pub enum Req {
     Authed { claims: Claims, op: Op },
 }
 
+impl Req {
+    /// The user it is about: no other changes, and no other shows in the answer.
+    pub fn subject(&self) -> (uid: u128)
+        ensures
+            uid == model::subject(self@),
+    {
+        match self {
+            Req::Join { uid, .. } | Req::Refresh { uid, .. } | Req::Knock { uid, .. } | Req::Enter { uid, .. } => *uid,
+            Req::Login { by, .. } => by.uid,
+            Req::Authed { claims, .. } => claims.uid,
+        }
+    }
+}
+
 pub enum Op {
     Put { id: u128, base: Option<u64>, blob: Vec<u8> },
     Cut { id: u128 },

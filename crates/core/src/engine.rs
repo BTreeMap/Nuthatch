@@ -1,9 +1,9 @@
 //! State, the log bytes that rebuild it, and how a restart reads them.
 //!
-//! file  = magic, blocks, zeros
+//! log   = magic, blocks
 //! block = SHA-384 of the rest, own offset, payload length, payload
 //!
-//! One block per batch: a batch is whole on disk or absent.
+//! One block per batch: a batch is whole in the log or absent.
 
 #[cfg(verus_keep_ghost)]
 use crate::crypto::sha384;
@@ -88,10 +88,9 @@ pub open spec fn opens(b: Seq<u8>, at: int) -> bool {
     &&& b.take(TAG as int) == sha384(b.subrange(TAG as int, HEAD + len))
 }
 
-/// a file holding these blocks, then bytes that are no block
-pub open spec fn written(file: Seq<u8>, bs: Seq<Seq<Rec>>, tail: Seq<u8>) -> bool {
-    &&& file == MAGIC@ + layout(MAGIC@.len() as int, bs) + tail
-    &&& !opens(tail, file.len() - tail.len())
+/// a log holding these blocks
+pub open spec fn written(log: Seq<u8>, bs: Seq<Seq<Rec>>) -> bool {
+    &&& log == MAGIC@ + layout(MAGIC@.len() as int, bs)
     &&& forall|i: int| 0 <= i < bs.len() ==> sound(#[trigger] bs[i])
     &&& forall|m: Seq<u8>| (#[trigger] sha384(m)).len() == TAG
 }
@@ -169,9 +168,9 @@ impl Engine {
         &self.state
     }
 
-    /// Something must reach the disk before the answers leave.
-    pub fn dirty(&self) -> bool {
-        self.payload.len() > 0
+    /// Bytes that must be saved before answers that show them leave.
+    pub fn unsaved(&self) -> usize {
+        self.payload.len()
     }
 
     /// One request: exactly `model::step`.
@@ -184,14 +183,7 @@ impl Engine {
         let ghost start = self@;
         let ghost x = model::subject(r@);
         let ghost change = model::decide(start.get(x), r@, now).0;
-        let uid = match &r {
-            Req::Join { uid, .. } => *uid,
-            Req::Login { by, .. } => by.uid,
-            Req::Refresh { uid, .. } => *uid,
-            Req::Knock { uid, .. } => *uid,
-            Req::Enter { uid, .. } => *uid,
-            Req::Authed { claims, .. } => claims.uid,
-        };
+        let uid = r.subject();
         let (ds, resp) = self.state.decide(r, now);
         let ghost all = ds@;
         let mut e = self;
@@ -248,7 +240,7 @@ impl Engine {
         Engine { state: self.state.alter(uid, d), payload, synced: self.synced, fresh }
     }
 
-    /// Takes what is waiting as one block for this offset. The caller appends it, syncs, then answers.
+    /// Takes what is waiting as one block for this offset. The caller saves it, then answers.
     pub fn seal(self, at: u64) -> (out: (Engine, Block))
         ensures
             out.0@ == self@,
@@ -263,7 +255,7 @@ impl Engine {
         (Engine { state: self.state, payload: Vec::with_capacity(4096), synced: Ghost(synced), fresh: Ghost(Seq::empty()) }, block)
     }
 
-    /// The whole state as one block for a new file, in place of the log so far.
+    /// The whole state as one block, in place of the log so far.
     pub fn compact(self) -> (out: (Engine, Block))
         ensures
             out.0@ == self@,
@@ -484,21 +476,6 @@ fn save(out: &mut Vec<u8>, log: &mut Ghost<Seq<Rec>>, uid: u128, u: &User)
     }
 }
 
-pub enum Fault {
-    /// not a Nuthatch log, or one from a newer version
-    Foreign,
-    /// a block is damaged and a later one is whole: synced data is gone
-    Damaged { at: usize },
-}
-
-pub struct Recovered {
-    pub engine: Engine,
-    /// offset after the last whole block
-    pub end: usize,
-    /// a batch was cut short; nobody was told it succeeded
-    pub torn: bool,
-}
-
 /// Length of the payload of the block here, if a whole one starts here.
 fn opened(buf: &[u8], at: usize) -> (len: Option<usize>)
     requires
@@ -618,30 +595,26 @@ pub open spec fn all_durable(rs: Seq<Rec>) -> bool {
     forall|i: int| 0 <= i < rs.len() ==> model::durable((#[trigger] rs[i]).1)
 }
 
-/// Reads a log. Whatever the bytes, the state is what the records read say; when the file holds `bs`, those are
-/// exactly the records of `bs`.
+/// Reads a log, or says at which offset no whole block starts. Whatever the bytes, the state is what the records read
+/// say; when the log holds `bs`, those are exactly the records of `bs`.
 #[verifier::loop_isolation(false)]
-pub fn recover(buf: &[u8], Ghost(bs): Ghost<Seq<Seq<Rec>>>, Ghost(tail): Ghost<Seq<u8>>) -> (r: Result<Recovered, Fault>)
+pub fn recover(buf: &[u8], Ghost(bs): Ghost<Seq<Seq<Rec>>>) -> (r: Result<Engine, usize>)
     ensures
-        r is Ok ==> r->Ok_0.engine@ == replay(r->Ok_0.engine.log()) && r->Ok_0.engine.waiting() == Seq::<Rec>::empty(),
-        written(buf@, bs, tail) ==> match r {
-            Ok(r) => r.engine.log() == flat(bs) && r.end == buf.len() - tail.len(),
-            // only bytes after the end can look like a later block
-            Err(f) => f is Damaged,
-        },
+        r is Ok ==> r->Ok_0@ == replay(r->Ok_0.log()) && r->Ok_0.waiting() == Seq::<Rec>::empty(),
+        written(buf@, bs) ==> r is Ok && r->Ok_0.log() == flat(bs),
 {
-    let ghost holds = written(buf@, bs, tail);
+    let ghost holds = written(buf@, bs);
     let start = 16;
     proof {
         if holds {
             assert(buf@.take(16) =~= MAGIC@);
-            assert(buf@.skip(16) =~= layout(16, bs) + tail);
+            assert(buf@.skip(16) =~= layout(16, bs));
         }
         assert(bs.skip(0) =~= bs);
         lemma_auto_spec_u64_to_from_le_bytes();
     }
     if buf.len() < start || slice_subrange(buf, 0, start) != MAGIC.as_slice() {
-        return Err(Fault::Foreign);
+        return Err(0);
     }
     let mut state = State::new();
     let mut log: Ghost<Seq<Rec>> = Ghost(Seq::empty());
@@ -651,41 +624,35 @@ pub fn recover(buf: &[u8], Ghost(bs): Ghost<Seq<Seq<Rec>>>, Ghost(tail): Ghost<S
         assert(state@ =~= replay(log@));
         assert(flat(bs) =~= log@ + flat(bs.skip(0)));
     }
-    let mut more = true;
-    while more
+    while at < buf.len()
         invariant
             start <= at <= buf.len(),
             state@ == replay(log@),
             all_durable(log@),
             holds ==> {
                 &&& 0 <= i <= bs.len()
-                &&& buf@.skip(at as int) =~= layout(at as int, bs.skip(i)) + tail
+                &&& buf@.skip(at as int) =~= layout(at as int, bs.skip(i))
                 &&& flat(bs) =~= log@ + flat(bs.skip(i))
             },
-            holds && !more ==> bs.skip(i).len() == 0,
-        decreases buf.len() - at, if more { 1int } else { 0int },
+        decreases buf.len() - at,
     {
         let ghost left = bs.skip(i);
         let ghost recs = left[0];
         let ghost here = buf@.skip(at as int);
         let ghost body = encoded_all(recs);
         proof {
-            if holds && left.len() > 0 {
-                block_opens(at as int, body, layout(at + HEAD + body.len(), left.skip(1)) + tail);
-                assert(here =~= block(at as int, body) + (layout(at + HEAD + body.len(), left.skip(1)) + tail));
+            if holds {
+                assert(here.len() > 0);
+                assert(left.len() > 0);
+                block_opens(at as int, body, layout(at + HEAD + body.len(), left.skip(1)));
+                assert(here =~= block(at as int, body) + layout(at + HEAD + body.len(), left.skip(1)));
                 assert(left.skip(1) =~= bs.skip(i + 1));
                 assert(recs == bs[i]);
-            }
-            if holds && left.len() == 0 {
-                assert(here =~= tail);
             }
         }
         let len = match opened(buf, at) {
             Some(len) => len,
-            None => {
-                more = false;
-                continue;
-            },
+            None => return Err(at),
         };
         let payload = slice_subrange(buf, at + HEAD, at + HEAD + len);
         proof {
@@ -699,7 +666,7 @@ pub fn recover(buf: &[u8], Ghost(bs): Ghost<Seq<Seq<Rec>>>, Ghost(tail): Ghost<S
         let ghost before = log@;
         let (next, more) = match load(payload, state, log, Ghost(recs)) {
             Some(loaded) => loaded,
-            None => return Err(Fault::Foreign),
+            None => return Err(at),
         };
         state = next;
         log = more;
@@ -715,34 +682,21 @@ pub fn recover(buf: &[u8], Ghost(bs): Ghost<Seq<Seq<Rec>>>, Ghost(tail): Ghost<S
     }
     proof {
         if holds {
-            assert(buf@.skip(at as int) =~= tail);
+            assert(buf@.skip(at as int) =~= Seq::empty());
+            if bs.skip(i).len() > 0 {
+                assert(layout(at as int, bs.skip(i)).len() > 0);
+            }
             assert(flat(bs) =~= log@);
         }
         assert(log@ + Seq::<Rec>::empty() =~= log@);
         replayed_is_kept(log@);
     }
-    let end = at;
-    let engine = Engine { state, payload: Vec::with_capacity(4096), synced: log, fresh: Ghost(Seq::empty()) };
-    let mut torn = false;
-    while at < buf.len()
-        invariant
-            end <= at <= buf.len(),
-        decreases buf.len() - at,
-    {
-        if buf[at] != 0 {
-            torn = true;
-        }
-        if torn && at > end && opened(buf, at).is_some() {
-            return Err(Fault::Damaged { at: end });
-        }
-        at += 1;
-    }
-    Ok(Recovered { engine, end, torn })
+    Ok(Engine { state, payload: Vec::with_capacity(4096), synced: log, fresh: Ghost(Seq::empty()) })
 }
 
 /// `recover` for callers outside the proofs.
-pub fn restart(buf: &[u8]) -> Result<Recovered, Fault> {
-    recover(buf, Ghost(arbitrary()), Ghost(arbitrary()))
+pub fn restart(buf: &[u8]) -> Result<Engine, usize> {
+    recover(buf, Ghost(arbitrary()))
 }
 
 proof fn block_opens(at: int, payload: Seq<u8>, rest: Seq<u8>)

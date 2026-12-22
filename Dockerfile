@@ -22,16 +22,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
     target="$(uname -m)-unknown-linux-musl" \
     && cargo build --release --locked --target "$target" -p nuthatch \
-    && mkdir -p /rootfs/data \
-    && cp "target/$target/release/nuthatch" /rootfs/nuthatch \
-    && chown 65532:65532 /rootfs/data
+    && cp "target/$target/release/nuthatch" /nuthatch
 
 FROM scratch
-COPY --from=server --chown=65532:65532 /rootfs /
+COPY --from=server /nuthatch /nuthatch
 USER 65532:65532
-VOLUME /data
 EXPOSE 8080
-# Every answered change is on disk already, so there is nothing to finish before stopping.
+# Every answered change is saved already, so there is nothing to finish before stopping.
 STOPSIGNAL SIGKILL
 ENTRYPOINT ["/nuthatch"]
 CMD ["serve"]

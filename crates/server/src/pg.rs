@@ -1,0 +1,306 @@
+//! As much of a PostgreSQL connection as the log needs. It blocks until `detach`; then the loop drives it.
+
+use anyhow::{Context, Result, bail};
+use bytes::{Bytes, BytesMut};
+use fallible_iterator::FallibleIterator;
+use percent_encoding::percent_decode_str;
+use postgres_protocol::IsNull;
+use postgres_protocol::authentication::sasl::{ChannelBinding, SCRAM_SHA_256, ScramSha256};
+use postgres_protocol::message::backend::{ErrorFields, Message};
+use postgres_protocol::message::frontend;
+use rustix::buffer::spare_capacity;
+use rustix::io::Errno;
+use rustix::net::{RecvFlags, SendFlags, recv, send, sockopt};
+use std::fmt;
+use std::net::TcpStream;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
+
+/// Session settings. Whatever the server's defaults, a commit waits for the disk, and a quiet connection stays.
+/// A lost one ends within half a minute, so that a second server can take over.
+const SETTINGS: [(&str, &str); 9] = [
+    ("application_name", "nuthatch"),
+    ("synchronous_commit", "on"),
+    ("statement_timeout", "0"),
+    ("lock_timeout", "0"),
+    ("transaction_timeout", "0"),
+    ("idle_session_timeout", "0"),
+    ("tcp_keepalives_idle", "10"),
+    ("tcp_keepalives_interval", "5"),
+    ("tcp_keepalives_count", "3"),
+];
+
+pub struct Target {
+    pub user: String,
+    pub password: String,
+    host: String,
+    port: u16,
+    database: String,
+}
+
+impl Target {
+    /// `postgres://user:password@host:port/database`. For a Unix socket, `?host=` names its directory.
+    pub fn parse(url: &str) -> Option<Target> {
+        let text = |s: &str| percent_decode_str(s).decode_utf8().ok().map(String::from);
+        let rest = url.strip_prefix("postgres://").or_else(|| url.strip_prefix("postgresql://"))?;
+        let (rest, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let (place, database) = rest.split_once('/')?;
+        let (user, place) = place.rsplit_once('@').unwrap_or(("", place));
+        let (user, password) = user.split_once(':').unwrap_or((user, ""));
+        // an IPv6 address is in brackets, with colons of its own
+        let (host, port) = match place.rsplit_once(':') {
+            Some((host, port)) if !port.ends_with(']') => (host, port.parse().ok()?),
+            _ => (place, 5432),
+        };
+        let mut host = text(host.trim_start_matches('[').trim_end_matches(']'))?;
+        for option in query.split('&').filter(|o| !o.is_empty()) {
+            // another option could ask for something this client does not do, such as TLS
+            host = text(option.strip_prefix("host=")?)?;
+        }
+        let (user, password, database) = (text(user)?, text(password)?, text(database)?);
+        (!user.is_empty() && !host.is_empty() && !database.is_empty()).then_some(Target {
+            user,
+            password,
+            host,
+            port,
+            database,
+        })
+    }
+}
+
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{} at {}:{}", self.database, self.host, self.port)
+    }
+}
+
+/// PostgreSQL refused.
+#[derive(Debug)]
+pub struct Refused {
+    code: String,
+    message: String,
+}
+
+impl Refused {
+    fn new(mut fields: ErrorFields) -> Refused {
+        let mut e = Refused { code: String::new(), message: String::new() };
+        while let Ok(Some(field)) = fields.next() {
+            let value = String::from_utf8_lossy(field.value_bytes()).into_owned();
+            match field.type_() {
+                b'C' => e.code = value,
+                b'M' => e.message = value,
+                _ => {}
+            }
+        }
+        e
+    }
+
+    /// It is starting, stopping or full.
+    fn passes(&self) -> bool {
+        self.code == "57P03" || self.code == "53300"
+    }
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "PostgreSQL: {} ({})", self.message, self.code)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// Worth another try: PostgreSQL is not there yet.
+pub fn passes(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Refused>().map_or(e.is::<std::io::Error>() || e.is::<Errno>(), Refused::passes)
+}
+
+pub struct Pg {
+    fd: OwnedFd,
+    /// what one read brings, then all that is not yet understood
+    chunk: Vec<u8>,
+    input: BytesMut,
+    output: BytesMut,
+    /// bytes of `output` the kernel has taken
+    sent: usize,
+    /// major version
+    pub version: u32,
+}
+
+impl Pg {
+    pub fn connect(to: &Target) -> Result<Pg> {
+        let fd: OwnedFd = if to.host.starts_with('/') {
+            UnixStream::connect(format!("{}/.s.PGSQL.{}", to.host, to.port))?.into()
+        } else {
+            let s = TcpStream::connect((&*to.host, to.port))?;
+            s.set_nodelay(true)?;
+            // notices a server that is gone as soon as it would notice us
+            sockopt::set_socket_keepalive(&s, true)?;
+            sockopt::set_tcp_keepidle(&s, Duration::from_secs(10))?;
+            sockopt::set_tcp_keepintvl(&s, Duration::from_secs(5))?;
+            sockopt::set_tcp_keepcnt(&s, 3)?;
+            sockopt::set_tcp_user_timeout(&s, 25_000)?;
+            s.into()
+        };
+        let (chunk, input, output) = (Vec::with_capacity(64 << 10), BytesMut::new(), BytesMut::new());
+        let mut pg = Pg { fd, chunk, input, output, sent: 0, version: 0 };
+        let who = [("user", &*to.user), ("database", &*to.database)];
+        frontend::startup_message(who.into_iter().chain(SETTINGS), &mut pg.output)?;
+        pg.sign_in(to.password.as_bytes())?;
+        Ok(pg)
+    }
+
+    fn sign_in(&mut self, password: &[u8]) -> Result<()> {
+        let mut scram = ScramSha256::new(password, ChannelBinding::unsupported());
+        // a server that knows the password proves it too
+        let mut proved = true;
+        loop {
+            self.send()?;
+            match self.next()? {
+                Message::AuthenticationSasl(offered) => {
+                    if !offered.mechanisms().any(|m| Ok(m == SCRAM_SHA_256))? {
+                        bail!("PostgreSQL offers no SCRAM-SHA-256");
+                    }
+                    proved = false;
+                    frontend::sasl_initial_response(SCRAM_SHA_256, scram.message(), &mut self.output)?;
+                }
+                Message::AuthenticationSaslContinue(m) => {
+                    scram.update(m.data())?;
+                    frontend::sasl_response(scram.message(), &mut self.output)?;
+                }
+                Message::AuthenticationSaslFinal(m) => {
+                    scram.finish(m.data()).context("PostgreSQL does not know the password")?;
+                    proved = true;
+                }
+                Message::AuthenticationOk if proved => {}
+                Message::ParameterStatus(p) if p.name()? == "server_version" => {
+                    let major = p.value()?.split(|c: char| !c.is_ascii_digit()).next().unwrap_or_default();
+                    self.version = major.parse().unwrap_or(0);
+                }
+                Message::ParameterStatus(_) | Message::BackendKeyData(_) | Message::NoticeResponse(_) => {}
+                Message::ReadyForQuery(_) if proved => return Ok(()),
+                _ => bail!("PostgreSQL asks for a password in a way other than SCRAM-SHA-256"),
+            }
+        }
+    }
+
+    /// The next message, however long it takes.
+    fn next(&mut self) -> Result<Message> {
+        loop {
+            if let Some(message) = Message::parse(&mut self.input)? {
+                if let Message::ErrorResponse(e) = message {
+                    return Err(Refused::new(e.fields()).into());
+                }
+                return Ok(message);
+            }
+            self.fill()?;
+        }
+    }
+
+    fn fill(&mut self) -> Result<()> {
+        self.chunk.clear();
+        match recv(&self.fd, spare_capacity(&mut self.chunk), RecvFlags::empty()) {
+            Ok((0, _)) => return Err(std::io::Error::other("PostgreSQL closed the connection").into()),
+            Ok(_) | Err(Errno::INTR) => self.input.extend_from_slice(&self.chunk),
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
+    }
+
+    /// Runs one statement and returns its rows, values in binary.
+    pub fn rows(&mut self, sql: &str) -> Result<Vec<Vec<Bytes>>> {
+        frontend::parse("", sql, [], &mut self.output)?;
+        self.bind("", &[])?;
+        self.sync()?;
+        self.finish()
+    }
+
+    pub fn prepare(&mut self, name: &str, sql: &str) -> Result<()> {
+        frontend::parse(name, sql, [], &mut self.output)?;
+        self.sync()?;
+        self.finish().map(drop)
+    }
+
+    /// Waits for the end of what `sync` sent.
+    pub fn finish(&mut self) -> Result<Vec<Vec<Bytes>>> {
+        let mut rows = Vec::new();
+        loop {
+            match self.next()? {
+                Message::DataRow(row) => {
+                    let all = row.buffer_bytes();
+                    let ranges = row.ranges().map(|r| Ok(r.map_or_else(Bytes::new, |r| all.slice(r))));
+                    rows.push(ranges.collect()?);
+                }
+                Message::ReadyForQuery(_) => return Ok(rows),
+                _ => {}
+            }
+        }
+    }
+
+    /// Runs a prepared statement, once `sync` sends it. Each value is given in parts.
+    pub fn bind(&mut self, name: &str, values: &[&[&[u8]]]) -> Result<()> {
+        let write = |parts: &&[&[u8]], out: &mut BytesMut| {
+            parts.iter().for_each(|part| out.extend_from_slice(part));
+            Ok(IsNull::No)
+        };
+        if frontend::bind("", name, [1], values, write, [1], &mut self.output).is_err() {
+            bail!("too large for PostgreSQL");
+        }
+        frontend::execute("", 0, &mut self.output)?;
+        Ok(())
+    }
+
+    /// Ends a transaction of everything bound since the last one, and sends it.
+    pub fn sync(&mut self) -> Result<()> {
+        frontend::sync(&mut self.output);
+        self.send()
+    }
+
+    /// From here on nothing waits for the socket.
+    pub fn detach(&self) -> Result<()> {
+        Ok(rustix::io::ioctl_fionbio(&self.fd, true)?)
+    }
+
+    pub fn fd(&self) -> &OwnedFd {
+        &self.fd
+    }
+
+    /// Bytes wait until the socket takes more.
+    pub fn blocked(&self) -> bool {
+        self.sent < self.output.len()
+    }
+
+    pub fn send(&mut self) -> Result<()> {
+        while self.blocked() {
+            match send(&self.fd, &self.output[self.sent..], SendFlags::NOSIGNAL) {
+                Ok(n) => self.sent += n,
+                Err(Errno::INTR) => {}
+                Err(Errno::AGAIN) => return Ok(()),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        self.sent = 0;
+        self.output.clear();
+        if self.output.capacity() > 1 << 20 {
+            self.output = BytesMut::new();
+        }
+        Ok(())
+    }
+
+    /// Reads what has come. True when it ends a transaction, which is then committed.
+    pub fn committed(&mut self) -> Result<bool> {
+        match self.fill() {
+            Err(e) if e.downcast_ref() == Some(&Errno::AGAIN) => return Ok(false),
+            result => result?,
+        }
+        let mut done = false;
+        while let Some(message) = Message::parse(&mut self.input)? {
+            match message {
+                Message::ErrorResponse(e) => return Err(Refused::new(e.fields()).into()),
+                Message::ReadyForQuery(_) => done = true,
+                _ => {}
+            }
+        }
+        Ok(done)
+    }
+}

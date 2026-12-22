@@ -41,10 +41,10 @@ fn an_invitation_makes_one_account() {
         http.call("POST", "/api/join", &[], body.to_string().as_bytes())
     };
     join("a@example.org", &invite).ok();
-    assert_eq!(join("b@example.org", &invite).message(), "This invitation has been used.");
+    assert_eq!(join("b@example.org", &invite).message(), "This invitation was already used.");
     assert_eq!(
         join("A@example.org", &s.invite()).message(),
-        "This email address already has an account here."
+        "An account with this email address already exists."
     );
     let mut forged = invite.into_bytes();
     forged[20] ^= 1;
@@ -147,7 +147,45 @@ fn another_device_joins_by_approval() {
     assert_eq!(laptop.get("/api/devices")["data"].as_array().unwrap().len(), 2);
 
     // an approved device is no passkey
-    assert_eq!(phone.call("DELETE", "/api/accounts", Value::Null).status, 403);
+    let refused = phone.call("DELETE", "/api/accounts", Value::Null);
+    assert_eq!((refused.status, &*refused.message()), (400, "Delete the account on the account page."));
+}
+
+#[test]
+fn android_finds_what_it_needs_to_open_the_vault() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut laptop = App::login(&s, &key, 1);
+    let mut signs_in = |n: u32, kind: &str| {
+        let mut http = Http::new(s.port);
+        let knock = json!({"email": "a@example.org", "deviceIdentifier": device_id(n), "publicKey": "k", "accessCode": "c", "type": 0});
+        let ask = http.call("POST", "/api/auth-requests", &[], knock.to_string().as_bytes()).ok().json();
+        let id = ask["id"].as_str().unwrap();
+        laptop
+            .call(
+                "PUT",
+                &format!("/api/auth-requests/{id}"),
+                json!({"key": "4.c2VhbGVk", "requestApproved": true}),
+            )
+            .ok();
+        let grant = form(&[
+            ("grant_type", "password"),
+            ("username", "a@example.org"),
+            ("password", "c"),
+            ("authRequest", id),
+            ("deviceIdentifier", &device_id(n)),
+            ("deviceType", kind),
+        ]);
+        let login = http.call("POST", "/identity/connect/token", &[], &grant).ok().json();
+        let options = &login["UserDecryptionOptions"];
+        (
+            login["Key"].clone(),
+            options["KeyConnectorOption"].is_object(),
+            options["TrustedDeviceOption"].is_object(),
+        )
+    };
+    assert_eq!(signs_in(2, "0"), (json!("4.c2VhbGVk"), true, false));
+    assert_eq!(signs_in(3, "1"), (Value::Null, false, true));
 }
 
 #[test]
@@ -234,7 +272,7 @@ fn folders_trash_and_bulk() {
     c["favorite"] = json!(true);
     let one = app.call("POST", "/api/ciphers", c).ok().json();
     let two = app
-        .call("POST", "/api/ciphers/create", json!({"cipher": cipher("2.b|b|b"), "collectionIds": []}))
+        .call("POST", "/api/ciphers/create", json!({"Cipher": cipher("2.b|b|b"), "CollectionIds": []}))
         .ok()
         .json();
     assert_eq!(
@@ -268,6 +306,60 @@ fn folders_trash_and_bulk() {
     app.call("DELETE", &p1, Value::Null).ok();
     app.call("DELETE", "/api/ciphers", json!({"ids": [two["id"]]})).ok();
     assert_eq!(app.sync()["ciphers"], json!([]));
+}
+
+#[test]
+fn an_export_code_is_the_one_the_page_shows() {
+    let s = Server::start();
+    let (key, other) = (join(&s, "a@example.org"), join(&s, "b@example.org"));
+    let mut app = App::login(&s, &key, 1);
+    app.call("POST", "/api/accounts/request-otp", Value::Null).ok();
+    let code = app.get("/api/accounts/code")["code"].as_str().unwrap().to_owned();
+    assert!(code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()), "{code}");
+    app.call("POST", "/api/accounts/verify-otp", json!({"OTP": code})).ok();
+    let wrong = format!("{:06}", (code.parse::<u32>().unwrap() + 1) % 1_000_000);
+    assert_eq!(app.call("POST", "/api/accounts/verify-otp", json!({"OTP": wrong})).status, 400);
+    let mut b = App::login(&s, &other, 2);
+    assert_eq!(b.call("POST", "/api/accounts/verify-otp", json!({"OTP": code})).status, 400);
+}
+
+#[test]
+fn an_app_is_told_what_to_leave_out() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let types = |device_type: &str, n: u32| -> Vec<Value> {
+        let mut http = Http::new(s.port);
+        let options = http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json();
+        let body = String::from_utf8(login_body(&key, &options, &device_id(n))).unwrap();
+        let body = body.replace("deviceType=2&", &format!("deviceType={device_type}&"));
+        let login = http.call("POST", "/identity/connect/token", &[], body.as_bytes()).ok().json();
+        let sync = App::from(http, login, n).sync();
+        let holders = sync["profile"]["organizationsNew"].as_array().unwrap();
+        assert_eq!(sync["profile"]["organizations"], json!([]));
+        let policies = sync["policiesNew"].as_array().unwrap();
+        assert!(policies.iter().all(|p| p["organizationId"] == holders[0]["id"]));
+        policies.iter().map(|p| p["type"].clone()).collect()
+    };
+    // Chrome, Firefox, desktop on Linux, Android
+    assert_eq!(types("2", 1), [6, 14]);
+    assert_eq!(types("3", 2), [6]);
+    assert_eq!(types("8", 3), [6]);
+    assert_eq!(types("0", 4), Vec::<Value>::new());
+}
+
+#[test]
+fn what_is_left_out_says_so() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    let made = app.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json();
+    let path = format!("/api/ciphers/{}/attachment/v2", made["id"].as_str().unwrap());
+    let refused = app.call("POST", &path, json!({"fileSize": 5}));
+    assert_eq!((refused.status, &*refused.message()), (400, "Attachments are not supported."));
+    let refused = app.call("POST", "/api/sends", json!({"type": 0}));
+    assert_eq!((refused.status, &*refused.message()), (400, "Send is not supported."));
+    let icon = app.call("GET", "/icons/example.org/icon.png", Value::Null).ok();
+    assert!(icon.body.starts_with(b"<svg"));
 }
 
 #[test]
@@ -367,7 +459,7 @@ fn bad_tokens_and_large_bodies_are_refused() {
     assert_eq!(app.call("GET", "/api/sync", Value::Null).status, 401);
 
     let mut http = Http::new(s.port);
-    http.send("POST", "/api/ciphers/import", &[], &[]);
+    http.send("POST", "/api/ciphers/import", &[], &[]).unwrap();
     assert_eq!(http.read().unwrap().status, 401);
     use std::io::Write;
     http.stream.write_all(b"POST /api/ciphers/import HTTP/1.1\r\ncontent-length: 9000000\r\n\r\n").unwrap();
@@ -379,8 +471,8 @@ fn pipelined_requests_are_answered_in_order() {
     let s = Server::start();
     let mut http = Http::new(s.port);
     for _ in 0..20 {
-        http.send("GET", "/api/config", &[], b"");
-        http.send("GET", "/api/nowhere", &[], b"");
+        http.send("GET", "/api/config", &[], b"").unwrap();
+        http.send("GET", "/api/nowhere", &[], b"").unwrap();
     }
     for _ in 0..20 {
         assert_eq!(http.read().unwrap().status, 200);
@@ -403,7 +495,7 @@ fn a_large_vault_reaches_a_slow_reader() {
     .ok();
     let bearer = format!("Bearer {}", app.token);
     for _ in 0..3 {
-        app.http.send("GET", "/api/sync", &[("authorization", &bearer)], b"");
+        app.http.send("GET", "/api/sync", &[("authorization", &bearer)], b"").unwrap();
     }
     std::thread::sleep(std::time::Duration::from_millis(300));
     // the server is not stuck on it
@@ -414,21 +506,95 @@ fn a_large_vault_reaches_a_slow_reader() {
     }
 }
 
-#[test]
-fn a_change_is_pushed_with_its_revision() {
-    use std::io::Write;
-    let s = Server::start();
-    let key = join(&s, "a@example.org");
-    let (mut a, b) = (App::login(&s, &key, 1), App::login(&s, &key, 2));
-    let made = a.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json();
-    let id = made["id"].as_str().unwrap().to_owned();
+/// A device's socket for live updates.
+fn listen(s: &Server, app: &App) -> Http {
+    let mut socket = connect(s, &format!("hub?access_token={}", app.token));
+    greet(&mut socket);
+    socket
+}
 
+fn connect(s: &Server, hub: &str) -> Http {
+    use std::io::Write;
     let mut socket = Http::new(s.port);
     let hello =
         "upgrade: websocket\r\nconnection: upgrade\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
-    let get = format!("GET /notifications/hub?access_token={} HTTP/1.1\r\n{hello}\r\n", b.token);
+    let get = format!("GET /notifications/{hub} HTTP/1.1\r\n{hello}\r\n");
     socket.stream.write_all(get.as_bytes()).unwrap();
     assert_eq!(socket.read().unwrap().status, 101);
+    socket
+}
+
+/// SignalR's handshake as one masked frame; the mask is zero.
+fn greet(socket: &mut Http) {
+    use std::io::Write;
+    socket.stream.write_all(b"\x81\x83\0\0\0\0{}\x1e").unwrap();
+}
+
+/// It does nothing else while it waits, so a missed approval would leave it waiting.
+#[test]
+fn a_waiting_device_hears_of_its_approval_once_whenever_it_listens() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut laptop = App::login(&s, &key, 1);
+    for approved in ["before it connects", "before it greets", "after it greets"] {
+        let knock = json!({"email": "a@example.org", "deviceIdentifier": device_id(2), "publicKey": "k", "accessCode": "c", "type": 0});
+        let ask =
+            Http::new(s.port).call("POST", "/api/auth-requests", &[], knock.to_string().as_bytes()).ok();
+        let id = ask.json()["id"].as_str().unwrap().to_owned();
+        let mut approve = |now| {
+            if now == approved {
+                let yes = json!({"key": "4.c2VhbGVk", "requestApproved": true});
+                laptop.call("PUT", &format!("/api/auth-requests/{id}"), yes).ok();
+            }
+        };
+        approve("before it connects");
+        let mut phone = connect(&s, &format!("anonymous-hub?Token={id}"));
+        approve("before it greets");
+        greet(&mut phone);
+        assert_eq!(phone.frame(), b"{}\x1e");
+        approve("after it greets");
+        let heard = phone.rest().windows(27).filter(|w| w == b"AuthRequestResponseRecieved").count();
+        assert_eq!(heard, 1, "approved {approved}");
+    }
+}
+
+#[test]
+fn a_device_signed_out_is_told_and_only_that_one() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let (mut a, b, c) = (App::login(&s, &key, 1), App::login(&s, &key, 2), App::login(&s, &key, 3));
+    let (mut to_b, mut to_c) = (listen(&s, &b), listen(&s, &c));
+    // MessagePack: the four letters, then the number
+    let topic = |frame: &[u8]| frame[frame.windows(4).position(|w| w == b"Type").unwrap() + 4];
+    // Every 5 seconds the server closes the sockets of devices no longer signed in. This makes that due, and nothing
+    // wakes the server for it, so it comes with the message.
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    a.sync();
+    std::thread::sleep(std::time::Duration::from_millis(4800));
+    a.call("DELETE", &format!("/api/devices/{}", b.device), Value::Null).ok();
+    a.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok();
+    assert_eq!((to_b.frame(), to_c.frame()), (b"{}\x1e".to_vec(), b"{}\x1e".to_vec()));
+    assert_eq!((topic(&to_b.frame()), topic(&to_c.frame())), (11, 1));
+}
+
+#[test]
+fn a_change_is_pushed_with_its_revision() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let (mut a, mut b) = (App::login(&s, &key, 1), App::login(&s, &key, 2));
+    let made = a.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json();
+    let id = made["id"].as_str().unwrap().to_owned();
+
+    // while a device signs in, its handshake waits until it has had time to open its vault; later ones do not
+    b.sync();
+    for late in [true, false] {
+        let start = std::time::Instant::now();
+        let mut socket = listen(&s, &b);
+        assert_eq!(socket.frame(), b"{}\x1e");
+        assert_eq!(start.elapsed().as_millis() > 2500, late, "{:?}", start.elapsed());
+    }
+    let mut socket = listen(&s, &b);
+    assert_eq!(socket.frame(), b"{}\x1e");
 
     // edits this fast push the revision ahead of the clock
     for favorite in [true, false, true] {
@@ -444,4 +610,17 @@ fn a_change_is_pushed_with_its_revision() {
         assert_eq!((time >> 34) / 1_000_000, revision[20..23].parse::<u64>().unwrap());
         assert_eq!((time & 0x3_ffff_ffff) % 60, seconds);
     }
+}
+
+/// The name is in every token, and a request is refused when its head is too long.
+#[test]
+fn a_long_name_does_not_lock_the_account() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut a = App::login(&s, &key, 1);
+    let set = |a: &mut App, n| a.call("PUT", "/api/accounts/profile", json!({"name": "\u{1F511}".repeat(n)}));
+    set(&mut a, 50).ok();
+    assert_eq!(set(&mut a, 51).status, 400);
+    let mut a = App::login(&s, &key, 1);
+    assert_eq!(a.sync()["profile"]["name"], "\u{1F511}".repeat(50));
 }

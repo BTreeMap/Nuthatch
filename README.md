@@ -1,92 +1,117 @@
 # Nuthatch
 
-An unofficial, self-hosted Bitwarden server, unlocked with passkeys. It has no master password, and the code that protects a vault is proved correct by machine.
+Nuthatch is an unofficial, self-hosted Bitwarden server. It uses passkeys instead of a master password, and its core is verified with [Verus](https://github.com/verus-lang/verus).
 
-A Bitwarden vault is encrypted on your device, and the server only stores it. The server still decides who may sign in, which device may join, and which of two conflicting edits wins. Nuthatch keeps that part small enough to prove, for people who host a vault for themselves or a few others.
+Bitwarden apps encrypt a vault before they send it, so the server stores ciphertext. The server still decides who can sign in, which devices can join, and which of two conflicting edits is kept. In Nuthatch a small core makes these decisions, and its properties are proved on the code that runs. The data is kept in PostgreSQL. It is meant for one person or a small group.
 
-**This is an early version.** The browser extension works, and a test signs in with it on every change. The phone and desktop apps have not been tried. Keep a copy of your passwords somewhere else.
+This is an early version. Keep a copy of your passwords elsewhere.
 
-## Run it
+## Installation
 
-You need Docker, a hostname, and a proxy that ends TLS for it, such as Cloudflare Tunnel, Caddy or nginx. The proxy must pass WebSockets.
+Nuthatch needs Docker, a hostname, and a reverse proxy that terminates TLS and forwards WebSockets, such as Cloudflare Tunnel, Caddy or nginx. The server speaks plain HTTP/1.1 on port 8080.
 
 ```bash
 export NUTHATCH_ORIGIN=https://vault.example.org
-export NUTHATCH_SERVER_SECRET=$(openssl rand -base64 33)   # write it down
+export NUTHATCH_SERVER_SECRET=$(openssl rand -base64 33)   # keep a copy
 docker compose up -d --build
 docker compose exec nuthatch /nuthatch invite
 ```
 
-Choose the hostname with care. Passkeys belong to it, so a vault cannot move to another one.
+The last command prints an invitation link for one account, valid for 7 days. Open it, enter an email address and create a passkey. The passkey provider must support the WebAuthn PRF extension; the page reports an error if it does not. Then add a second passkey from another provider. If every passkey is lost, the vault cannot be recovered.
 
-The last command prints a link that makes one account and works for seven days. Open it, enter an email address and create a passkey. Then add a second passkey from another provider: if you lose every passkey, the vault is gone.
+Passkeys are bound to the hostname, so it cannot be changed later.
 
-Your passkey provider has to support the PRF extension of WebAuthn. The page tells you if it does not, before it stores anything.
-
-| Variable | Meaning |
+| Variable | Description |
 |---|---|
-| `NUTHATCH_ORIGIN` | The address people type |
-| `NUTHATCH_SERVER_SECRET` | At least 32 characters. Signs access tokens and invitations. A new one voids open invitations and can sign apps out; no data depends on it |
-| `NUTHATCH_DATA` | Where the data goes, `/data` unless set |
-| `NUTHATCH_LISTEN` | Address and port, port 8080 on every address unless set |
+| `DATABASE_URL` | PostgreSQL 18 or later, as `postgres://user:password@host:5432/database` |
+| `NUTHATCH_ORIGIN` | Public URL |
+| `NUTHATCH_SERVER_SECRET` | At least 32 characters. Signs access tokens and invitations. Changing it invalidates open invitations and can sign apps out; stored data does not depend on it |
+| `NUTHATCH_LISTEN` | Listen address (default: `[::]:8080`) |
 
-All data is in one file, `nuthatch.log`. To back it up, stop the server, copy the file, and start the server again. A restart takes less than a second.
+All data is in one table, `nuthatch_log`. Back it up with `pg_dump`; the server can keep running:
 
-## Connect the apps
+```bash
+docker compose exec -T postgres pg_dump -U nuthatch -Fc nuthatch > nuthatch.dump
+```
 
-In the app, choose **Self-hosted** and enter your address. In the extension for Chrome, Edge and other Chromium browsers, choose **Log in with passkey**.
+To restore it:
 
-Every other app joins by approval. Enter your email address, choose **Log in with device**, then open your server's address in a browser and approve the request there. Both screens show the same five words. If they differ, deny it.
+```bash
+docker compose stop nuthatch
+docker compose exec -T postgres pg_restore -U nuthatch -d nuthatch --clean --if-exists < nuthatch.dump
+docker compose start nuthatch
+```
 
-| App | State |
+The connection to PostgreSQL is not encrypted, so keep the two on one host or a private network. Connect directly, not through a pooler. One server uses a database at a time. A second one waits and takes over when the first stops.
+
+## Connecting apps
+
+Choose **Self-hosted** on the login screen of the app and enter the server's URL. In the extension for Chrome, Edge and other Chromium browsers, choose **Log in with passkey**.
+
+In any other app, enter your email address and choose **Log in with device**. Then approve the request on the account page at the server's URL, or in the settings of an app that is signed in, under pending requests. Both screens show the same five words; if they differ, deny the request.
+
+In these apps, set up a PIN or biometrics next. Without one, an app signs out when it restarts and needs approval again. On Android, also change the session timeout action to **Lock**.
+
+If the proxy asks for a client certificate, the extension does not reach the server until the browser knows which one to send, and shows no error. Set Chrome's `AutoSelectCertificateForUrls` policy, or open the server's URL in a tab and choose the certificate there. The Linux desktop app sends the first one that fits from the user's certificate store. The Android app has a setting for it, which is not tested.
+
+| App | Status |
 |---|---|
-| Extension 2026.10.1, Chromium | Tested on every change |
-| Extension 2026.11.2, Chromium | Tested by hand. After sign-in the list sometimes keeps loading, a fault in the extension that Bitwarden has since fixed; **Sync now** in its settings ends it |
-| Extension for Firefox and Safari, desktop, iOS, Android | Not tried |
+| Chromium extension 2026.10.1 and 2026.10.2 | Tested on every change |
+| Chromium extension 2026.11.2 | The same tests pass |
+| Linux desktop app 2026.10.1 and 2026.10.4 | Tested on every change |
+| Android 2026.12.0 (F-Droid build) | Tested by hand in an emulator |
+| iOS 2026.12.0 | Not run. The app's code for reading responses accepts every response of this server |
+| Firefox and Safari extensions, macOS and Windows desktop apps | Not tested |
 
 Versions before 2026.10.1 are not supported.
 
-## What it leaves out
+## Features
 
-Organizations, Send, emergency access, single sign-on, website icons and attachments are not supported. Neither is the Bitwarden command-line app, which cannot unlock a vault with a passkey. Changing the vault key is not possible yet. Passkeys and one-time codes you save for other websites are ordinary vault items and work.
+All item types, folders, archive, trash, import and export work. Changes show at once in open browser extensions and desktop apps. Phone apps show them at their next sync, because this server does not use the push services of Apple and Google. Accounts have Bitwarden's premium flag, which enables one-time codes and the health report in the apps. For the report, the app sends the first five characters of each password's SHA-1 hash to Have I Been Pwned.
 
-## What is proved
+Exports ask for a verification code. The apps say it was emailed; the account page shows it instead. Items are deleted after 30 days in the trash.
 
-[Verus](https://github.com/verus-lang/verus) proves these statements about the code that runs, in [`crates/core`](crates/core/src):
+Organizations, Send, attachments, emergency access, single sign-on, website icons and the command-line app are not supported. The vault key cannot be changed yet. Send is hidden in the extension and desktop app. PIN unlock is hidden in the Chromium extension, where a passkey signs in again.
 
-- What you see depends only on your own requests, whatever other users do.
-- A session starts only with a valid passkey, a device's refresh secret, or a request that one of your signed-in devices approved. A passkey response and an approval each work once.
-- Changing passkeys or vault keys, or deleting the account, takes a passkey used in the last two minutes. The last passkey cannot be removed.
-- Removing a passkey ends every earlier session. Signing a device out ends its session at once.
+## Verification
+
+Verus proves the following about the code in [`crates/core`](crates/core/src):
+
+- Responses to a user depend only on that user's own requests.
+- A session starts only with a valid passkey, a device's refresh secret, or a request approved by one of the user's signed-in devices. Each passkey response and each approval is accepted once.
+- Changing passkeys or vault keys, or deleting the account, requires a passkey used in the last two minutes. The last passkey cannot be removed.
+- Removing a passkey ends all earlier sessions. Signing out a device ends its session at once.
 - When two devices edit the same version of an item, the second edit is refused.
-- An invitation makes one account.
-- Reading the log back gives the state that was written, except for requests to join that nobody has answered.
+- An invitation creates one account.
+- Reading the log restores the state that was written, except for sign-in requests that were still pending.
 
-The proofs assume that Verus, the Rust compiler, Rust's standard library and the cryptography in [AWS-LC](https://github.com/aws/aws-lc) are right. They do not cover the code around the core: HTTP, the passkey checks on what a browser sends, the files, and the account page. Nor do they cover the apps. A server taken over by an attacker could still withhold data, serve an old copy, or change the account page.
+The proofs assume that Verus, the Rust compiler, Rust's standard library and the cryptography in [AWS-LC](https://github.com/aws/aws-lc) are correct. They do not cover PostgreSQL, the code around the core (HTTP, parsing of passkey responses, database access, the account page) or the apps. A compromised server could still withhold data, serve an old copy, or change the account page.
 
-To check them, put Verus `0.2026.12.06.d8ac11a` on your `PATH` and run `scripts/check.sh`. It also removes one rule at a time and confirms that a proof then fails.
+To check the proofs, put Verus `0.2026.12.06.d8ac11a` on your `PATH` and run `scripts/check.sh`. It also removes one rule at a time and confirms that a proof then fails.
 
-## What it costs to run
+## Performance
 
-The image is 4 MB to download. The server is one thread and uses about 4 MB of memory plus the size of the vaults. A change is on disk before the app is told it succeeded.
+The image is a 4 MB download. The server runs one thread and holds the vaults in memory: 6 MB in all when empty, 11 MB with 500 items. PostgreSQL has a change on disk before the app is told it is saved.
 
-These are times on the server's processor for one request, on a shared 2-core virtual machine. The floor is a loop that makes the same system calls and does nothing else.
+The table shows CPU time per request on a shared 2-core virtual machine, without PostgreSQL's own. The baseline makes the same system calls and commits, and does nothing else.
 
-| Request | Server | Floor |
+| Request | Nuthatch | Baseline |
 |---|---|---|
-| Ask whether anything changed | 7 µs | 5 µs |
-| Change an item | 40 µs | 31 µs |
-| Change an item, 64 at once | 12 µs | 6 µs |
-| Full sync of 500 items (580 KB) | 220 µs | 86 µs |
+| Revision date | 9 µs | 6 µs |
+| Change an item | 43 µs | 32 µs |
+| Change an item, 64 clients at once | 12 µs | 8 µs |
+| Full sync of 500 items (580 KB) | 250 µs | 110 µs |
 
-`cargo bench --target x86_64-unknown-linux-musl` repeats the measurement on the build the image uses.
+One change is saved in 0.16 ms, against 0.15 ms for the baseline.
 
-## The name
+`cargo bench --target x86_64-unknown-linux-musl` runs these measurements, with `DATABASE_URL` set.
 
-The red-breasted nuthatch, *Sitta canadensis*, hides seeds under bark and smears resin around the entrance to its nest to keep others out.
+## Name
+
+The red-breasted nuthatch, *Sitta canadensis*, stores seeds under bark and puts resin around the entrance of its nest to keep other animals out.
 
 ## Contributing
 
-The rules every change follows are in [AGENTS.md](AGENTS.md).
+See [AGENTS.md](AGENTS.md) for the rules every change follows.
 
 Not affiliated with Bitwarden, Inc. MIT licensed. The account page includes [Bitwarden's SDK](https://github.com/bitwarden/sdk-internal), which is GPL-3.0.
