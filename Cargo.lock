@@ -326,6 +326,7 @@ dependencies = [
  "fallible-iterator",
  "form_urlencoded",
  "httparse",
+ "memchr",
  "mimalloc",
  "nuthatch-core",
  "percent-encoding",

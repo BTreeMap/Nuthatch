@@ -352,10 +352,6 @@ fn what_is_left_out_says_so() {
     let s = Server::start();
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
-    let made = app.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json();
-    let path = format!("/api/ciphers/{}/attachment/v2", made["id"].as_str().unwrap());
-    let refused = app.call("POST", &path, json!({"fileSize": 5}));
-    assert_eq!((refused.status, &*refused.message()), (400, "Attachments are not supported."));
     let refused = app.call("POST", "/api/sends", json!({"type": 0}));
     assert_eq!((refused.status, &*refused.message()), (400, "Send is not supported."));
     let icon = app.call("GET", "/icons/example.org/icon.png", Value::Null).ok();
@@ -504,30 +500,6 @@ fn a_large_vault_reaches_a_slow_reader() {
         let sync = app.http.read().unwrap().ok().json();
         assert_eq!(sync["ciphers"].as_array().unwrap().len(), 3000);
     }
-}
-
-/// A device's socket for live updates.
-fn listen(s: &Server, app: &App) -> Http {
-    let mut socket = connect(s, &format!("hub?access_token={}", app.token));
-    greet(&mut socket);
-    socket
-}
-
-fn connect(s: &Server, hub: &str) -> Http {
-    use std::io::Write;
-    let mut socket = Http::new(s.port);
-    let hello =
-        "upgrade: websocket\r\nconnection: upgrade\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
-    let get = format!("GET /notifications/{hub} HTTP/1.1\r\n{hello}\r\n");
-    socket.stream.write_all(get.as_bytes()).unwrap();
-    assert_eq!(socket.read().unwrap().status, 101);
-    socket
-}
-
-/// SignalR's handshake as one masked frame; the mask is zero.
-fn greet(socket: &mut Http) {
-    use std::io::Write;
-    socket.stream.write_all(b"\x81\x83\0\0\0\0{}\x1e").unwrap();
 }
 
 /// It does nothing else while it waits, so a missed approval would leave it waiting.

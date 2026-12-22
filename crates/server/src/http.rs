@@ -1,5 +1,6 @@
 //! HTTP/1.1 requests in, responses out. One buffer each way, no copies between.
 
+use crate::file;
 use httparse::{EMPTY_HEADER, Status};
 
 const MAX_HEAD: usize = 16 << 10;
@@ -27,6 +28,8 @@ pub struct Headers<'a> {
     pub if_none_match: &'a [u8],
     /// `Sec-WebSocket-Key` of an upgrade
     pub socket_key: &'a [u8],
+    /// a file, in a body too large to wait for
+    form: bool,
 }
 
 pub struct Request<'a> {
@@ -46,6 +49,13 @@ pub enum Parsed<'a> {
         expects: bool,
     },
     Whole(Request<'a>, usize),
+    /// A form, once its head is there. The body begins after `head` bytes and has `length`.
+    Form {
+        request: Request<'a>,
+        head: usize,
+        length: usize,
+        expects: bool,
+    },
     /// refused; the connection closes after this status
     Bad(u16),
 }
@@ -82,6 +92,9 @@ pub fn parse(buf: &[u8]) -> Parsed<'_> {
             6 if is("expect") => expects = v.eq_ignore_ascii_case(b"100-continue"),
             10 if is("connection") => close |= v.eq_ignore_ascii_case(b"close"),
             11 if is("device-type") => h.device_type = v,
+            12 if is("content-type") => {
+                h.form = v.len() >= 19 && v[..19].eq_ignore_ascii_case(b"multipart/form-data");
+            }
             13 if is("authorization") => {
                 if v.len() > 7 && v[..7].eq_ignore_ascii_case(b"bearer ") {
                     h.token = &v[7..];
@@ -102,15 +115,20 @@ pub fn parse(buf: &[u8]) -> Parsed<'_> {
         }
     }
     let length = length.unwrap_or(0);
-    if length > MAX_BODY {
+    // a form has a little around its file
+    if length > if h.form { file::LARGEST + (64 << 10) } else { MAX_BODY } {
         return Parsed::Bad(413);
     }
     let total = head + length;
+    let target = raw.path.unwrap_or("/");
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    if h.form {
+        let request = Request { method, path, query, headers: h, body: &[], close };
+        return Parsed::Form { request, head, length, expects: expects && buf.len() == head };
+    }
     if buf.len() < total {
         return Parsed::Partial { total, token: h.token, expects };
     }
-    let target = raw.path.unwrap_or("/");
-    let (path, query) = target.split_once('?').unwrap_or((target, ""));
     Parsed::Whole(Request { method, path, query, headers: h, body: &buf[head..total], close }, total)
 }
 
@@ -118,6 +136,7 @@ fn reason(status: u16) -> &'static str {
     match status {
         200 => "200 OK",
         204 => "204 No Content",
+        302 => "302 Found",
         304 => "304 Not Modified",
         400 => "400 Bad Request",
         401 => "401 Unauthorized",
@@ -175,8 +194,8 @@ impl<'a> Reply<'a> {
         out.len()
     }
 
-    fn length(&mut self, body: usize) {
-        let mut n = self.out.len() - body;
+    /// Writes the length of the body, which starts at `body`.
+    fn length(&mut self, body: usize, mut n: usize) {
         let mut at = body - 5;
         loop {
             self.out[at] = b'0' + (n % 10) as u8;
@@ -191,7 +210,14 @@ impl<'a> Reply<'a> {
     pub fn write(&mut self, status: u16, kind: &str, extra: &[&str], body: impl FnOnce(&mut Vec<u8>)) {
         let at = self.head(status, kind, extra);
         body(self.out);
-        self.length(at);
+        self.length(at, self.out.len() - at);
+    }
+
+    /// The head of a file whose `length` bytes follow by and by. A browser must not take it for a page.
+    pub fn file(&mut self, length: usize) {
+        let extra = ["cache-control: no-store", "x-content-type-options: nosniff"];
+        let at = self.head(200, "application/octet-stream", &extra);
+        self.length(at, length);
     }
 
     /// Vault data and tokens: nobody on the way may keep a copy.
@@ -235,7 +261,7 @@ mod tests {
     fn whole(text: &str) -> (Request<'_>, usize) {
         match parse(text.as_bytes()) {
             Parsed::Whole(r, n) => (r, n),
-            Parsed::Partial { .. } => panic!("partial"),
+            Parsed::Partial { .. } | Parsed::Form { .. } => panic!("partial"),
             Parsed::Bad(s) => panic!("bad {s}"),
         }
     }

@@ -2,7 +2,7 @@
 
 Nuthatch = self-hosted Bitwarden server. Passkey only, personal vaults only. Rust core verified in Verus. Goal: rules that guard vault proved on code that runs.
 
-State: server, account page work. Tests run official Chromium extension and Linux desktop app. Tried by hand: Android. Not built: vault key rotation on page (core has it, proved), attachments. Not tried: iOS, Firefox, Safari, desktop on macOS and Windows.
+State: server, account page work. Tests run official Chromium extension and Linux desktop app. Tried by hand: Android. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too). Not tried: iOS, Firefox, Safari, desktop on macOS and Windows.
 
 ## Docs
 
@@ -34,11 +34,13 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 
 ## 2. Stored data never breaks
 
-- PostgreSQL 18 or later, nothing else. One table, `nuthatch_log`: one row per block, `at` = its offset. Rows in order = the log: magic, blocks. Format in `engine.rs`, records in `wire.rs`. State lives in memory; table is read once, at start.
-- Permanent, add but never change: record tags and field order (`wire::fields`), first byte of item, `Head` layout, `KNOWN` order (`vault.rs`), public key first byte (`webauthn.rs`), field names of structs kept in `info`, `profile`, `keys`, `wrapped`.
+- PostgreSQL 18 or later, nothing else. `nuthatch_log` = state: one row per block, `at` = its offset. Rows in order = the log: magic, blocks. Format in `engine.rs`, records in `wire.rs`. State lives in memory; log is read once, at start.
+- Permanent, add but never change: record tags and field order (`wire::fields`), first byte of item, `Head` and `Entry` layout, `PART`, `KNOWN` order (`vault.rs`), public key first byte (`webauthn.rs`), field names of structs kept in `info`, `profile`, `keys`, `wrapped`.
 - Log holds deltas, not requests: code of `decide` may change, meaning of old delta may not.
 - Commit, then answer. Session sets `synchronous_commit = on` itself. Any database error = process ends: state is ahead of log. Restart waits for database.
 - One writer: session holds advisory lock as long as it serves. Second server waits for it, then reads log. Pooler breaks this: connect directly.
+- Attachment = entry in log (`file.rs`) plus contents in `nuthatch_file` (`parts.rs`), raw bytes, one part per page, second connection. Entry says whole only after all parts are in; parts go only after log without entry is saved. So crash leaves only parts nobody names: deleted at start. That connection does not wait for disk: log's next commit flushes all WAL before it.
+- App keeps answer to announcement (`attachment/v2`) as its copy of item. So item changes there; end of upload changes only entry. Item changed at end = app's next edit refused.
 - Any bytes that are no whole block at their offset = damage = refuse to start.
 - Snapshot replaces log in one transaction by `DELETE`, never `TRUNCATE`: a dump under way must see old rows.
 - Versions of one item never share a second, account revision rises with every change. Some apps cut revision to seconds, so core compares seconds.
@@ -50,7 +52,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - No password anywhere. Approved device signs in with password grant's wire shape; its password field holds access code only.
 - Adding, removing passkeys, rotation, deletion need passkey touch under two minutes old (`strong`). Approved device alone cannot.
 - Stored secrets and access codes are hashes, compared as hashes: plain `==` leaks nothing useful by time. Raw secret comparison = `Key::check`.
-- Request identity comes only from `App::claims`. Handlers see vault only through `State::session`. Never take user id from body or path.
+- Request identity comes only from `App::claims`, except link to one attachment: signed, 5 minutes, apps follow it without token. Handlers see vault only through `State::session`. Never take user id from body or path.
 - Challenges and invitations = signed statements, never stored. Challenge works once: passkey remembers newest it answered. Invitation holds account id, so it makes one account.
 - Unanswered requests to join live in memory only, at most 16 per user.
 
@@ -87,6 +89,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - Answer waits only while its user has unsaved changes (`App::settled`): others cannot show in it, that is proved. `App::about` names user; unnamed = waits for everything. Same for live updates.
 - Bound = floor: bare loop with same bytes and same commit. `cargo bench` prints both. Judge change by `over` and `ratio`, on musl target.
 - Two builds: `NUTHATCH=<binary> cargo bench`, ABBA order, compare best and range.
+- File goes through in chunks of 32 parts, at most two in memory per connection. Next chunk is asked for only when app took last one.
 - Response body is written straight into connection's buffer, length patched after. One spare buffer kept by loop.
 - Work once per item at write, not per sync: item stored as ready JSON, cipher front = template.
 - Token check = one MAC, no JSON.
@@ -134,7 +137,8 @@ EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concur
 | `crates/server/src/{http,hub,json,text}.rs` | HTTP, WebSocket and SignalR, JSON, ids and dates |
 | `crates/server/src/{api,account,vault,page}.rs` | Routes; accounts, sign-in, devices; items; page files |
 | `crates/server/src/{app,webauthn}.rs` | What handlers share; passkey responses |
-| `crates/server/src/{db,pg}.rs` | Log in PostgreSQL; its client |
+| `crates/server/src/{db,parts,pg}.rs` | Log and attachments in PostgreSQL; its client |
+| `crates/server/src/{file,form,transfer}.rs` | Attachments: entries; multipart body; one file through one connection |
 | `crates/server/tests` | Real binary over TCP, software passkey |
 | `web/src` | Account page; `vault.js` = keys, `page.js` = screens |
 | `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser |

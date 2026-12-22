@@ -2,13 +2,17 @@ mod account;
 mod api;
 mod app;
 mod db;
+mod file;
+mod form;
 mod http;
 mod hub;
 mod json;
 mod net;
 mod page;
+mod parts;
 mod pg;
 mod text;
+mod transfer;
 mod vault;
 mod webauthn;
 
@@ -82,7 +86,10 @@ fn invite(days: u64) -> Result<()> {
 
 fn serve() -> Result<()> {
     let (site, secret) = (site()?, secret()?);
-    let (db, engine) = db::Db::open(&var("DATABASE_URL")?)?;
+    let database = pg::Target::parse(&var("DATABASE_URL")?)
+        .context("DATABASE_URL must have the form postgres://user:password@host:5432/database")?;
+    let (db, engine) = db::Db::open(&database)?;
+    let parts = parts::Parts::open(&database, &file::known(engine.state()))?;
     let listener = match var("NUTHATCH_LISTEN") {
         Ok(listen) => TcpListener::bind(&listen).with_context(|| format!("cannot listen on {listen}"))?,
         // [::] takes IPv4 too, except on hosts without IPv6
@@ -99,5 +106,5 @@ fn serve() -> Result<()> {
         app.site.origin,
         app.emails.len()
     );
-    net::Loop::new(app, db, listener)?.run()
+    net::Loop::new(app, db, parts, listener)?.run()
 }

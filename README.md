@@ -8,7 +8,7 @@ This is an early version. Keep a copy of your passwords elsewhere.
 
 ## Installation
 
-Nuthatch needs Docker, a hostname, and a reverse proxy that terminates TLS and forwards WebSockets, such as Cloudflare Tunnel, Caddy or nginx. The server speaks plain HTTP/1.1 on port 8080.
+Nuthatch needs Docker, a hostname, and a reverse proxy that terminates TLS and forwards WebSockets, such as Cloudflare Tunnel, Caddy or nginx. The server speaks plain HTTP/1.1 on port 8080. The proxy also limits how large an attachment can be: nginx refuses requests over 1 MB unless `client_max_body_size` is raised, and Cloudflare refuses those over 100 MB on its free plan.
 
 ```bash
 export NUTHATCH_ORIGIN=https://vault.example.org
@@ -28,7 +28,7 @@ Passkeys are bound to the hostname, so it cannot be changed later.
 | `NUTHATCH_SERVER_SECRET` | At least 32 characters. Signs access tokens and invitations. Changing it invalidates open invitations and can sign apps out; stored data does not depend on it |
 | `NUTHATCH_LISTEN` | Listen address (default: `[::]:8080`) |
 
-All data is in one table, `nuthatch_log`. Back it up with `pg_dump`; the server can keep running:
+All data is in two tables: `nuthatch_log` for accounts and items, `nuthatch_file` for the contents of attachments. Attachments take 1.02 times their size on disk. Back both up with `pg_dump`; the server can keep running:
 
 ```bash
 docker compose exec -T postgres pg_dump -U nuthatch -Fc nuthatch > nuthatch.dump
@@ -42,7 +42,7 @@ docker compose exec -T postgres pg_restore -U nuthatch -d nuthatch --clean --if-
 docker compose start nuthatch
 ```
 
-The connection to PostgreSQL is not encrypted, so keep the two on one host or a private network. Connect directly, not through a pooler. One server uses a database at a time. A second one waits and takes over when the first stops.
+The connection to PostgreSQL is not encrypted, so keep the two on one host or a private network. Connect directly, not through a pooler. The server opens two connections. One server uses a database at a time. A second one waits and takes over when the first stops.
 
 ## Connecting apps
 
@@ -67,11 +67,11 @@ Versions before 2026.10.1 are not supported.
 
 ## Features
 
-All item types, folders, archive, trash, import and export work. Changes show at once in open browser extensions and desktop apps. Phone apps show them at their next sync, because this server does not use the push services of Apple and Google. Accounts have Bitwarden's premium flag, which enables one-time codes and the health report in the apps. For the report, the app sends the first five characters of each password's SHA-1 hash to Have I Been Pwned.
+All item types, folders, attachments, archive, trash, import and export work. An attachment can have up to 100 MB. Changes show at once in open browser extensions and desktop apps. Phone apps show them at their next sync, because this server does not use the push services of Apple and Google. Accounts have Bitwarden's premium flag, which enables one-time codes and the health report in the apps. For the report, the app sends the first five characters of each password's SHA-1 hash to Have I Been Pwned.
 
 Exports ask for a verification code. The apps say it was emailed; the account page shows it instead. Items are deleted after 30 days in the trash.
 
-Organizations, Send, attachments, emergency access, single sign-on, website icons and the command-line app are not supported. The vault key cannot be changed yet. Send is hidden in the extension and desktop app. PIN unlock is hidden in the Chromium extension, where a passkey signs in again.
+Organizations, Send, emergency access, single sign-on, website icons and the command-line app are not supported. The vault key cannot be changed yet. Send is hidden in the extension and desktop app. PIN unlock is hidden in the Chromium extension, where a passkey signs in again.
 
 ## Verification
 

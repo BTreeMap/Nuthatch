@@ -22,6 +22,8 @@ pub struct App {
     /// request to join, its account, its end
     pub asks: HashMap<u128, (u128, u64)>,
     pub pushes: Vec<Push>,
+    /// owners and files whose contents are to go; without a file, all of the owner's
+    pub erased: Vec<(u128, Option<u128>)>,
     /// devices that just signed in, and when each was last given something to open its vault with
     arriving: HashMap<u128, u64>,
     /// Whom the request at hand is about, once known. Answers show nothing of other users: that is proved.
@@ -39,6 +41,7 @@ pub struct Keys {
     pub challenge: Key,
     pub invitation: Key,
     pub code: Key,
+    pub link: Key,
 }
 
 impl Keys {
@@ -48,6 +51,7 @@ impl Keys {
             challenge: Key::derive(secret, b"challenge"),
             invitation: Key::derive(secret, b"invitation"),
             code: Key::derive(secret, b"code"),
+            link: Key::derive(secret, b"link"),
         }
     }
 }
@@ -101,6 +105,7 @@ impl App {
             emails,
             asks: HashMap::new(),
             pushes: Vec::new(),
+            erased: Vec::new(),
             arriving: HashMap::new(),
             about: None,
             batch: 1,

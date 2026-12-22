@@ -1,4 +1,4 @@
-//! As much of a PostgreSQL connection as the log needs. It blocks until `detach`; then the loop drives it.
+//! As much of a PostgreSQL connection as this server needs. It blocks until `detach`; then the loop drives it.
 
 use anyhow::{Context, Result, bail};
 use bytes::{Bytes, BytesMut};
@@ -83,7 +83,7 @@ pub struct Refused {
 }
 
 impl Refused {
-    fn new(mut fields: ErrorFields) -> Refused {
+    pub fn new(mut fields: ErrorFields) -> Refused {
         let mut e = Refused { code: String::new(), message: String::new() };
         while let Ok(Some(field)) = fields.next() {
             let value = String::from_utf8_lossy(field.value_bytes()).into_owned();
@@ -287,20 +287,17 @@ impl Pg {
         Ok(())
     }
 
-    /// Reads what has come. True when it ends a transaction, which is then committed.
-    pub fn committed(&mut self) -> Result<bool> {
+    /// Goes on when the socket is ready: sends what waits, reads what has come.
+    pub fn turn(&mut self) -> Result<()> {
+        self.send()?;
         match self.fill() {
-            Err(e) if e.downcast_ref() == Some(&Errno::AGAIN) => return Ok(false),
-            result => result?,
+            Err(e) if e.downcast_ref() == Some(&Errno::AGAIN) => Ok(()),
+            result => result,
         }
-        let mut done = false;
-        while let Some(message) = Message::parse(&mut self.input)? {
-            match message {
-                Message::ErrorResponse(e) => return Err(Refused::new(e.fields()).into()),
-                Message::ReadyForQuery(_) => done = true,
-                _ => {}
-            }
-        }
-        Ok(done)
+    }
+
+    /// The next message that has come whole.
+    pub fn come(&mut self) -> Result<Option<Message>> {
+        Ok(Message::parse(&mut self.input)?)
     }
 }

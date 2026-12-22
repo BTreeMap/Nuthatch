@@ -1,0 +1,452 @@
+//! Attachments, as the apps send and fetch them.
+
+mod common;
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use common::*;
+use nuthatch_core::crypto::{Key, random};
+use nuthatch_core::token;
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const PART: usize = 8088;
+const CHUNK: usize = 32 * PART;
+
+fn noise(n: usize) -> Vec<u8> {
+    let seed = random::<32>();
+    // enough to notice a part that is lost, doubled or out of place
+    (0..n.div_ceil(8))
+        .flat_map(|i| (i as u64 ^ u64::from(seed[i % 32]) << 40).to_le_bytes())
+        .take(n)
+        .collect()
+}
+
+fn form(data: &[u8]) -> Vec<u8> {
+    [
+        &b"----BWMobileFormBoundary1\r\nContent-Disposition: form-data; name=\"data\"; filename=\"2.f|n|m\"\r\n\
+           Content-Type: application/octet-stream\r\n\r\n"[..],
+        data,
+        b"\r\n----BWMobileFormBoundary1--\r\n",
+    ]
+    .concat()
+}
+
+const FORM: (&str, &str) = ("content-type", "multipart/form-data; boundary=--BWMobileFormBoundary1");
+
+fn text(v: &Value) -> String {
+    v.as_str().unwrap().to_owned()
+}
+
+/// Makes an item and returns its id.
+fn item(app: &mut App, name: &str) -> String {
+    text(&app.call("POST", "/api/ciphers", cipher(name)).ok().json()["id"])
+}
+
+/// Says that a file comes, and returns what the server says to that.
+fn announce(app: &mut App, item: &str, size: usize) -> Value {
+    let about =
+        json!({"key": "2.k|e|y", "fileName": "2.f|n|m", "fileSize": size, "lastKnownRevisionDate": null});
+    app.call("POST", &format!("/api/ciphers/{item}/attachment/v2"), about).ok().json()
+}
+
+fn send(app: &mut App, item: &str, file: &str, body: &[u8]) -> Answer {
+    let bearer = format!("Bearer {}", app.token);
+    let path = format!("/api/ciphers/{item}/attachment/{file}");
+    app.http.call("POST", &path, &[("authorization", &bearer), FORM], body)
+}
+
+fn attach(app: &mut App, item: &str, data: &[u8]) -> String {
+    let file = text(&announce(app, item, data.len())["attachmentId"]);
+    send(app, item, &file, &form(data)).ok();
+    file
+}
+
+fn link(app: &mut App, item: &str, file: &str) -> String {
+    let url = text(&app.get(&format!("/api/ciphers/{item}/attachment/{file}"))["url"]);
+    url.strip_prefix(ORIGIN).unwrap().to_owned()
+}
+
+fn fetch(app: &mut App, item: &str, file: &str) -> Vec<u8> {
+    let link = link(app, item, file);
+    // apps follow it without their token
+    app.http.call("GET", &link, &[], b"").ok().body
+}
+
+fn attachments(app: &mut App, item: &str) -> Value {
+    app.get(&format!("/api/ciphers/{item}"))["attachments"].clone()
+}
+
+/// Rows of contents, once there are as many as there should be.
+#[track_caller]
+fn rows(s: &Server, n: usize) {
+    let late = Instant::now() + Duration::from_secs(10);
+    loop {
+        let found =
+            i64::from_be_bytes(s.sql("SELECT count(*) FROM nuthatch_file")[0][0][..].try_into().unwrap());
+        if found == n as i64 {
+            return;
+        }
+        assert!(Instant::now() < late, "{found} parts, not {n}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn start() -> (Server, Passkey, App) {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let app = App::login(&s, &key, 1);
+    (s, key, app)
+}
+
+#[test]
+fn a_file_comes_back_as_sent() {
+    let (s, _, mut app) = start();
+    let item = item(&mut app, "2.a|b|c");
+    let mut parts = 0;
+    let sizes = [0, 1, PART - 1, PART, PART + 1, CHUNK - 1, CHUNK, CHUNK + 1, 3 * CHUNK + 17, 5_000_000];
+    let mut files = Vec::new();
+    for size in sizes {
+        let data = noise(size);
+        let file = attach(&mut app, &item, &data);
+        parts += size.div_ceil(PART);
+        rows(&s, parts);
+        assert!(fetch(&mut app, &item, &file) == data, "{size}");
+        files.push((file, data));
+    }
+    // in the order they were added, on every way to the item
+    let shown = attachments(&mut app, &item);
+    let order: Vec<_> = shown.as_array().unwrap().iter().map(|f| text(&f["id"])).collect();
+    assert_eq!(order, files.iter().map(|f| f.0.clone()).collect::<Vec<_>>());
+    assert_eq!(shown[9]["size"], "5000000");
+    assert_eq!(shown[9]["sizeName"], "4.77 MB");
+    assert_eq!((&shown[9]["fileName"], &shown[9]["key"]), (&json!("2.f|n|m"), &json!("2.k|e|y")));
+    assert_eq!(app.sync()["ciphers"][0]["attachments"], shown);
+    assert_eq!(app.get("/api/ciphers")["data"][0]["attachments"], shown);
+    // each only once, and whole again after others went
+    for (file, _) in files.drain(..9) {
+        app.call("DELETE", &format!("/api/ciphers/{item}/attachment/{file}"), Value::Null).ok();
+    }
+    rows(&s, 5_000_000_usize.div_ceil(PART));
+    assert!(fetch(&mut app, &item, &files[0].0) == files[0].1);
+}
+
+#[test]
+fn an_app_can_go_on_with_what_it_was_told_before_the_upload() {
+    let (s, key, mut app) = start();
+    let item = item(&mut app, "2.a|b|c");
+    let path = format!("/api/ciphers/{item}");
+    // two versions of an item never share a second
+    let told = announce(&mut app, &item, 5);
+    assert_eq!(told["fileUploadType"], 0);
+    let mut copy = told["cipherResponse"].clone();
+    let file = text(&told["attachmentId"]);
+    assert_eq!(copy["attachments"][0]["id"], json!(file));
+    let early = app.call("GET", &format!("{path}/attachment/{file}"), Value::Null);
+    assert_eq!((early.status, early.message().contains("not uploaded completely")), (400, true));
+    send(&mut app, &item, &file, &form(b"abcde")).ok();
+    assert_eq!(app.get(&path), copy);
+    // phones never ask again before they edit
+    copy["name"] = json!("2.x|y|z");
+    copy["lastKnownRevisionDate"] = copy["revisionDate"].clone();
+    copy["attachments2"] = json!({});
+    let edited = app.call("PUT", &path, copy).ok().json();
+    assert_eq!((&edited["name"], &edited["attachments"][0]["id"]), (&json!("2.x|y|z"), &json!(file)));
+    // marks keep it too
+    app.call("PUT", &format!("{path}/delete"), Value::Null).ok();
+    app.call("PUT", &format!("{path}/restore"), Value::Null).ok();
+    assert_eq!(fetch(&mut app, &item, &file), b"abcde");
+    // another device sees it
+    assert_eq!(App::login(&s, &key, 2).sync()["ciphers"][0]["attachments"][0]["id"], json!(file));
+    // the answer Bitwarden's iPhone app reads
+    let gone = app.call("DELETE", &format!("{path}/attachment/{file}"), Value::Null).ok().json();
+    assert_eq!(gone["cipher"]["attachments"], Value::Null);
+    assert_eq!(app.get(&path), gone["cipher"]);
+}
+
+#[test]
+fn contents_go_with_what_they_belong_to() {
+    let (s, _, mut app) = start();
+    let (one, two, three) = (item(&mut app, "2.1|b|c"), item(&mut app, "2.2|b|c"), item(&mut app, "2.3|b|c"));
+    let data = noise(3 * PART);
+    let file = attach(&mut app, &one, &data);
+    let kept = link(&mut app, &one, &file);
+    attach(&mut app, &one, &data);
+    attach(&mut app, &two, &data);
+    attach(&mut app, &three, &data);
+    rows(&s, 12);
+    app.call("DELETE", &format!("/api/ciphers/{one}"), Value::Null).ok();
+    rows(&s, 6);
+    assert_eq!(app.http.call("GET", &kept, &[], b"").status, 404);
+    app.call("DELETE", "/api/ciphers", json!({"ids": [two]})).ok();
+    rows(&s, 3);
+    assert_eq!(app.sync()["ciphers"].as_array().unwrap().len(), 1);
+    app.call("DELETE", "/api/accounts", Value::Null).ok();
+    rows(&s, 0);
+}
+
+#[test]
+fn files_survive_a_kill_and_leftovers_do_not() {
+    let (mut s, _, mut app) = start();
+    let item = item(&mut app, "2.a|b|c");
+    let data = noise(2 * CHUNK + 5);
+    let file = attach(&mut app, &item, &data);
+    let begun = text(&announce(&mut app, &item, 3 * CHUNK)["attachmentId"]);
+    let bearer = format!("Bearer {}", app.token);
+    let body = form(&noise(3 * CHUNK));
+    let head = format!(
+        "POST /api/ciphers/{item}/attachment/{begun} HTTP/1.1\r\nauthorization: {bearer}\r\n{}: {}\r\ncontent-length: {}\r\n\r\n",
+        FORM.0,
+        FORM.1,
+        body.len()
+    );
+    let mut half = Http::new(s.port);
+    half.stream.write_all(&[head.as_bytes(), &body[..2 * CHUNK]].concat()).unwrap();
+    let whole = data.len().div_ceil(PART);
+    rows(&s, whole + 32);
+    s.kill();
+    // as if the server had stopped after it dropped a file, before it deleted the contents
+    s.sql("INSERT INTO nuthatch_file VALUES (uuidv4(), uuidv4(), 0, 'x')");
+    s.boot();
+    app.reconnect(&s);
+    rows(&s, whole);
+    assert!(fetch(&mut app, &item, &file) == data);
+    let early = app.call("GET", &format!("/api/ciphers/{item}/attachment/{begun}"), Value::Null);
+    assert_eq!(early.status, 400);
+    // it can still be sent
+    send(&mut app, &item, &begun, &body).ok();
+    assert!(form(&fetch(&mut app, &item, &begun)) == body);
+}
+
+#[test]
+fn an_upload_cut_off_leaves_nothing_and_can_be_repeated() {
+    let (s, _, mut app) = start();
+    let item = item(&mut app, "2.a|b|c");
+    let data = noise(4 * CHUNK);
+    let file = text(&announce(&mut app, &item, data.len())["attachmentId"]);
+    let bearer = format!("Bearer {}", app.token);
+    let body = form(&data);
+    for _ in 0..5 {
+        let mut half = Http::new(s.port);
+        let head = format!(
+            "POST /api/ciphers/{item}/attachment/{file} HTTP/1.1\r\nauthorization: {bearer}\r\n{}: {}\r\ncontent-length: {}\r\n\r\n",
+            FORM.0,
+            FORM.1,
+            body.len()
+        );
+        half.stream.write_all(&[head.as_bytes(), &body[..3 * CHUNK]].concat()).unwrap();
+        rows(&s, 64);
+        // a second one at the same time is refused, and does no harm to the first
+        assert_eq!(send(&mut app, &item, &file, &form(b"other")).status, 400);
+        rows(&s, 64);
+        drop(half);
+        rows(&s, 0);
+    }
+    send(&mut app, &item, &file, &body).ok();
+    assert!(fetch(&mut app, &item, &file) == data);
+    // nor can a file that is there be sent again
+    assert_eq!(send(&mut app, &item, &file, &form(b"other")).status, 400);
+    assert!(fetch(&mut app, &item, &file) == data);
+}
+
+#[test]
+fn an_item_deleted_during_an_upload_takes_it_along() {
+    let (s, _, mut app) = start();
+    let item = item(&mut app, "2.a|b|c");
+    let body = form(&noise(3 * CHUNK));
+    let file = text(&announce(&mut app, &item, body.len())["attachmentId"]);
+    let mut half = Http::new(s.port);
+    let head = format!(
+        "POST /api/ciphers/{item}/attachment/{file} HTTP/1.1\r\nauthorization: Bearer {}\r\n{}: {}\r\ncontent-length: {}\r\n\r\n",
+        app.token,
+        FORM.0,
+        FORM.1,
+        body.len()
+    );
+    half.stream.write_all(&[head.as_bytes(), &body[..2 * CHUNK]].concat()).unwrap();
+    rows(&s, 32);
+    app.call("DELETE", &format!("/api/ciphers/{item}"), Value::Null).ok();
+    rows(&s, 0);
+    half.stream.write_all(&body[2 * CHUNK..]).unwrap();
+    assert_eq!(half.read().unwrap().status, 404);
+    rows(&s, 0);
+}
+
+#[test]
+fn nobody_reaches_the_files_of_others() {
+    let (s, _, mut app) = start();
+    let mine = item(&mut app, "2.a|b|c");
+    let file = attach(&mut app, &mine, b"secret");
+    let key = join(&s, "b@example.org");
+    let mut other = App::login(&s, &key, 2);
+    let theirs = item(&mut other, "2.d|e|f");
+    for item in [&mine, &theirs] {
+        let path = format!("/api/ciphers/{item}/attachment/{file}");
+        for method in ["GET", "DELETE"] {
+            assert_eq!(other.call(method, &path, Value::Null).status, 404);
+        }
+        assert_eq!(send(&mut other, item, &file, &form(b"x")).status, 404);
+    }
+    let about = json!({"key": "2.k|e|y", "fileName": "2.f|n|m", "fileSize": 1});
+    assert_eq!(other.call("POST", &format!("/api/ciphers/{mine}/attachment/v2"), about).status, 404);
+    assert_eq!(attachments(&mut app, &mine).as_array().unwrap().len(), 1);
+
+    // a link opens one file of one user, for a while, and cannot be made up
+    let good = link(&mut app, &mine, &file);
+    assert_eq!(other.http.call("GET", &good, &[], b"").ok().body, b"secret");
+    let sealed = B64.decode(good.strip_prefix("/files/").unwrap()).unwrap();
+    for at in [0, 1, 20, 40, 45, 60, 104] {
+        let mut bad = sealed.clone();
+        bad[at] ^= 1;
+        assert_eq!(
+            other.http.call("GET", &format!("/files/{}", B64.encode(bad)), &[], b"").status,
+            404,
+            "{at}"
+        );
+    }
+    let signer = Key::derive(SECRET.as_bytes(), b"link");
+    let (uid, id, until) = token::open_link(&signer, &sealed).unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+    assert!((now + 240_000..=now + 300_000).contains(&until));
+    let mut follow = |uid, id, until| {
+        let link = B64.encode(token::link(&signer, uid, id, until));
+        other.http.call("GET", &format!("/files/{link}"), &[], b"").status
+    };
+    assert_eq!(follow(uid, id, now + 9999), 200);
+    assert_eq!(follow(uid, id, now - 1), 404);
+    assert_eq!(follow(uid ^ 1, id, now + 9999), 404);
+    assert_eq!(follow(uid, id ^ 1, now + 9999), 404);
+}
+
+#[test]
+fn bad_uploads_are_refused_and_the_connection_goes_on() {
+    let (s, _, mut app) = start();
+    let item = item(&mut app, "2.a|b|c");
+    let path = format!("/api/ciphers/{item}/attachment/v2");
+    let about = |size: Value| json!({"key": null, "fileName": "2.f|n|m", "fileSize": size});
+    let large = app.call("POST", &path, about(json!(110 << 20)));
+    assert_eq!((large.status, &*large.message()), (400, "A file can have at most 100 MB."));
+    for bad in [json!(-1), json!("x"), json!(null), json!(1.5)] {
+        assert_eq!(app.call("POST", &path, about(bad)).status, 400);
+    }
+    // Android sends the size in quotes
+    let file = text(&app.call("POST", &path, about(json!("5"))).ok().json()["attachmentId"]);
+    let good = form(b"abcde");
+    for bad in [&b""[..], b"--x", &good[..good.len() - 6], &good[2..], &good[good.len() - 30..]] {
+        assert_eq!(send(&mut app, &item, &file, bad).status, 400);
+    }
+    let nowhere = device_id(99);
+    assert_eq!(send(&mut app, &item, &nowhere, &form(&noise(2_000_000))).status, 404);
+    assert_eq!(send(&mut app, &nowhere, &file, &good).status, 404);
+    send(&mut app, &item, &file, &good).ok();
+    assert_eq!(fetch(&mut app, &item, &file), b"abcde");
+    rows(&s, 1);
+    // without a session it is not even read
+    let unknown =
+        Http::new(s.port).call("POST", &format!("/api/ciphers/{item}/attachment/{file}"), &[FORM], &good);
+    assert_eq!(unknown.status, 401);
+}
+
+#[test]
+fn requests_behind_a_file_are_answered_in_order() {
+    let (s, _, mut app) = start();
+    let item = item(&mut app, "2.a|b|c");
+    let data = noise(CHUNK + 100);
+    let first = attach(&mut app, &item, &data);
+    let link = link(&mut app, &item, &first);
+    let second = text(&announce(&mut app, &item, 5)["attachmentId"]);
+    let bearer = format!("Bearer {}", app.token);
+    let signed: [(&str, &str); 2] = [("authorization", &bearer), FORM];
+    let mut http = Http::new(s.port);
+    for _ in 0..2 {
+        http.send("GET", &link, &[], b"").unwrap();
+    }
+    http.send("POST", &format!("/api/ciphers/{item}/attachment/{second}"), &signed, &form(b"abcde")).unwrap();
+    http.send("GET", "/api/config", &[], b"").unwrap();
+    http.send("GET", &link, &[], b"").unwrap();
+    assert!(http.read().unwrap().ok().body == data);
+    assert!(http.read().unwrap().ok().body == data);
+    assert!(http.read().unwrap().ok().body.is_empty());
+    assert_eq!(http.read().unwrap().ok().json()["object"], "config");
+    assert!(http.read().unwrap().ok().body == data);
+}
+
+#[test]
+fn a_database_that_refuses_a_file_ends_only_that_upload() {
+    let (s, _, mut app) = start();
+    let item = item(&mut app, "2.a|b|c");
+    let body = form(&noise(4 * CHUNK));
+    s.sql("CREATE FUNCTION full_disk() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE 'no space' USING ERRCODE = '53100'; END $$");
+    s.sql("CREATE TRIGGER full_disk BEFORE INSERT ON nuthatch_file FOR EACH ROW WHEN (NEW.part = 70) EXECUTE FUNCTION full_disk()");
+    let file = text(&announce(&mut app, &item, body.len())["attachmentId"]);
+    let refused = send(&mut app, &item, &file, &body);
+    assert_eq!((refused.status, &*refused.message()), (500, "The file could not be saved."));
+    rows(&s, 0);
+    s.sql("DROP TRIGGER full_disk ON nuthatch_file");
+    send(&mut app, &item, &file, &body).ok();
+    assert!(form(&fetch(&mut app, &item, &file)) == body);
+    // contents that were lost are reported, not sent short
+    s.sql("DELETE FROM nuthatch_file WHERE part = 100");
+    let link = link(&mut app, &item, &file);
+    app.http.send("GET", &link, &[], b"").unwrap();
+    assert!(app.http.read().is_err());
+    s.sql("DELETE FROM nuthatch_file");
+    app.reconnect(&s);
+    let missing = app.http.call("GET", &link, &[], b"");
+    assert_eq!((missing.status, &*missing.message()), (404, "The contents of this file are missing."));
+}
+
+/// Megabytes the server had at most.
+fn peak(s: &Server) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{}/status", s.pid())).unwrap();
+    let line = status.lines().find_map(|l| l.strip_prefix("VmHWM:")).unwrap();
+    line.trim().trim_end_matches(" kB").parse::<u64>().unwrap() / 1024
+}
+
+#[test]
+fn large_files_take_little_memory_and_hold_up_nobody() {
+    let (s, _, mut app) = start();
+    let item = item(&mut app, "2.a|b|c");
+    let before = peak(&s);
+    let data = noise(60 << 20);
+    let file = attach(&mut app, &item, &data);
+    // eight apps that ask and do not read
+    let mut idle: Vec<Http> = (0..8)
+        .map(|_| {
+            let link = link(&mut app, &item, &file);
+            let mut http = Http::new(s.port);
+            http.send("GET", &link, &[], b"").unwrap();
+            http
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(300));
+    let start = Instant::now();
+    app.call("POST", "/api/ciphers", cipher("2.d|e|f")).ok();
+    assert!(start.elapsed() < Duration::from_secs(1));
+    // one of them reads after all, a little at a time
+    let slow = &mut idle[3].stream;
+    let mut got = Vec::new();
+    let mut piece = [0; 20_000];
+    while !got.ends_with(&data[data.len() - 64..]) {
+        let n = slow.read(&mut piece).unwrap();
+        got.extend_from_slice(&piece[..n]);
+    }
+    assert!(got.ends_with(&data));
+    let grown = peak(&s) - before;
+    assert!(grown < 24, "{grown} MB");
+}
+
+#[test]
+fn other_devices_are_told_once_a_file_is_whole() {
+    let (s, key, mut app) = start();
+    let item = item(&mut app, "2.a|b|c");
+    let other = App::login(&s, &key, 2);
+    let mut socket = listen(&s, &other);
+    socket.frame();
+    let file = text(&announce(&mut app, &item, 5)["attachmentId"]);
+    assert!(socket.rest().is_empty());
+    send(&mut app, &item, &file, &form(b"abcde")).ok();
+    let told = socket.rest();
+    assert!(told.windows(36).any(|w| w == item.as_bytes()), "{told:?}");
+}

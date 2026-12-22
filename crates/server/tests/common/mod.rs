@@ -19,7 +19,7 @@ use std::time::Duration;
 pub mod pg;
 
 pub const ORIGIN: &str = "https://vault.example.org";
-const SECRET: &str = "a secret for tests only, 32 characters or more";
+pub const SECRET: &str = "a secret for tests only, 32 characters or more";
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -461,4 +461,28 @@ pub fn cipher(name: &str) -> Value {
         "login": {"uris": [{"uri": "2.u|v|w", "match": null}], "username": "2.n|a|m", "password": "2.p|w|d", "totp": null},
         "fields": [], "passwordHistory": null, "lastKnownRevisionDate": null,
     })
+}
+
+/// A device's socket for live updates.
+pub fn listen(s: &Server, app: &App) -> Http {
+    let mut socket = connect(s, &format!("hub?access_token={}", app.token));
+    greet(&mut socket);
+    socket
+}
+
+pub fn connect(s: &Server, hub: &str) -> Http {
+    use std::io::Write;
+    let mut socket = Http::new(s.port);
+    let hello =
+        "upgrade: websocket\r\nconnection: upgrade\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+    let get = format!("GET /notifications/{hub} HTTP/1.1\r\n{hello}\r\n");
+    socket.stream.write_all(get.as_bytes()).unwrap();
+    assert_eq!(socket.read().unwrap().status, 101);
+    socket
+}
+
+/// SignalR's handshake as one masked frame; the mask is zero.
+pub fn greet(socket: &mut Http) {
+    use std::io::Write;
+    socket.stream.write_all(b"\x81\x83\0\0\0\0{}\x1e").unwrap();
 }

@@ -561,7 +561,7 @@ pub fn keys(app: &App, c: &Claims, out: &mut Vec<u8>) -> Answer {
 }
 
 pub fn sync(app: &mut App, c: &Claims, domains: bool, out: &mut Vec<u8>) -> Answer {
-    vault::empty_trash(app, c)?;
+    vault::tidy(app, c)?;
     app.synced(c.dev);
     let u = app.user(c)?;
     out.raw(r#"{"object":"sync","profile":"#);
@@ -626,6 +626,7 @@ pub fn leave(app: &mut App, c: &Claims) -> Answer {
         _ => e,
     })?;
     app.emails.remove(&email);
+    app.erased.push((c.uid, None));
     app.pushes.push(Push::account(c.uid, Topic::SignedOut, 0, app.now));
     Ok(())
 }

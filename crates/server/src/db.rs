@@ -1,10 +1,10 @@
 //! The log in PostgreSQL: one row per block, one commit per batch. Trusted: that a commit is reported only once it
 //! will survive a power cut, and that the lock belongs to one session at a time.
 
-use crate::pg::{Pg, Target, passes};
+use crate::pg::{Pg, Refused, Target, passes};
 use anyhow::{Context, Result, anyhow, bail};
 use nuthatch_core::engine::{Block, Engine, MAGIC, restart};
-use std::os::fd::OwnedFd;
+use postgres_protocol::message::backend::Message;
 use std::time::Duration;
 
 /// Garbage worth rewriting the log for.
@@ -23,10 +23,8 @@ pub struct Db {
 }
 
 impl Db {
-    pub fn open(url: &str) -> Result<(Db, Engine)> {
-        let to = Target::parse(url)
-            .context("DATABASE_URL must have the form postgres://user:password@host:5432/database")?;
-        let mut pg = patient(&to)?;
+    pub fn open(to: &Target) -> Result<(Db, Engine)> {
+        let mut pg = patient(to)?;
         if pg.version < 18 {
             bail!("PostgreSQL 18 or later is required, this is version {}", pg.version);
         }
@@ -66,16 +64,12 @@ impl Db {
         Ok((Db { pg, end: log.len() as u64, base, busy: false }, engine))
     }
 
-    pub fn fd(&self) -> &OwnedFd {
-        self.pg.fd()
+    pub fn pg(&self) -> &Pg {
+        &self.pg
     }
 
     pub fn busy(&self) -> bool {
         self.busy
-    }
-
-    pub fn blocked(&self) -> bool {
-        self.pg.blocked()
     }
 
     pub fn end(&self) -> u64 {
@@ -110,8 +104,15 @@ impl Db {
 
     /// Goes on when the socket is ready. True once the commit under way is done.
     pub fn saved(&mut self) -> Result<bool> {
-        self.pg.send()?;
-        let done = self.pg.committed()?;
+        self.pg.turn()?;
+        let mut done = false;
+        while let Some(message) = self.pg.come()? {
+            match message {
+                Message::ErrorResponse(e) => return Err(Refused::new(e.fields()).into()),
+                Message::ReadyForQuery(_) => done = true,
+                _ => {}
+            }
+        }
         if done && !std::mem::take(&mut self.busy) {
             bail!("PostgreSQL answered what it was not asked");
         }
@@ -120,7 +121,7 @@ impl Db {
 }
 
 /// Connects, however long PostgreSQL takes to start.
-fn patient(to: &Target) -> Result<Pg> {
+pub fn patient(to: &Target) -> Result<Pg> {
     let mut said = false;
     loop {
         match Pg::connect(to) {

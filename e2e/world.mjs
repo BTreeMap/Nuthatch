@@ -115,7 +115,7 @@ async function start() {
       inner.on("data", (d) => {
         const status = d.toString("latin1").match(/^HTTP\/1\.1 (\d+)/)?.[1];
         if (!status) return;
-        const line = `${status} ${asked?.replace(/(token|code)=.*/i, "$1=...")}`;
+        const line = `${status} ${asked?.replace(/(token=|code=|files\/).*/i, "$1...")}`;
         journal.push(`${((Date.now() - t0) / 1000).toFixed(1)}s ${line}`);
         // where a website changes passwords is for the app to guess
         if (status >= 400 && !asked?.includes(" /icons/change-password-uri")) refused.push(line);
