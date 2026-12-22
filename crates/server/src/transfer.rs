@@ -80,9 +80,9 @@ impl Upload {
         }
     }
 
-    /// No room for more.
+    /// No room for more. What is refused needs none.
     pub fn full(&self) -> bool {
-        self.chunk.len() == CHUNK
+        self.purpose.is_ok() && self.chunk.len() == CHUNK
     }
 
     pub fn saved(&mut self, ok: bool) {
@@ -141,5 +141,31 @@ impl Download {
             out.extend_from_slice(&part);
         }
         Ok(self.given == self.size)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_upload_that_failed_is_read_to_its_end() {
+        let claims = Claims { uid: 1, dev: 1, epoch: 0, exp: 0, strong: None };
+        let head = b"--b\r\nContent-Disposition: form-data; name=\"data\"; filename=\"f\"\r\n\r\n";
+        let body = [&head[..], &vec![7; 4 * CHUNK], b"\r\n--b--\r\n"].concat();
+        let manner = Manner { origin: None, close: false };
+        let mut up = Upload::new(Ok((claims, 1, Name { owner: 1, file: 1 })), manner, body.len());
+        let (now, later) = body.split_at(head.len() + 3 * CHUNK);
+        let mut input = now.to_vec();
+        assert!(matches!(up.step(&mut input), Step::Save(_, 0)));
+        up.chunk.clear();
+        assert!(matches!(up.step(&mut input), Step::Wait));
+        assert!(up.full() && !input.is_empty());
+        up.saved(false);
+        assert!(!up.full());
+        assert!(matches!(up.step(&mut input), Step::Wait));
+        assert!(input.is_empty());
+        input.extend_from_slice(later);
+        assert!(matches!(up.step(&mut input), Step::Over));
     }
 }
