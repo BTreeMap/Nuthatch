@@ -61,27 +61,27 @@ fn a_passkey_response_works_once_and_only_as_made() {
     let send = |http: &mut Http, body: &[u8]| http.call("POST", "/identity/connect/token", &[], body).status;
 
     let o = options(&mut http);
-    let body = login_body(&key, &o, &device_id(1));
+    let body = login_body(&key, &o, &device_id(1), "2");
     assert_eq!(send(&mut http, &body), 200);
     assert_eq!(send(&mut http, &body), 400, "replayed");
 
     let o = options(&mut http);
     key.flags = 1;
-    assert_eq!(send(&mut http, &login_body(&key, &o, &device_id(1))), 400, "user not verified");
+    assert_eq!(send(&mut http, &login_body(&key, &o, &device_id(1), "2")), 400, "user not verified");
     key.flags = 5;
     key.origin = "https://evil.example.org".into();
-    assert_eq!(send(&mut http, &login_body(&key, &o, &device_id(1))), 400, "another site");
+    assert_eq!(send(&mut http, &login_body(&key, &o, &device_id(1), "2")), 400, "another site");
     key.origin = "chrome-extension://nngceckbapebfimnlniiiahkandclblb".into();
     let mut o2 = o.clone();
     o2["options"]["rpId"] = json!("example.org");
-    assert_eq!(send(&mut http, &login_body(&key, &o2, &device_id(1))), 400, "another rp id");
+    assert_eq!(send(&mut http, &login_body(&key, &o2, &device_id(1), "2")), 400, "another rp id");
     let mut stranger = Passkey::new(key.user.clone());
     stranger.id = key.id.clone();
-    assert_eq!(send(&mut http, &login_body(&stranger, &o, &device_id(1))), 400, "another key");
+    assert_eq!(send(&mut http, &login_body(&stranger, &o, &device_id(1), "2")), 400, "another key");
     o2 = o.clone();
     o2["options"]["challenge"] = json!("AAAA");
-    assert_eq!(send(&mut http, &login_body(&key, &o2, &device_id(1))), 400, "not our challenge");
-    assert_eq!(send(&mut http, &login_body(&key, &o, &device_id(1))), 200, "the extension");
+    assert_eq!(send(&mut http, &login_body(&key, &o2, &device_id(1), "2")), 400, "not our challenge");
+    assert_eq!(send(&mut http, &login_body(&key, &o, &device_id(1), "2")), 200, "the extension");
 }
 
 #[test]
@@ -330,7 +330,7 @@ fn an_app_is_told_what_to_leave_out() {
     let types = |device_type: &str, n: u32| -> Vec<Value> {
         let mut http = Http::new(s.port);
         let options = http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json();
-        let body = String::from_utf8(login_body(&key, &options, &device_id(n))).unwrap();
+        let body = String::from_utf8(login_body(&key, &options, &device_id(n), "2")).unwrap();
         let body = body.replace("deviceType=2&", &format!("deviceType={device_type}&"));
         let login = http.call("POST", "/identity/connect/token", &[], body.as_bytes()).ok().json();
         let sync = App::from(http, login, n).sync();

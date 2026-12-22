@@ -5,6 +5,7 @@
 //! saved, so none shows what a power cut could undo. Nothing else waits, and nothing needs a lock. Files go through
 //! a second database connection, a chunk at a time.
 
+use crate::account;
 use crate::api::{self, Next};
 use crate::app::{App, Refusal, UNREADABLE};
 use crate::db::Db;
@@ -594,6 +595,11 @@ impl Loop {
             self.news.push((self.app.settled(Some(push.uid)), push));
         }
         for (_, push) in self.news.extract_if(.., |(hold, _)| *hold <= self.app.saved) {
+            if let Some(phones) = &self.app.phones
+                && account::concerns_phones(&self.app, &push)
+            {
+                phones.tell(&push);
+            }
             let mut frame = None;
             for (i, conn) in self.conns.iter_mut().enumerate() {
                 if let Some(conn) = conn

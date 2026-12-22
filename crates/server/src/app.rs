@@ -1,6 +1,7 @@
 //! What the loop holds between requests, and how handlers reach the core.
 
 use crate::hub::Push;
+use crate::phone::Phones;
 use crate::text;
 use crate::webauthn::Site;
 use nuthatch_core::crypto::{Key, random};
@@ -17,6 +18,7 @@ pub struct App {
     pub site: Site,
     /// address of the server that has pictures of websites
     pub icons: Option<String>,
+    pub phones: Option<Phones>,
     /// milliseconds, read once per turn of the loop
     pub now: u64,
     /// lookups the core does not need, rebuilt at start
@@ -97,13 +99,14 @@ const ARRIVAL: u64 = 3000;
 pub const NEEDS_TOUCH: Refusal = Refusal(403, "This needs a passkey sign-in within the last two minutes.");
 
 impl App {
-    pub fn new(engine: Engine, secret: &[u8], site: Site, icons: Option<String>) -> App {
+    pub fn new(engine: Engine, secret: &[u8], site: Site) -> App {
         let emails = engine.state().users().iter().map(|(uid, u)| (Profile::of(u).email, *uid)).collect();
         App {
             engine: Some(engine),
             keys: Keys::new(secret),
             site,
-            icons,
+            icons: None,
+            phones: None,
             now: 0,
             emails,
             asks: HashMap::new(),

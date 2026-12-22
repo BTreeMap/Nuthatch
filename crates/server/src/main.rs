@@ -12,6 +12,7 @@ mod net;
 mod page;
 mod parts;
 mod pg;
+mod phone;
 mod text;
 mod transfer;
 mod vault;
@@ -93,6 +94,28 @@ fn icons() -> Result<Option<String>> {
     Ok(Some(service.to_owned()))
 }
 
+/// None: phones look for changes by themselves.
+fn push() -> Result<Option<phone::Account>> {
+    let (id, key) = match (var("NUTHATCH_PUSH_ID"), var("NUTHATCH_PUSH_KEY")) {
+        (Err(_), Err(_)) => return Ok(None),
+        (id, key) => (id?, key?),
+    };
+    if text::parse_uuid(&id).is_none() {
+        bail!("NUTHATCH_PUSH_ID must be an installation ID from https://bitwarden.com/host");
+    }
+    // the key goes there
+    let url = |name: &str, default: &str| {
+        let url = var(name).unwrap_or_else(|_| default.to_owned()).trim_end_matches('/').to_owned();
+        if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1:") {
+            bail!("{name} must be an https URL, such as {default}");
+        }
+        Ok(url)
+    };
+    let relay = url("NUTHATCH_PUSH_RELAY", "https://push.bitwarden.com")?;
+    let identity = url("NUTHATCH_PUSH_IDENTITY", "https://identity.bitwarden.com")?;
+    Ok(Some(phone::Account { id, key, relay, identity }))
+}
+
 fn invite(days: u64) -> Result<()> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
     let until = (now + Duration::from_secs(days * 86_400)).as_millis() as u64;
@@ -101,7 +124,7 @@ fn invite(days: u64) -> Result<()> {
 }
 
 fn serve() -> Result<()> {
-    let (site, secret, icons) = (site()?, secret()?, icons()?);
+    let (site, secret, icons, push) = (site()?, secret()?, icons()?, push()?);
     let database = pg::Target::parse(&var("DATABASE_URL")?)
         .context("DATABASE_URL must have the form postgres://user:password@host:5432/database")?;
     let (db, engine) = db::Db::open(&database)?;
@@ -115,7 +138,9 @@ fn serve() -> Result<()> {
         .context("cannot listen on port 8080")?,
     };
     let listen = listener.local_addr()?;
-    let app = app::App::new(engine, secret.as_bytes(), site, icons);
+    let mut app = app::App::new(engine, secret.as_bytes(), site);
+    app.icons = icons;
+    app.phones = push.map(phone::Phones::start).transpose()?;
     eprintln!(
         "nuthatch {} serving {} on {listen}, accounts: {}",
         env!("CARGO_PKG_VERSION"),

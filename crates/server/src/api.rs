@@ -287,8 +287,18 @@ fn api(app: &mut App, r: &Request, rest: &[&str], re: &mut Reply) -> Answer {
             let dev = parse_uuid(id).ok_or(NOT_FOUND)?;
             json(re, |out| account::device(app, &c, dev, out))
         }
-        // push tokens: this server sends nothing through Apple, Google or Bitwarden
-        (Put | Post, ["devices", "identifier", _, "token" | "clear-token" | "web-push-auth"]) => {
+        (Put | Post, ["devices", "identifier", _, "token"]) => {
+            account::set_address(app, &c, r.body)?;
+            re.empty();
+            Ok(())
+        }
+        (Put | Post, ["devices", "identifier", _, "clear-token"]) => {
+            account::clear_address(app, &c);
+            re.empty();
+            Ok(())
+        }
+        // browsers hear through their socket
+        (Put | Post, ["devices", "identifier", _, "web-push-auth"]) => {
             re.empty();
             Ok(())
         }

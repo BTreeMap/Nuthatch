@@ -83,6 +83,9 @@ impl Server {
             // it takes a free port itself and says which
             .env("NUTHATCH_LISTEN", "127.0.0.1:0")
             .envs(self.env.iter().cloned())
+            .env_remove("HTTPS_PROXY")
+            .env_remove("https_proxy")
+            .env_remove("ALL_PROXY")
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
@@ -400,12 +403,12 @@ pub fn join(s: &Server, email: &str) -> Passkey {
     key
 }
 
-pub fn login_body(key: &Passkey, options: &Value, device: &str) -> Vec<u8> {
+pub fn login_body(key: &Passkey, options: &Value, device: &str, kind: &str) -> Vec<u8> {
     form(&[
         ("grant_type", "webauthn"),
         ("scope", "api offline_access"),
         ("client_id", "browser"),
-        ("deviceType", "2"),
+        ("deviceType", kind),
         ("deviceIdentifier", device),
         ("deviceName", "chrome"),
         ("token", options["token"].as_str().unwrap()),
@@ -415,9 +418,14 @@ pub fn login_body(key: &Passkey, options: &Value, device: &str) -> Vec<u8> {
 
 impl App {
     pub fn login(s: &Server, key: &Passkey, n: u32) -> App {
+        App::login_as(s, key, n, "2")
+    }
+
+    /// kind: 0 is Android, 1 is iOS, 2 the extension for Chrome
+    pub fn login_as(s: &Server, key: &Passkey, n: u32, kind: &str) -> App {
         let mut http = Http::new(s.port);
         let options = http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json();
-        let body = login_body(key, &options, &device_id(n));
+        let body = login_body(key, &options, &device_id(n), kind);
         let login = http.call("POST", "/identity/connect/token", &[], &body).ok().json();
         App::from(http, login, n)
     }

@@ -669,8 +669,50 @@ pub fn device(app: &App, c: &Claims, dev: u128, out: &mut Vec<u8>) -> Answer {
     Ok(())
 }
 
+/// Apps on Android and iOS, by the apps' numbers.
+fn is_phone(d: &Device) -> bool {
+    info::<DeviceInfo>(&d.info).r#type <= 1
+}
+
+/// Whether a phone other than the one that caused it is to hear of this. After everything was signed out there is no
+/// telling.
+pub fn concerns_phones(app: &App, push: &Push) -> bool {
+    if push.topic == Topic::SignedOut {
+        return true;
+    }
+    let users = app.engine().state().users();
+    let devices = users.iter().find(|(uid, _)| *uid == push.uid).map(|(_, u)| u.devices.pairs());
+    devices.unwrap_or_default().iter().any(|(dev, d)| Some(*dev) != push.by && is_phone(d))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Address {
+    push_token: String,
+}
+
+/// Where Apple or Google reaches this device. An app that is refused asks again when it starts next: so push works
+/// soon after it is turned on.
+pub fn set_address(app: &App, c: &Claims, body: &[u8]) -> Answer {
+    let sent: Address = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
+    let device = app.user(c)?.devices.get(c.dev).ok_or(NOT_FOUND)?;
+    let phones = app.phones.as_ref().filter(|_| is_phone(device)).ok_or(NOT_FOUND)?;
+    phones.register(c.uid, c.dev, info::<DeviceInfo>(&device.info).r#type, sent.push_token);
+    Ok(())
+}
+
+pub fn clear_address(app: &App, c: &Claims) {
+    if let Some(phones) = &app.phones {
+        phones.forget(c.uid, c.dev);
+    }
+}
+
 pub fn drop_device(app: &mut App, c: &Claims, dev: u128) -> Answer {
+    let phone = app.user(c)?.devices.get(dev).is_some_and(is_phone);
     app.act(c, Op::DropDevice { dev })?;
+    if let Some(phones) = app.phones.as_ref().filter(|_| phone) {
+        phones.forget(c.uid, dev);
+    }
     app.pushes.push(Push::device(c.uid, dev, Topic::SignedOut, app.now));
     Ok(())
 }
