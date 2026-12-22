@@ -32,8 +32,22 @@ jobs:
       - run: scripts/check.sh
 
   server:
-    name: Server and apps
+    name: Server and ${{ matrix.apps }} apps
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - apps: oldest
+            extension: 2026.10.1
+            extension_sha256: d7c2d924f0d21ccb36f57e39bdaf732732644e94db95d5dd967629d8b878b93a
+            desktop: 2026.10.1
+            desktop_sha256: 02cb6bc6a429d8d0da9fdf9d23739358165cf7b98a245783d6f641526f75b0a7
+          - apps: newest
+            extension: 2026.10.2
+            extension_sha256: 2ebc61246a2ea82a65c589b8484e26a5678253fa6474c26dc5b6a7a7fcacbda4
+            desktop: 2026.10.4
+            desktop_sha256: a45a34a20a9d5becbb1c710851717583ad578597d10fbd2bd57fe597f7625f41
     permissions:
       contents: read
     services:
@@ -45,10 +59,6 @@ jobs:
         options: --health-cmd pg_isready --health-interval 2s --health-retries 30
     env:
       DATABASE_URL: postgres://postgres:nuthatch@localhost:5432/postgres
-      EXTENSION_VERSION: 2026.10.1
-      EXTENSION_SHA256: d7c2d924f0d21ccb36f57e39bdaf732732644e94db95d5dd967629d8b878b93a
-      DESKTOP_VERSION: 2026.10.1
-      DESKTOP_SHA256: 02cb6bc6a429d8d0da9fdf9d23739358165cf7b98a245783d6f641526f75b0a7
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
@@ -62,16 +72,19 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked
       - name: Install Chromium, the official extension and the official desktop app
+        env:
+          EXTENSION: ${{ matrix.extension }}
+          DESKTOP: ${{ matrix.desktop }}
         run: |
           npm ci --prefix e2e
           e2e/node_modules/.bin/playwright-core install --with-deps chromium
           cd "$RUNNER_TEMP"
           releases=https://github.com/bitwarden/clients/releases/download
-          curl -fsSL -o extension.zip "$releases/browser-v$EXTENSION_VERSION/dist-chrome-$EXTENSION_VERSION.zip"
-          curl -fsSL -o desktop.deb "$releases/desktop-v$DESKTOP_VERSION/Bitwarden-$DESKTOP_VERSION-amd64.deb"
+          curl -fsSL -o extension.zip "$releases/browser-v$EXTENSION/dist-chrome-$EXTENSION.zip"
+          curl -fsSL -o desktop.deb "$releases/desktop-v$DESKTOP/Bitwarden-$DESKTOP-amd64.deb"
           sha256sum -c <<EOF
-          $EXTENSION_SHA256  extension.zip
-          $DESKTOP_SHA256  desktop.deb
+          ${{ matrix.extension_sha256 }}  extension.zip
+          ${{ matrix.desktop_sha256 }}  desktop.deb
           EOF
           unzip -q extension.zip -d extension
           sudo apt-get install -y ./desktop.deb
@@ -85,7 +98,7 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: screens
+          name: screens-${{ matrix.apps }}
           path: e2e/failed
           if-no-files-found: ignore
 

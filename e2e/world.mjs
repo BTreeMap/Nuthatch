@@ -302,12 +302,14 @@ class Browser {
 
   /**
    * Locking and signing out make the extension restart itself to forget the keys. It closes its own window, and one
-   * opened too early never loads. So `work` is done elsewhere, and the restart waited for.
+   * opened too early never loads. So `work` is done elsewhere, and the restart waited for. Within its first two seconds
+   * it also syncs. A sign-in that meets this sync may show no items (2026.11), and a person takes longer than that.
    */
   async restarts(work) {
     const restarted = this.page.context().waitForEvent("serviceworker");
     await work();
     await restarted;
+    await this.page.waitForTimeout(3000);
     await this.open("");
   }
 

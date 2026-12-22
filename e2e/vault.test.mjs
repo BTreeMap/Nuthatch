@@ -65,13 +65,13 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   await joe.save("Item saved");
   await joe.reads("Work");
   await joe.open("/folders");
-  await joe.press(/Edit folder: Work/);
+  await joe.row("Work").getByRole("button").last().click();
   await page.getByLabel(/Folder name/).fill("Home");
   await joe.save("Folder saved");
   await joe.view("Shop");
   await joe.reads("Home");
   await joe.open("/folders");
-  await joe.press(/Edit folder: Home/);
+  await joe.row("Home").getByRole("button").last().click();
   await joe.answer(/Delete/);
   await joe.answer("Yes");
   await joe.reads("Folder deleted");

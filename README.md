@@ -54,9 +54,9 @@ In these apps, set up a PIN or biometrics next. Without one, an app signs out wh
 
 | App | Status |
 |---|---|
-| Chromium extension 2026.10.1 | Tested on every change |
-| Linux desktop app 2026.10.1 | Tested on every change |
-| Chromium extension 2026.11.2 | Tested by hand. The item list sometimes keeps loading after sign-in; **Sync now** in the settings fixes it |
+| Chromium extension 2026.10.1 and 2026.10.2 | Tested on every change |
+| Chromium extension 2026.11.2 | The same tests pass |
+| Linux desktop app 2026.10.1 and 2026.10.4 | Tested on every change |
 | Android 2026.12.0 (F-Droid build) | Tested by hand in an emulator |
 | iOS 2026.12.0 | Not run. The app's code for reading responses accepts every response of this server |
 | Firefox and Safari extensions, macOS and Windows desktop apps | Not tested |

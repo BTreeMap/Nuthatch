@@ -37,7 +37,7 @@ test("the desktop app", (t) => path(t, async (w) => {
   assert.equal(await desk.getByText("Send", { exact: true }).count(), 0, "Send is not offered");
 
   // what one saves, the other shows
-  await press(/^New$/);
+  await press(/^(New|Add)$/);
   await desk.locator(".cdk-overlay-container").getByText("Login", { exact: true }).click();
   await desk.getByLabel(/Item name/).fill("Bank");
   await desk.getByLabel("Username").first().fill("joe");
