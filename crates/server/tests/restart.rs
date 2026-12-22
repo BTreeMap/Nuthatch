@@ -140,7 +140,7 @@ fn damage_to_saved_data_stops_the_server() {
     fails(
         "UPDATE nuthatch_log SET block = 'something else' WHERE at = 0",
         "UPDATE nuthatch_log SET block = 'NUTHATCH log 1' || '\\x0a00'::bytea WHERE at = 0",
-        "has an unknown version",
+        "cannot read the table nuthatch_log",
     );
     s.boot();
     app.reconnect(&s);

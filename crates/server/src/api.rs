@@ -323,7 +323,7 @@ fn api(app: &mut App, r: &Request, rest: &[&str], re: &mut Reply) -> Answer {
             Ok(())
         }
         // apps offer these to everyone, so the refusal has to say why
-        (_, ["sends", ..]) => Err(Refusal(400, "Send is not supported.")),
+        (_, ["sends", ..]) => Err(Refusal(400, "This server does not support Send.")),
         _ => Err(NOT_FOUND),
     }
 }

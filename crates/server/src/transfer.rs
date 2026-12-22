@@ -19,8 +19,8 @@ pub struct Manner {
     pub close: bool,
 }
 
-const UNSAVED: Refusal = Refusal(500, "The file could not be saved.");
-const MISSING: Refusal = Refusal(404, "The contents of this file are missing.");
+const UNSAVED: Refusal = Refusal(500, "The server could not save this file. Try again.");
+const MISSING: Refusal = Refusal(404, "The server no longer has the contents of this file.");
 
 /// What a form is for, or why it is refused.
 pub type Purpose = Result<(Claims, u128, Name), Refusal>;

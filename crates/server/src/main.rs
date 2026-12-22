@@ -27,14 +27,27 @@ use webauthn::Site;
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 const USAGE: &str = "\
-nuthatch serve           run the server
-nuthatch invite [days]   print an invitation link for one account (default: 7 days)
+Commands
+  nuthatch serve
+      Runs the server.
+  nuthatch invite EMAIL [DAYS]
+      Prints a link that creates an account for this email address. It works for 7 days unless you give another number.
 
-NUTHATCH_ORIGIN          public URL, such as https://vault.example.org; passkeys are bound to its hostname
-NUTHATCH_SERVER_SECRET   at least 32 characters; signs tokens and invitations
-DATABASE_URL             PostgreSQL 18 or later, such as postgres://user:password@host:5432/database
-NUTHATCH_ICONS           where apps get website icons (default: https://icons.bitwarden.net), or off
-NUTHATCH_LISTEN          listen address (default: [::]:8080)";
+Required variables
+  DATABASE_URL             A PostgreSQL 18 or later, such as postgres://user:password@host:5432/database.
+  NUTHATCH_ORIGIN          The public URL, such as https://vault.example.org. Passkeys work only for its hostname.
+  NUTHATCH_SERVER_SECRET   At least 32 characters. The server signs sessions and invitations with it.
+
+Optional variables
+  NUTHATCH_ICONS           Where apps get website icons. The default is https://icons.bitwarden.net. Set it to off to
+                           show the same icon for every website.
+  NUTHATCH_PUSH_ID         With an installation ID and key from https://bitwarden.com/host, the server tells phones of
+  NUTHATCH_PUSH_KEY        changes through Bitwarden's push relay.
+  NUTHATCH_PUSH_RELAY      The relay. The default is https://push.bitwarden.com. For an ID from the EU region, use
+                           https://api.bitwarden.eu.
+  NUTHATCH_PUSH_IDENTITY   Where the server signs in to the relay. The default is https://identity.bitwarden.com. For
+                           the EU region, use https://identity.bitwarden.eu.
+  NUTHATCH_LISTEN          The address the server listens on. The default is [::]:8080.";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -58,7 +71,9 @@ fn var(name: &str) -> Result<String> {
 fn secret() -> Result<String> {
     let secret = var("NUTHATCH_SERVER_SECRET")?;
     if secret.len() < 32 {
-        bail!("NUTHATCH_SERVER_SECRET must have at least 32 characters (openssl rand -base64 33)");
+        bail!(
+            "NUTHATCH_SERVER_SECRET must have at least 32 characters. This makes one: openssl rand -base64 33"
+        );
     }
     Ok(secret)
 }
@@ -91,7 +106,7 @@ fn icons() -> Result<Option<String>> {
     let service = service.trim_end_matches('/');
     let web = service.starts_with("https://") || service.starts_with("http://");
     if !web || !service.bytes().all(|b| b.is_ascii_graphic()) {
-        bail!("NUTHATCH_ICONS must be off or a URL, such as {}", icon::SERVICE);
+        bail!("NUTHATCH_ICONS must be a URL, such as {}, or the word off", icon::SERVICE);
     }
     Ok(Some(service.to_owned()))
 }

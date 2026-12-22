@@ -159,7 +159,7 @@ impl Pg {
             match self.next()? {
                 Message::AuthenticationSasl(offered) => {
                     if !offered.mechanisms().any(|m| Ok(m == SCRAM_SHA_256))? {
-                        bail!("PostgreSQL offers no SCRAM-SHA-256");
+                        bail!("PostgreSQL does not offer SCRAM-SHA-256, the only way this server signs in");
                     }
                     proved = false;
                     frontend::sasl_initial_response(SCRAM_SHA_256, scram.message(), &mut self.output)?;
@@ -169,7 +169,7 @@ impl Pg {
                     frontend::sasl_response(scram.message(), &mut self.output)?;
                 }
                 Message::AuthenticationSaslFinal(m) => {
-                    scram.finish(m.data()).context("PostgreSQL does not know the password")?;
+                    scram.finish(m.data()).context("PostgreSQL did not prove that it knows the password")?;
                     proved = true;
                 }
                 Message::AuthenticationOk if proved => {}
@@ -179,7 +179,9 @@ impl Pg {
                 }
                 Message::ParameterStatus(_) | Message::BackendKeyData(_) | Message::NoticeResponse(_) => {}
                 Message::ReadyForQuery(_) if proved => return Ok(()),
-                _ => bail!("PostgreSQL asks for a password in a way other than SCRAM-SHA-256"),
+                _ => bail!(
+                    "PostgreSQL asks for the password in another way than SCRAM-SHA-256, the only one this server supports"
+                ),
             }
         }
     }

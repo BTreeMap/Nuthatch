@@ -145,7 +145,7 @@ fn an_app_can_go_on_with_what_it_was_told_before_the_upload() {
     let file = text(&told["attachmentId"]);
     assert_eq!(copy["attachments"][0]["id"], json!(file));
     let early = app.call("GET", &format!("{path}/attachment/{file}"), Value::Null);
-    assert_eq!((early.status, early.message().contains("not uploaded completely")), (400, true));
+    assert_eq!((early.status, early.message().contains("has not finished")), (400, true));
     send(&mut app, &item, &file, &form(b"abcde")).ok();
     assert_eq!(app.get(&path), copy);
     // phones never ask again before they edit
@@ -327,7 +327,10 @@ fn bad_uploads_are_refused_and_the_connection_goes_on() {
     let path = format!("/api/ciphers/{item}/attachment/v2");
     let about = |size: Value| json!({"key": null, "fileName": "2.f|n|m", "fileSize": size});
     let large = app.call("POST", &path, about(json!(110 << 20)));
-    assert_eq!((large.status, &*large.message()), (400, "A file can have at most 100 MB."));
+    assert_eq!(
+        (large.status, &*large.message()),
+        (400, "This file is too large. An attachment can have up to 100 MB.")
+    );
     for bad in [json!(-1), json!("x"), json!(null), json!(1.5)] {
         assert_eq!(app.call("POST", &path, about(bad)).status, 400);
     }
@@ -382,7 +385,10 @@ fn a_database_that_refuses_a_file_ends_only_that_upload() {
     s.sql("CREATE TRIGGER full_disk BEFORE INSERT ON nuthatch_file FOR EACH ROW WHEN (NEW.part = 70) EXECUTE FUNCTION full_disk()");
     let file = text(&announce(&mut app, &item, body.len())["attachmentId"]);
     let refused = send(&mut app, &item, &file, &body);
-    assert_eq!((refused.status, &*refused.message()), (500, "The file could not be saved."));
+    assert_eq!(
+        (refused.status, &*refused.message()),
+        (500, "The server could not save this file. Try again.")
+    );
     rows(&s, 0);
     s.sql("DROP TRIGGER full_disk ON nuthatch_file");
     send(&mut app, &item, &file, &body).ok();
@@ -395,7 +401,10 @@ fn a_database_that_refuses_a_file_ends_only_that_upload() {
     s.sql("DELETE FROM nuthatch_file");
     app.reconnect(&s);
     let missing = app.http.call("GET", &link, &[], b"");
-    assert_eq!((missing.status, &*missing.message()), (404, "The contents of this file are missing."));
+    assert_eq!(
+        (missing.status, &*missing.message()),
+        (404, "The server no longer has the contents of this file.")
+    );
 }
 
 /// Megabytes the server had at most.

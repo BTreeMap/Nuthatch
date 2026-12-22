@@ -26,7 +26,7 @@ impl Db {
     pub fn open(to: &Target) -> Result<(Db, Engine)> {
         let mut pg = patient(to)?;
         if pg.version < 18 {
-            bail!("PostgreSQL 18 or later is required, this is version {}", pg.version);
+            bail!("this server needs PostgreSQL 18 or later, and this is version {}", pg.version);
         }
         // Held as long as the session. No other server reads or writes the log meanwhile.
         const LOCK: i64 = i64::from_be_bytes(*b"nuthatch");
@@ -35,7 +35,7 @@ impl Db {
             pg.rows(&format!("SELECT pg_advisory_lock({LOCK})"))?;
         }
         if pg.rows("SELECT current_setting('fsync')")?[0][0][..] == *b"off" {
-            eprintln!("warning: fsync is off in PostgreSQL, so a power cut can lose or damage the data");
+            eprintln!("warning: fsync is off in PostgreSQL. A power cut can lose or damage the data");
         }
         pg.rows(
             "CREATE TABLE IF NOT EXISTS nuthatch_log \
@@ -55,7 +55,7 @@ impl Db {
         let log = rows.concat().concat();
         drop(rows);
         let engine = restart(&log).map_err(|at| match at {
-            0 => anyhow!("the table nuthatch_log in {to} has an unknown version"),
+            0 => anyhow!("this version of the server cannot read the table nuthatch_log in {to}"),
             _ => {
                 anyhow!("the table nuthatch_log in {to} is damaged at offset {at}. Restore it from a backup")
             }

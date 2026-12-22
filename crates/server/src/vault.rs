@@ -134,7 +134,7 @@ impl Sent {
                 match name {
                     _ if null => {}
                     "organizationId" => {
-                        return Err(Refusal(400, "Organizations are not supported."));
+                        return Err(Refusal(400, "This server does not support organizations."));
                     }
                     "folderId" => sent.head.folder = string(value).and_then(parse_uuid).ok_or(UNREADABLE)?,
                     "favorite" => sent.head.favorite = value.get() == "true",

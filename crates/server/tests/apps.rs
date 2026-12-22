@@ -174,7 +174,10 @@ fn another_device_joins_by_approval() {
 
     // an approved device is no passkey
     let refused = phone.call("DELETE", "/api/accounts", Value::Null);
-    assert_eq!((refused.status, &*refused.message()), (400, "Delete the account on the account page."));
+    assert_eq!(
+        (refused.status, &*refused.message()),
+        (400, "You can delete your account only on the account page.")
+    );
 }
 
 #[test]
@@ -245,7 +248,7 @@ fn items_change_only_from_their_latest_revision() {
     };
     let after = a.call("PUT", &path, edit("2.two|x|y", &made)).ok().json();
     let late = b.call("PUT", &path, edit("2.three|x|y", &seen));
-    assert_eq!((late.status, late.message().contains("another device")), (400, true));
+    assert_eq!((late.status, late.message().contains("Another device changed this item")), (400, true));
     assert_eq!(b.get(&path)["name"], "2.two|x|y");
     assert!(after["revisionDate"].as_str() > made["revisionDate"].as_str());
     assert_eq!(after["creationDate"], made["creationDate"]);
@@ -379,7 +382,7 @@ fn what_is_left_out_says_so() {
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
     let refused = app.call("POST", "/api/sends", json!({"type": 0}));
-    assert_eq!((refused.status, &*refused.message()), (400, "Send is not supported."));
+    assert_eq!((refused.status, &*refused.message()), (400, "This server does not support Send."));
 }
 
 #[test]
@@ -410,7 +413,7 @@ fn icons_come_from_elsewhere_except_for_private_names() {
     }
     s.kill();
     s.env = vec![("NUTHATCH_ICONS", "icons.example.net".into())];
-    assert!(s.try_boot().unwrap_err().contains("NUTHATCH_ICONS must be off or a URL"));
+    assert!(s.try_boot().unwrap_err().contains("NUTHATCH_ICONS must be a URL"));
 }
 
 #[test]

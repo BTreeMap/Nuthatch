@@ -22,9 +22,11 @@ const LINK_LIFE: u64 = 5 * 60 * 1000;
 /// Milliseconds after which an upload that did not finish is dropped.
 const UPLOAD_LIFE: u64 = 24 * 60 * 60 * 1000;
 
-pub const TOO_LARGE: Refusal = Refusal(400, "A file can have at most 100 MB.");
-const UNFINISHED: Refusal =
-    Refusal(400, "This file was not uploaded completely. Delete it and add it again.");
+pub const TOO_LARGE: Refusal = Refusal(400, "This file is too large. An attachment can have up to 100 MB.");
+const UNFINISHED: Refusal = Refusal(
+    400,
+    "The upload of this file has not finished. If it was interrupted, delete the file and add it again.",
+);
 
 /// Stored little-endian in this order after the kind. `"fileName":…,"key":…` follow.
 #[derive(Clone, Copy)]

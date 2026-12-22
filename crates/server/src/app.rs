@@ -84,14 +84,16 @@ pub struct Refusal(pub u16, pub &'static str);
 
 pub type Answer<T = ()> = Result<T, Refusal>;
 
-pub const NOT_FOUND: Refusal = Refusal(404, "Not found.");
-pub const UNREADABLE: Refusal = Refusal(400, "Invalid request.");
-pub const SIGNED_OUT: Refusal = Refusal(401, "Sign in again.");
-pub const STALE: Refusal = Refusal(400, "This item was changed on another device. Sync and try again.");
+pub const NOT_FOUND: Refusal = Refusal(404, "The server could not find this. Sync and try again.");
+pub const UNREADABLE: Refusal =
+    Refusal(400, "The server could not read this request. It may not support this version of the app.");
+pub const SIGNED_OUT: Refusal = Refusal(401, "You are signed out. Sign in again.");
+pub const STALE: Refusal = Refusal(400, "Another device changed this item. Sync and try again.");
 /// Milliseconds an app needs to take in its vault.
 const ARRIVAL: u64 = 3000;
 
-pub const NEEDS_TOUCH: Refusal = Refusal(403, "This needs a passkey sign-in within the last two minutes.");
+pub const NEEDS_TOUCH: Refusal =
+    Refusal(403, "Sign in with your passkey again, then repeat this within two minutes.");
 
 impl App {
     pub fn new(engine: Engine, secret: &[u8], site: Site) -> App {

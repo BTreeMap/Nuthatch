@@ -36,12 +36,12 @@
   <section id="home" hidden>
     <div id="second" class="card" hidden>
       <h2>Add a second passkey</h2>
-      <p>If the only passkey is lost, the vault cannot be recovered. Keep the second one with another provider or on a security key.</p>
+      <p>You have one passkey. If you lose it, nobody can open your vault again. Keep a second one with another provider or on a security key.</p>
       <button data-do="add">Add passkey</button>
     </div>
 
     <h2>Sign-in requests</h2>
-    <ul id="asks" data-none="None"></ul>
+    <ul id="asks" data-none="No device is waiting for approval."></ul>
     <details>
       <summary>Connect an app</summary>
       <ol>
@@ -61,10 +61,10 @@
     <button data-do="add" class="quiet">Add passkey</button>
 
     <h2>Devices</h2>
-    <ul id="devices" data-none="None"></ul>
+    <ul id="devices" data-none="No app is signed in."></ul>
 
     <h2>Delete account</h2>
-    <p>Deletes the account and all items on this server. This cannot be undone.</p>
+    <p>This removes your account and everything in your vault from this server. You cannot undo it.</p>
     <button id="erase" class="danger">Delete account</button>
   </section>
 </main>

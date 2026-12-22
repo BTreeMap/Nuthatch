@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::borrow::Cow;
 
-const FAILED: Refusal = Refusal(400, "Passkey not accepted.");
+const FAILED: Refusal = Refusal(400, "The server did not accept this passkey. Try again.");
 /// characters, as on Bitwarden's server
 const MAX_NAME: usize = 50;
 
@@ -189,7 +189,7 @@ pub fn add_passkey(app: &mut App, c: &Claims, body: &[u8]) -> Answer {
 
 pub fn drop_passkey(app: &mut App, c: &Claims, cred: u128) -> Answer {
     if app.user(c)?.passkeys.len() == 1 {
-        return Err(Refusal(400, "The last passkey cannot be removed."));
+        return Err(Refusal(400, "This is your last passkey. Add another one before you remove it."));
     }
     app.act(c, Op::DropPasskey { cred })?;
     app.pushes.push(Push::account(c.uid, Topic::SignedOut, 0, app.now));
@@ -393,9 +393,12 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
             (Req::Enter { uid, rq, code, device: device() }, None)
         }
         "password" => {
-            return Err(Refusal(400, "Passwords are not supported. Log in with passkey or with device."));
+            return Err(Refusal(
+                400,
+                "This server does not use passwords. Log in with a passkey or with another device.",
+            ));
         }
-        _ => return Err(Refusal(400, "This sign-in method is not supported.")),
+        _ => return Err(Refusal(400, "This server does not support this way to sign in.")),
     };
     let Resp::Token(c) = app.serve(request) else {
         return Err(if cred.is_some() { FAILED } else { NOT_APPROVED });
@@ -440,7 +443,10 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
     Ok(())
 }
 
-const NOT_APPROVED: Refusal = Refusal(400, "The sign-in request was not approved.");
+const NO_ACCOUNT: Refusal = Refusal(404, "No account on this server has this email address.");
+
+const NOT_APPROVED: Refusal =
+    Refusal(400, "This sign-in request was not approved. Start again and approve it on another device.");
 
 /// Three parts, like the token apps expect. They read the first two; this server reads only the third.
 fn put_token(app: &App, c: &Claims, client: &str, out: &mut Vec<u8>) {
@@ -554,7 +560,7 @@ pub fn set_profile(app: &mut App, c: &Claims, body: &[u8], avatar: bool, out: &m
     } else {
         // every token holds it, and a request with a long token is refused
         if sent.name.as_ref().is_some_and(|n| n.chars().count() > MAX_NAME) {
-            return Err(Refusal(400, "The name is longer than 50 characters."));
+            return Err(Refusal(400, "This name is too long. It can have up to 50 characters."));
         }
         p.name = sent.name.filter(|n| !n.is_empty())
     }
@@ -626,7 +632,7 @@ pub fn check_code(app: &App, c: &Claims, body: &[u8]) -> Answer {
     if [turn, turn - 1].iter().any(|turn| code(app, c.uid, *turn) == sent.code.trim()) {
         return Ok(());
     }
-    Err(Refusal(400, "Wrong code. The account page shows the current one."))
+    Err(Refusal(400, "This is not the current code. You can find it on the account page."))
 }
 
 pub const DOMAINS: &str = r#"{"object":"domains","equivalentDomains":[],"globalEquivalentDomains":[]}"#;
@@ -635,7 +641,7 @@ pub fn leave(app: &mut App, c: &Claims) -> Answer {
     let email = Profile::of(app.user(c)?).email;
     app.act(c, Op::Leave).map_err(|e| match e.0 {
         // 403 would sign the app out without a word
-        403 => Refusal(400, "Delete the account on the account page."),
+        403 => Refusal(400, "You can delete your account only on the account page."),
         _ => e,
     })?;
     app.emails.remove(&email);
@@ -760,12 +766,15 @@ fn put_ask(app: &App, rq: u128, a: &Ask, out: &mut Vec<u8>) {
 
 pub fn knock(app: &mut App, device: u8, body: &[u8], out: &mut Vec<u8>) -> Answer {
     let k: Knock = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
-    let uid = *app.emails.get(&normal(&k.email)).ok_or(NOT_FOUND)?;
+    let uid = *app.emails.get(&normal(&k.email)).ok_or(NO_ACCOUNT)?;
     let dev = parse_uuid(&k.device_identifier).ok_or(UNREADABLE)?;
     let (rq, code) = (App::id(), hash(k.access_code.as_bytes()));
     let info = bytes(&AskInfo { key: k.public_key, r#type: device, created: app.now });
     if app.serve(Req::Knock { uid, rq, dev, code: code.clone(), info }) != Resp::Done {
-        return Err(Refusal(429, "Too many pending sign-in requests."));
+        return Err(Refusal(
+            429,
+            "Too many sign-in requests are waiting. Answer them, or try again in 15 minutes.",
+        ));
     }
     let now = app.now;
     app.asks.retain(|_, (_, until)| *until >= now);
@@ -811,7 +820,8 @@ pub fn answer(app: &mut App, c: &Claims, rq: u128, body: &[u8], out: &mut Vec<u8
     };
     ask(app, c, rq, out)?;
     let approved = key.is_some();
-    app.act(c, Op::Answer { rq, key }).map_err(|_| Refusal(400, "This sign-in request has expired."))?;
+    app.act(c, Op::Answer { rq, key })
+        .map_err(|_| Refusal(400, "This sign-in request has expired. Start again on the other device."))?;
     if approved {
         out.clear();
         ask(app, c, rq, out)?;

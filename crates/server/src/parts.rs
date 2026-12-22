@@ -125,7 +125,7 @@ impl Parts {
                 }
                 Message::ErrorResponse(e) => {
                     self.failed = true;
-                    eprintln!("cannot use the table nuthatch_file. {}", Refused::new(e.fields()));
+                    eprintln!("an attachment could not be saved or read. {}", Refused::new(e.fields()));
                 }
                 Message::ReadyForQuery(_) => {
                     let Some(ticket) = self.asked.pop_front() else {

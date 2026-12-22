@@ -7,7 +7,7 @@
 
 use crate::account;
 use crate::api::{self, Next};
-use crate::app::{App, Refusal, UNREADABLE};
+use crate::app::{App, Refusal, SIGNED_OUT, UNREADABLE};
 use crate::db::Db;
 use crate::file;
 use crate::http::{MAX_OPEN_BODY, Parsed, Reply, parse};
@@ -166,14 +166,14 @@ impl Loop {
             }
             if data == DATABASE {
                 // state is ahead of the log now: stopping is the only safe answer to an error
-                if self.db.saved().context("cannot save changes")? {
+                if self.db.saved().context("the server stops because it cannot save changes")? {
                     self.app.commit_done();
                     self.ready.append(&mut self.held);
                 }
                 continue;
             }
             if data == PARTS {
-                self.pass(time).context("cannot use files")?;
+                self.pass(time).context("the server stops because it cannot store attachments")?;
                 continue;
             }
             let i = data as usize;
@@ -183,7 +183,7 @@ impl Loop {
                 self.readable(i, time);
             }
         }
-        self.save().context("cannot save changes")?;
+        self.save().context("the server stops because it cannot save changes")?;
         self.greet();
         self.tell();
         self.erase();
@@ -381,7 +381,7 @@ impl Loop {
                     // before memory is set aside for a large body, its sender must be signed in
                     let big = total > MAX_OPEN_BODY;
                     if big && self.app.claims(token).and_then(|c| self.app.user(&c).map(drop)).is_err() {
-                        Reply::new(&mut conn.output, None, true).error(401, "Sign in again.");
+                        Reply::new(&mut conn.output, None, true).error(SIGNED_OUT.0, SIGNED_OUT.1);
                         conn.hold = conn.hold.max(self.app.settled(None));
                         conn.last = true;
                         break;
@@ -398,7 +398,11 @@ impl Loop {
                     break;
                 }
                 Parsed::Bad(status) => {
-                    Reply::new(&mut conn.output, None, true).error(status, "Invalid request.");
+                    let why = match status {
+                        413 => "This is too large. The server accepts up to 32 MB at once.",
+                        _ => UNREADABLE.1,
+                    };
+                    Reply::new(&mut conn.output, None, true).error(status, why);
                     conn.last = true;
                 }
             }
