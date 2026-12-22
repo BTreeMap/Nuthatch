@@ -52,6 +52,8 @@ In any other app, enter your email address and choose **Log in with device**. Th
 
 In these apps, set up a PIN or biometrics next. Without one, an app signs out when it restarts and needs approval again. On Android, also change the session timeout action to **Lock**.
 
+If the proxy asks for a client certificate, the extension does not reach the server until the browser knows which one to send, and shows no error. Set Chrome's `AutoSelectCertificateForUrls` policy, or open the server's URL in a tab and choose the certificate there. The Linux desktop app sends the first one that fits from the user's certificate store. The Android app has a setting for it, which is not tested.
+
 | App | Status |
 |---|---|
 | Chromium extension 2026.10.1 and 2026.10.2 | Tested on every change |
