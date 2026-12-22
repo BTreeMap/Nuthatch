@@ -63,7 +63,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 ## 5. Official apps work unmodified
 
 - App behaviour claims need run against real app. Reading app source is not evidence: released build differs from source tree.
-- `e2e/extension.mjs` = official extension in real Chromium behind TLS proxy. Run before claiming extension works. CI pins 2026.10.1, oldest supported app version.
+- `e2e/extension.mjs` = official extension in real Chromium behind TLS proxy. Run before claiming extension works. CI pins 2026.10.1, oldest supported app version. Browser reaches own server only: Bitwarden's live flags change its screens. Flake = find cause. Never job retry or bigger sleep. Reproduce: 3 runs at once.
 - Store item members server does not own exactly as sent, unknown kinds too. Members apps expect though absent = `KNOWN`, sent as null.
 - V2 account encryption only.
 - RP ID = exact hostname of `NUTHATCH_ORIGIN`: extension derives it from server URL. Permanent; changing it locks every vault.

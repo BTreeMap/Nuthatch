@@ -104,7 +104,8 @@ async function browser(secure) {
       "--headless=new",
       "--no-sandbox",
       "--no-proxy-server",
-      `--host-resolver-rules=MAP ${HOST}:443 127.0.0.1:${secure}`,
+      // Nothing else resolves: until it knows our server, the extension asks Bitwarden's which screens to show.
+      `--host-resolver-rules=MAP ${HOST}:443 127.0.0.1:${secure}, MAP * ~NOTFOUND`,
       `--disable-extensions-except=${file("extension")}`,
       `--load-extension=${file("extension")}`,
       // the extension takes "HeadlessChrome" for Safari
@@ -113,8 +114,10 @@ async function browser(secure) {
   });
   running.push(() => context.close());
   context.setDefaultTimeout(20_000);
-  if (!context.serviceWorkers().length) await context.waitForEvent("serviceworker");
-  return context.newPage();
+  // Once installed, the extension opens a welcome tab in front, and Chrome gives no passkey to a page behind another.
+  const [page, welcome = await context.waitForEvent("page")] = context.pages();
+  await welcome.close();
+  return page;
 }
 
 /** A passkey provider with PRF whose user always says yes. */
@@ -135,15 +138,23 @@ async function provider(page, transport) {
 const button = (page, name) => page.getByRole("button", { name, exact: typeof name === "string" }).first();
 const popup = (page) => page.goto(`chrome-extension://${STORE_ID}/popup/index.html?uilocation=popout`);
 
+/**
+ * "Log in" on the welcome screen is pressed until it works: for a second after that screen shows, the extension reads
+ * an old copy of "welcome screen seen" and shows it again.
+ */
 async function toLogin(page) {
   await popup(page);
+  const region = page.locator("environment-selector button").first();
   const login = button(page, "Log in");
-  const skip = button(page, "Skip");
-  await login.or(skip).first().waitFor();
-  await page.waitForTimeout(1000);
-  if (await skip.count()) await skip.click();
-  await login.click();
-  await page.locator("environment-selector button").first().click();
+  const end = Date.now() + 30_000;
+  for (;;) {
+    await region.or(login).first().waitFor();
+    if (await region.isVisible()) break;
+    assert.ok(Date.now() < end, "the extension does not leave its welcome screen");
+    // the screen may change under the click
+    await login.click({ timeout: 2000 }).catch(() => {});
+  }
+  await region.click();
   await page.getByText(/self-hosted/i).first().click();
   await page.getByLabel("Server URL").fill(ORIGIN);
   await button(page, "Save").click();
@@ -247,7 +258,7 @@ try {
   assert.deepEqual(refused, []);
   console.log(`ok    ${at}`);
 } catch (e) {
-  console.error(`FAIL  ${at}\n${e.stack}\n${journal.join("\n")}`);
+  console.error(`FAIL  ${at}\n${e.stack}\n${pages.map((p) => p.url()).join("\n")}\n${journal.join("\n")}`);
   for (const [i, page] of pages.entries()) await page.screenshot({ path: `e2e-${i + 1}.png` }).catch(() => {});
   process.exitCode = 1;
 } finally {
