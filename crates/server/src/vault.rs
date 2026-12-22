@@ -123,7 +123,7 @@ impl Sent {
                 match name {
                     _ if null => {}
                     "organizationId" => {
-                        return Err(Refusal(400, "This server has no organizations."));
+                        return Err(Refusal(400, "Organizations are not supported."));
                     }
                     "folderId" => sent.head.folder = string(value).and_then(parse_uuid).ok_or(UNREADABLE)?,
                     "favorite" => sent.head.favorite = value.get() == "true",
@@ -349,6 +349,19 @@ pub fn erase(app: &mut App, c: &Claims, ids: &[u128]) -> Answer {
         _ => told(app, c, Topic::Vault, 0, rev),
     }
     Ok(())
+}
+
+/// Milliseconds an item stays in the trash: 30 days, as every app tells its user.
+const TRASH_LIFE: u64 = 30 * 24 * 60 * 60 * 1000;
+
+pub fn empty_trash(app: &mut App, c: &Claims) -> Answer {
+    let old: Vec<u128> = ciphers(app.user(c)?)
+        .filter(|(_, item)| {
+            Head::of(&item.blob).is_some_and(|h| h.deleted != 0 && h.deleted + TRASH_LIFE < app.now)
+        })
+        .map(|(id, _)| id)
+        .collect();
+    if old.is_empty() { Ok(()) } else { erase(app, c, &old) }
 }
 
 #[derive(Deserialize)]

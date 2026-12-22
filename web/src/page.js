@@ -5,6 +5,8 @@ import {
 const $ = (id) => document.getElementById(id);
 const show = (id) => ["join", "enter", "home"].forEach((s) => ($(s).hidden = s !== id));
 const invite = new URLSearchParams(location.hash.slice(1)).get("invite");
+/** Apps always offer single sign-on, and open this page for it. */
+const sso = location.hash.startsWith("#/sso");
 
 /** This page as a device: in the account while the page is open. */
 const device = crypto.randomUUID();
@@ -25,10 +27,19 @@ async function call(method, path, body) {
     headers["content-type"] = "application/json";
     body = JSON.stringify(body);
   }
-  const r = await fetch(path, { method, headers, body, cache: "no-store" });
+  const send = () => fetch(path, { method, headers, body, cache: "no-store" });
+  const r = await send()
+    // an extension that restarts, or a change of network, drops what is under way; reading twice is harmless
+    .catch((e) => (method === "GET" ? send() : Promise.reject(e)))
+    .catch(() => {
+      throw new Error("Cannot reach the server.");
+    });
   const text = await r.text();
-  if (!r.ok) throw new Refused(r.status, text ? JSON.parse(text).message : "The server did not answer.");
-  return text ? JSON.parse(text) : undefined;
+  if (r.ok) return text ? JSON.parse(text) : undefined;
+  let message = `Server error (HTTP ${r.status}).`;
+  // a proxy in between answers in HTML
+  if (r.headers.get("content-type")?.startsWith("application/json")) message = JSON.parse(text).message;
+  throw new Refused(r.status, message);
 }
 
 function note(text) {
@@ -38,7 +49,7 @@ function note(text) {
 }
 
 const NO_PRF =
-  "This passkey cannot hold a vault key, because its provider does not support the PRF extension. Nothing was saved here, so you can delete that passkey. Try one from iCloud Keychain, Google Password Manager, 1Password, Bitwarden, or a recent security key.";
+  "This provider does not support the WebAuthn PRF extension, which encrypting the vault requires. Delete the new passkey and use another provider: iCloud Keychain, Google Password Manager, 1Password, Bitwarden, or a recent security key.";
 
 /** Runs a button's work, once at a time, and says what went wrong. */
 async function run(button, work) {
@@ -48,9 +59,9 @@ async function run(button, work) {
     await work();
   } catch (e) {
     if (e instanceof NoPrf) note(NO_PRF);
-    else if (e.name === "NotAllowedError") note("The passkey prompt was closed. Nothing changed.");
-    else if (e.name === "InvalidStateError") note("That provider already holds a passkey for this vault. Use a different one.");
-    else if (e instanceof Refused && e.status === 401 && session) signedOut("Your session has ended. Sign in again.");
+    else if (e.name === "NotAllowedError") note("The passkey prompt was cancelled or timed out.");
+    else if (e.name === "InvalidStateError") note("This provider already has a passkey for this account.");
+    else if (e instanceof Refused && e.status === 401 && session) signedOut("Session expired. Sign in again.");
     else note(e.message);
   } finally {
     button.disabled = false;
@@ -116,26 +127,28 @@ function row(list, title, detail, acts) {
 
 const day = (date) => new Date(date).toLocaleDateString(undefined, { dateStyle: "medium" });
 
+const oldest = (a, b) => a.creationDate.localeCompare(b.creationDate);
+
 async function lists() {
   const [passkeys, devices] = await Promise.all([call("GET", "api/webauthn"), call("GET", "api/devices")]);
   $("second").hidden = passkeys.data.length > 1;
   $("passkeys").replaceChildren();
-  for (const p of passkeys.data) {
+  for (const p of passkeys.data.sort(oldest)) {
     const remove = async () => {
-      if (!confirm("Remove this passkey? Every device signs out, and you sign in again with another passkey.")) return;
+      if (!confirm("Remove this passkey? All devices will be signed out.")) return;
       await recently();
       await call("DELETE", `api/webauthn/${p.id}`);
-      signedOut("The passkey is removed and every device is signed out.");
+      signedOut("Passkey removed. All devices were signed out.");
     };
     row($("passkeys"), p.name, `Added ${day(p.creationDate)}`, passkeys.data.length > 1 ? [["Remove", remove]] : []);
   }
   $("devices").replaceChildren();
-  for (const d of devices.data.filter((d) => d.identifier !== device)) {
+  for (const d of devices.data.filter((d) => d.identifier !== device).sort(oldest)) {
     const out = async () => {
       await call("DELETE", `api/devices/${d.id}`);
       await lists();
     };
-    row($("devices"), d.name || "Unnamed device", `Since ${day(d.creationDate)}`, [["Sign out", out]]);
+    row($("devices"), d.typeName, `Signed in ${day(d.creationDate)}`, [["Sign out", out]]);
   }
   await asks();
 }
@@ -143,6 +156,7 @@ async function lists() {
 let shown = "";
 async function asks() {
   const { data } = await call("GET", "api/auth-requests/pending");
+  data.sort(oldest);
   const now = data.map((a) => a.id).join();
   if (now === shown && $("asks").childElementCount === data.length) return;
   shown = now;
@@ -160,15 +174,20 @@ async function asks() {
   }
 }
 
+async function code() {
+  $("code").textContent = (await call("GET", "api/accounts/code")).code;
+}
+$("export").ontoggle = () => $("export").open && code().catch((e) => note(e.message));
+
 // Passkeys are named by hand: providers do not tell their names reliably.
-const named = () => prompt("Name this passkey, such as where it is kept:", "")?.trim().slice(0, 50) || "Passkey";
+const named = () => prompt("Passkey name, such as its provider:", "")?.trim().slice(0, 50) || "Passkey";
 
 async function join() {
   const email = $("email").value;
   await start();
   const { options, userId } = await call("POST", "api/join/options", { invite, email });
   const made = await createPasskey(options);
-  note("Now confirm with the same passkey once more, so that it can lock the vault.");
+  note("Use the same passkey again to encrypt the vault key.");
   const { options: ask } = await call("GET", "identity/accounts/webauthn/assertion-options");
   const touched = await touchPasskey(ask, made.id);
   const { vaultKey, keys } = await makeAccount(userId);
@@ -186,14 +205,14 @@ async function add() {
   await recently();
   const { options } = await call("POST", "api/webauthn/options");
   const made = await createPasskey(options);
-  note("Now confirm with the new passkey once more, so that it can open the vault.");
+  note("Use the new passkey again to encrypt the vault key.");
   const { options: ask } = await call("GET", "identity/accounts/webauthn/assertion-options");
   const { key } = await touchPasskey(ask, made.id);
   await call("POST", "api/webauthn", {
     registration: made.registration, name: named(), ...wrapFor(key, session.vaultKey),
   });
   await lists();
-  note("The passkey is added.");
+  note("Passkey added.");
 }
 
 const gone = () =>
@@ -216,15 +235,18 @@ $("leave").onclick = (e) => run(e.target, async () => {
   signedOut();
 });
 $("erase").onclick = (e) => run(e.target, async () => {
-  if (!confirm(`Delete the vault of ${session.email} and everything in it?`)) return;
+  if (!confirm(`Delete the account ${session.email} and all its items?`)) return;
   await recently();
   await call("DELETE", "api/accounts");
-  signedOut("The vault is deleted.");
+  signedOut("Account deleted.");
 });
 addEventListener("pagehide", () => session && gone());
-setInterval(() => session && !document.hidden && asks().catch(() => {}), 3000);
+setInterval(() => {
+  if (!session || document.hidden) return;
+  asks().catch(() => {});
+  if ($("export").open) code().catch(() => {});
+}, 3000);
 
-$("asks").dataset.none = "No device is asking to join.";
-$("devices").dataset.none = "No app is signed in yet.";
 show(invite ? "join" : "enter");
-if (!window.PublicKeyCredential) note("This browser has no passkeys. Use a current version of Chrome, Edge, Firefox or Safari.");
+if (sso) note("Single sign-on is not supported. In the app, choose Log in with passkey or Log in with device.");
+if (!window.PublicKeyCredential) note("This browser does not support passkeys.");

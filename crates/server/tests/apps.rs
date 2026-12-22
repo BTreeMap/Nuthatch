@@ -41,10 +41,10 @@ fn an_invitation_makes_one_account() {
         http.call("POST", "/api/join", &[], body.to_string().as_bytes())
     };
     join("a@example.org", &invite).ok();
-    assert_eq!(join("b@example.org", &invite).message(), "This invitation has been used.");
+    assert_eq!(join("b@example.org", &invite).message(), "This invitation was already used.");
     assert_eq!(
         join("A@example.org", &s.invite()).message(),
-        "This email address already has an account here."
+        "An account with this email address already exists."
     );
     let mut forged = invite.into_bytes();
     forged[20] ^= 1;
@@ -271,6 +271,60 @@ fn folders_trash_and_bulk() {
 }
 
 #[test]
+fn an_export_code_is_the_one_the_page_shows() {
+    let s = Server::start();
+    let (key, other) = (join(&s, "a@example.org"), join(&s, "b@example.org"));
+    let mut app = App::login(&s, &key, 1);
+    app.call("POST", "/api/accounts/request-otp", Value::Null).ok();
+    let code = app.get("/api/accounts/code")["code"].as_str().unwrap().to_owned();
+    assert!(code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()), "{code}");
+    app.call("POST", "/api/accounts/verify-otp", json!({"OTP": code})).ok();
+    let wrong = format!("{:06}", (code.parse::<u32>().unwrap() + 1) % 1_000_000);
+    assert_eq!(app.call("POST", "/api/accounts/verify-otp", json!({"OTP": wrong})).status, 400);
+    let mut b = App::login(&s, &other, 2);
+    assert_eq!(b.call("POST", "/api/accounts/verify-otp", json!({"OTP": code})).status, 400);
+}
+
+#[test]
+fn an_app_is_told_what_to_leave_out() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let types = |device_type: &str, n: u32| -> Vec<Value> {
+        let mut http = Http::new(s.port);
+        let options = http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json();
+        let body = String::from_utf8(login_body(&key, &options, &device_id(n))).unwrap();
+        let body = body.replace("deviceType=2&", &format!("deviceType={device_type}&"));
+        let login = http.call("POST", "/identity/connect/token", &[], body.as_bytes()).ok().json();
+        let sync = App::from(http, login, n).sync();
+        let holders = sync["profile"]["organizationsNew"].as_array().unwrap();
+        assert_eq!(sync["profile"]["organizations"], json!([]));
+        let policies = sync["policiesNew"].as_array().unwrap();
+        assert!(policies.iter().all(|p| p["organizationId"] == holders[0]["id"]));
+        policies.iter().map(|p| p["type"].clone()).collect()
+    };
+    // Chrome, Firefox, desktop on Linux, Android
+    assert_eq!(types("2", 1), [6, 14]);
+    assert_eq!(types("3", 2), [6]);
+    assert_eq!(types("8", 3), [6]);
+    assert_eq!(types("0", 4), Vec::<Value>::new());
+}
+
+#[test]
+fn what_is_left_out_says_so() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    let made = app.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json();
+    let path = format!("/api/ciphers/{}/attachment/v2", made["id"].as_str().unwrap());
+    let refused = app.call("POST", &path, json!({"fileSize": 5}));
+    assert_eq!((refused.status, &*refused.message()), (400, "Attachments are not supported."));
+    let refused = app.call("POST", "/api/sends", json!({"type": 0}));
+    assert_eq!((refused.status, &*refused.message()), (400, "Send is not supported."));
+    let icon = app.call("GET", "/icons/example.org/icon.png", Value::Null).ok();
+    assert!(icon.body.starts_with(b"<svg"));
+}
+
+#[test]
 fn import_links_items_to_folders() {
     let s = Server::start();
     let key = join(&s, "a@example.org");
@@ -414,21 +468,45 @@ fn a_large_vault_reaches_a_slow_reader() {
     }
 }
 
+/// A device's socket for live updates.
+fn listen(s: &Server, app: &App) -> Http {
+    use std::io::Write;
+    let mut socket = Http::new(s.port);
+    let hello =
+        "upgrade: websocket\r\nconnection: upgrade\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+    let get = format!("GET /notifications/hub?access_token={} HTTP/1.1\r\n{hello}\r\n", app.token);
+    socket.stream.write_all(get.as_bytes()).unwrap();
+    assert_eq!(socket.read().unwrap().status, 101);
+    socket
+}
+
+#[test]
+fn a_device_signed_out_is_told_and_only_that_one() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let (mut a, b, c) = (App::login(&s, &key, 1), App::login(&s, &key, 2), App::login(&s, &key, 3));
+    let (mut to_b, mut to_c) = (listen(&s, &b), listen(&s, &c));
+    // MessagePack: the four letters, then the number
+    let topic = |frame: &[u8]| frame[frame.windows(4).position(|w| w == b"Type").unwrap() + 4];
+    // Every 5 seconds the server closes the sockets of devices no longer signed in. This makes that due, and nothing
+    // wakes the server for it, so it comes with the message.
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    a.sync();
+    std::thread::sleep(std::time::Duration::from_millis(4800));
+    a.call("DELETE", &format!("/api/devices/{}", b.device), Value::Null).ok();
+    a.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok();
+    assert_eq!((topic(&to_b.frame()), topic(&to_c.frame())), (11, 1));
+}
+
 #[test]
 fn a_change_is_pushed_with_its_revision() {
-    use std::io::Write;
     let s = Server::start();
     let key = join(&s, "a@example.org");
     let (mut a, b) = (App::login(&s, &key, 1), App::login(&s, &key, 2));
     let made = a.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json();
     let id = made["id"].as_str().unwrap().to_owned();
 
-    let mut socket = Http::new(s.port);
-    let hello =
-        "upgrade: websocket\r\nconnection: upgrade\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
-    let get = format!("GET /notifications/hub?access_token={} HTTP/1.1\r\n{hello}\r\n", b.token);
-    socket.stream.write_all(get.as_bytes()).unwrap();
-    assert_eq!(socket.read().unwrap().status, 101);
+    let mut socket = listen(&s, &b);
 
     // edits this fast push the revision ahead of the clock
     for favorite in [true, false, true] {

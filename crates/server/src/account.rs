@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::borrow::Cow;
 
-const FAILED: Refusal = Refusal(400, "The passkey was not accepted. Try again.");
+const FAILED: Refusal = Refusal(400, "Passkey not accepted.");
 
 /// `Device::info` in the core.
 #[derive(Serialize, Deserialize)]
@@ -151,7 +151,7 @@ pub fn add_passkey(app: &mut App, c: &Claims, body: &[u8]) -> Answer {
 
 pub fn drop_passkey(app: &mut App, c: &Claims, cred: u128) -> Answer {
     if app.user(c)?.passkeys.len() == 1 {
-        return Err(Refusal(400, "This is your only passkey. Add another one first."));
+        return Err(Refusal(400, "The last passkey cannot be removed."));
     }
     app.act(c, Op::DropPasskey { cred })?;
     app.pushes.push(Push::account(c.uid, Topic::SignedOut, 0, app.now));
@@ -160,11 +160,14 @@ pub fn drop_passkey(app: &mut App, c: &Claims, cred: u128) -> Answer {
 
 // Joining
 
+const USED: Refusal = Refusal(403, "This invitation was already used.");
+
 fn invited(app: &App, invite: &str) -> Answer<(u128, u64)> {
-    let bytes = unb64(invite).ok_or(UNREADABLE)?;
-    match open_invitation(&app.keys.invitation, &bytes) {
+    match unb64(invite).and_then(|bytes| open_invitation(&app.keys.invitation, &bytes)) {
+        // the core decides again; this spares a person from making a passkey for nothing
+        Some((uid, _)) if app.emails.values().any(|id| *id == uid) => Err(USED),
         Some((uid, until)) if app.now < until => Ok((uid, until)),
-        _ => Err(Refusal(403, "This invitation has ended. Ask for a new one.")),
+        _ => Err(Refusal(403, "This invitation link is invalid or has expired.")),
     }
 }
 
@@ -190,10 +193,10 @@ fn usable(app: &App, email: &str) -> Answer<String> {
     let email = normal(email);
     match email.split_once('@') {
         Some((a, b)) if !a.is_empty() && !b.is_empty() && email.len() <= 254 => {}
-        _ => return Err(Refusal(400, "Enter an email address.")),
+        _ => return Err(Refusal(400, "Enter a valid email address.")),
     }
     if app.emails.contains_key(&email) {
-        return Err(Refusal(400, "This email address already has an account here."));
+        return Err(Refusal(400, "An account with this email address already exists."));
     }
     Ok(email)
 }
@@ -223,7 +226,7 @@ pub fn join(app: &mut App, body: &[u8]) -> Answer {
             app.emails.insert(email, uid);
             Ok(())
         }
-        _ => Err(Refusal(403, "This invitation has been used.")),
+        _ => Err(USED),
     }
 }
 
@@ -372,9 +375,9 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
             (Req::Enter { uid, rq, code: hash(g.code.as_bytes()), device: device() }, None)
         }
         "password" => {
-            return Err(Refusal(400, "This server has no passwords. Use a passkey, or log in with device."));
+            return Err(Refusal(400, "Passwords are not supported. Log in with passkey or with device."));
         }
-        _ => return Err(Refusal(400, "This way of signing in is not supported.")),
+        _ => return Err(Refusal(400, "This sign-in method is not supported.")),
     };
     let Resp::Token(c) = app.serve(request) else {
         return Err(if cred.is_some() { FAILED } else { NOT_APPROVED });
@@ -408,7 +411,7 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
     Ok(())
 }
 
-const NOT_APPROVED: Refusal = Refusal(400, "The request was not approved. Try again.");
+const NOT_APPROVED: Refusal = Refusal(400, "The sign-in request was not approved.");
 
 /// Three parts, like the token apps expect. They read the first two; this server reads only the third.
 fn put_token(app: &App, c: &Claims, client: &str, out: &mut Vec<u8>) {
@@ -452,21 +455,57 @@ fn put_token(app: &App, c: &Claims, client: &str, out: &mut Vec<u8>) {
 
 // The account
 
-pub fn put_profile(u: &User, uid: u128, out: &mut Vec<u8>) {
+/// Extensions obey the policies of an organization whose invitation the user has accepted, and show it nowhere until
+/// it confirms them. Nothing else a server can send takes away what it does not offer.
+const POLICY_HOLDER: &str = r#"{"object":"profileOrganization","id":"00000000-0000-4000-8000-000000000000","name":"Nuthatch","status":1,"type":2,"enabled":true,"usePolicies":true,"productTierType":0,"permissions":{}}"#;
+
+/// Policies, by the apps' numbers.
+const NO_SEND: u8 = 6;
+const NO_PIN: u8 = 14;
+
+fn policies(kind: u8) -> &'static [u8] {
+    match kind {
+        // Chromium signs in with a passkey; a PIN would be a weaker key to the same vault
+        2 | 4 | 5 | 19 => &[NO_SEND, NO_PIN],
+        // Firefox, Safari and desktop apps need approval for each sign-in, which a PIN spares
+        3 | 20 | 6..=8 => &[NO_SEND],
+        _ => &[],
+    }
+}
+
+fn put_policy(out: &mut Vec<u8>, policy: u8) {
+    out.raw(r#"{"object":"policy","id":"#).id(policy.into());
+    out.raw(r#","organizationId":"00000000-0000-4000-8000-000000000000","type":"#).number(policy.into());
+    out.raw(r#","data":null,"enabled":true,"canToggleState":false,"revisionDate":"2026-01-01T00:00:00Z"}"#);
+}
+
+/// Which app the device runs, by the apps' numbers.
+fn kind(u: &User, c: &Claims) -> u8 {
+    u.devices.get(c.dev).map_or(14, |d| info::<DeviceInfo>(&d.info).r#type)
+}
+
+fn put_profile(u: &User, c: &Claims, out: &mut Vec<u8>) {
     let (p, keys) = (Profile::of(u), Keyring::of(u));
-    out.raw(r#"{"object":"profile","id":"#).id(uid);
+    out.raw(r#"{"object":"profile","id":"#).id(c.uid);
     out.raw(r#","name":"#).maybe_text(p.name.as_deref()).raw(r#","email":"#).text(&p.email);
     out.raw(r#","emailVerified":true,"premium":true,"premiumFromOrganization":false,"culture":"en-US","twoFactorEnabled":false,"key":null"#);
     out.raw(r#","privateKey":"#).text(&keys.pair().wrapped_private_key);
     out.raw(r#","accountKeys":"#).raw(keys.account_keys.get());
     // apps sign out when this changes, and so does the server
     out.raw(r#","securityStamp":"#).id(u128::from(u.epoch) + 1);
-    out.raw(r#","avatarColor":"#).maybe_text(p.color.as_deref()).raw(r#","creationDate":"#).date(p.created);
-    out.raw(r#","forcePasswordReset":false,"usesKeyConnector":false,"organizations":[],"organizationsNew":[],"providers":[],"providerOrganizations":[]}"#);
+    // apps show setup tips, and ask for the profile again each time they open, until 30 days after creation
+    out.raw(r#","avatarColor":"#)
+        .maybe_text(p.color.as_deref())
+        .raw(r#","creationDate":"2000-01-01T00:00:00Z""#);
+    out.raw(
+        r#","forcePasswordReset":false,"usesKeyConnector":false,"providers":[],"providerOrganizations":[]"#,
+    );
+    let holder = if policies(kind(u, c)).is_empty() { "" } else { POLICY_HOLDER };
+    out.raw(r#","organizations":[],"organizationsNew":["#).raw(holder).raw("]}");
 }
 
 pub fn profile(app: &App, c: &Claims, out: &mut Vec<u8>) -> Answer {
-    put_profile(app.user(c)?, c.uid, out);
+    put_profile(app.user(c)?, c, out);
     Ok(())
 }
 
@@ -501,13 +540,15 @@ pub fn keys(app: &App, c: &Claims, out: &mut Vec<u8>) -> Answer {
     Ok(())
 }
 
-pub fn sync(app: &App, c: &Claims, domains: bool, out: &mut Vec<u8>) -> Answer {
+pub fn sync(app: &mut App, c: &Claims, domains: bool, out: &mut Vec<u8>) -> Answer {
+    vault::empty_trash(app, c)?;
     let u = app.user(c)?;
     out.raw(r#"{"object":"sync","profile":"#);
-    put_profile(u, c.uid, out);
+    put_profile(u, c, out);
     out.push(b',');
     vault::put_all(u, out);
-    out.raw(r#","collections":[],"policies":[],"policiesNew":[],"sends":[]"#);
+    out.raw(r#","collections":[],"policies":[],"sends":[],"policiesNew":"#);
+    out.list(policies(kind(u, c)), |out, policy| put_policy(out, *policy));
     out.raw(if domains { r#","domains":"# } else { r#","domains":null"# });
     if domains {
         out.raw(DOMAINS);
@@ -522,6 +563,36 @@ pub fn sync(app: &App, c: &Claims, domains: bool, out: &mut Vec<u8>) -> Answer {
     });
     out.raw("}}");
     Ok(())
+}
+
+/// Milliseconds a code is shown. It works for as long again.
+const CODE_LIFE: u64 = 300_000;
+
+/// An app asks for a code before it exports the vault, and believes the server emailed it. Here the
+/// account page shows it. The app alone acts on it: nothing on the server opens with this code.
+fn code(app: &App, uid: u128, turn: u64) -> String {
+    let tag = app.keys.code.tag(&[&uid.to_be_bytes()[..], &turn.to_be_bytes()].concat());
+    let n = u64::from_be_bytes(*tag.first_chunk().expect("tags are longer"));
+    format!("{:06}", n % 1_000_000)
+}
+
+pub fn show_code(app: &App, c: &Claims, out: &mut Vec<u8>) {
+    out.raw(r#"{"code":"#).text(&code(app, c.uid, app.now / CODE_LIFE)).raw("}");
+}
+
+#[derive(Deserialize)]
+struct Code<'a> {
+    #[serde(borrow, rename = "OTP", alias = "otp")]
+    code: Cow<'a, str>,
+}
+
+pub fn check_code(app: &App, c: &Claims, body: &[u8]) -> Answer {
+    let sent: Code = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
+    let turn = app.now / CODE_LIFE;
+    if [turn, turn - 1].iter().any(|turn| code(app, c.uid, *turn) == sent.code.trim()) {
+        return Ok(());
+    }
+    Err(Refusal(400, "Wrong code. The account page shows the current one."))
 }
 
 pub const DOMAINS: &str = r#"{"object":"domains","equivalentDomains":[],"globalEquivalentDomains":[]}"#;
@@ -540,6 +611,7 @@ fn put_device(dev: u128, d: &Device, asks: &[(u128, &Ask)], out: &mut Vec<u8>) {
     let i: DeviceInfo = info(&d.info);
     out.raw(r#"{"object":"device","id":"#).id(dev).raw(r#","identifier":"#).id(dev);
     out.raw(r#","name":"#).text(&i.name).raw(r#","type":"#).number(i.r#type.into());
+    out.raw(r#","typeName":"#).text(device_type(i.r#type));
     out.raw(r#","creationDate":"#).date(i.created).raw(r#","lastActivityDate":null,"isTrusted":false"#);
     out.raw(r#","encryptedUserKey":null,"encryptedPublicKey":null,"devicePendingAuthRequest":"#);
     match asks.iter().find(|(_, a)| a.dev == dev && a.key.is_none()) {
@@ -573,6 +645,7 @@ pub fn device(app: &App, c: &Claims, dev: u128, out: &mut Vec<u8>) -> Answer {
 
 pub fn drop_device(app: &mut App, c: &Claims, dev: u128) -> Answer {
     app.act(c, Op::DropDevice { dev })?;
+    app.pushes.push(Push::device(c.uid, dev, Topic::SignedOut, app.now));
     Ok(())
 }
 
@@ -611,7 +684,7 @@ pub fn knock(app: &mut App, device: u8, body: &[u8], out: &mut Vec<u8>) -> Answe
     let (rq, code) = (App::id(), hash(k.access_code.as_bytes()));
     let info = bytes(&AskInfo { key: k.public_key, r#type: device, created: app.now });
     if app.serve(Req::Knock { uid, rq, dev, code: code.clone(), info }) != Resp::Done {
-        return Err(Refusal(429, "Too many devices are waiting for approval. Try again later."));
+        return Err(Refusal(429, "Too many pending sign-in requests."));
     }
     let now = app.now;
     app.asks.retain(|_, (_, until)| *until >= now);
@@ -657,7 +730,7 @@ pub fn answer(app: &mut App, c: &Claims, rq: u128, body: &[u8], out: &mut Vec<u8
     };
     ask(app, c, rq, out)?;
     let approved = key.is_some();
-    app.act(c, Op::Answer { rq, key }).map_err(|_| Refusal(400, "This request has ended."))?;
+    app.act(c, Op::Answer { rq, key }).map_err(|_| Refusal(400, "This sign-in request has expired."))?;
     if approved {
         out.clear();
         ask(app, c, rq, out)?;

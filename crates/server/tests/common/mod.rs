@@ -246,6 +246,8 @@ impl Passkey {
     }
 
     pub fn assert(&self, options: &Value) -> Value {
+        // no hand is faster, and a challenge must be newer than the last one answered
+        std::thread::sleep(std::time::Duration::from_millis(2));
         let auth = self.auth(options["rpId"].as_str().unwrap(), self.flags);
         let client = self.client("webauthn.get", options["challenge"].as_str().unwrap());
         let signed = [&auth, digest(&SHA256, &client).as_ref()].concat();

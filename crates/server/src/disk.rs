@@ -29,27 +29,28 @@ pub struct Disk {
 
 impl Disk {
     pub fn open(dir: &Path) -> Result<(Disk, Engine)> {
-        let lock = open(&dir.join("lock")).with_context(|| format!("open {}", dir.display()))?;
+        let lock = open(&dir.join("lock")).with_context(|| format!("cannot open {}", dir.display()))?;
         if lock.try_lock().is_err() {
-            bail!("{} is in use by another server", dir.display());
+            bail!("another server is using {}", dir.display());
         }
         let path = dir.join("nuthatch.log");
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == ErrorKind::NotFound => MAGIC.to_vec(),
-            Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
+            Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
         };
         let found = match restart(&bytes) {
             Ok(found) => found,
-            Err(Fault::Foreign) => bail!("{} is not a log this version can read", path.display()),
+            Err(Fault::Foreign) => {
+                bail!("{} is not a Nuthatch log, or has an unknown version", path.display())
+            }
             Err(Fault::Damaged { at }) => bail!(
-                "{} is damaged at byte {at}: changes after that point were saved and can no longer be read. \
-                 Restore the file from a backup",
+                "{} is corrupt at byte {at}, with valid records after it. Restore it from a backup",
                 path.display()
             ),
         };
         if found.torn {
-            eprintln!("the last write was cut short and is dropped; no app was told it had succeeded");
+            eprintln!("discarded an incomplete write at the end of the log; it was never acknowledged");
         }
         let (file, size) = if found.torn || !path.exists() || found.end as u64 > SLACK {
             // `compact` below writes a clean file

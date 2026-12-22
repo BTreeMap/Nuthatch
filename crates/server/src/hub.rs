@@ -31,6 +31,8 @@ pub struct Push {
     pub uid: u128,
     /// goes to the device waiting on `id` instead of the user's devices
     pub guest: bool,
+    /// goes to this device only
+    only: Option<u128>,
     topic: Topic,
     id: u128,
     /// device that caused it; it skips its own echo
@@ -40,20 +42,24 @@ pub struct Push {
 
 impl Push {
     pub fn vault(c: &Claims, topic: Topic, id: u128, at: u64) -> Push {
-        Push { uid: c.uid, guest: false, topic, id, by: Some(c.dev), at }
+        Push { uid: c.uid, guest: false, only: None, topic, id, by: Some(c.dev), at }
     }
 
     pub fn account(uid: u128, topic: Topic, id: u128, at: u64) -> Push {
-        Push { uid, guest: false, topic, id, by: None, at }
+        Push { uid, guest: false, only: None, topic, id, by: None, at }
+    }
+
+    pub fn device(uid: u128, dev: u128, topic: Topic, at: u64) -> Push {
+        Push { uid, guest: false, only: Some(dev), topic, id: 0, by: None, at }
     }
 
     pub fn guest(uid: u128, rq: u128, at: u64) -> Push {
-        Push { uid, guest: true, topic: Topic::Answered, id: rq, by: None, at }
+        Push { uid, guest: true, only: None, topic: Topic::Answered, id: rq, by: None, at }
     }
 
     pub fn reaches(&self, seat: &Seat) -> bool {
         match seat {
-            Seat::User(c) => !self.guest && c.uid == self.uid,
+            Seat::User(c) => !self.guest && c.uid == self.uid && self.only.is_none_or(|dev| dev == c.dev),
             Seat::Guest(rq) => self.guest && *rq == self.id,
         }
     }

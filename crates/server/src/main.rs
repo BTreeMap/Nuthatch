@@ -22,12 +22,12 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 const USAGE: &str = "\
 nuthatch serve           run the server
-nuthatch invite [days]   print a link that makes one account (7 days unless given)
+nuthatch invite [days]   print an invitation link for one account (default: 7 days)
 
-NUTHATCH_ORIGIN          address people type, such as https://vault.example.org; passkeys belong to it forever
-NUTHATCH_SERVER_SECRET   32 characters or more; signs tokens and invitations
-NUTHATCH_DATA            directory for the log (default /data)
-NUTHATCH_LISTEN          address and port (default: port 8080 on every address)";
+NUTHATCH_ORIGIN          public URL, such as https://vault.example.org; passkeys are bound to its hostname
+NUTHATCH_SERVER_SECRET   at least 32 characters; signs tokens and invitations
+NUTHATCH_DATA            data directory (default: /data)
+NUTHATCH_LISTEN          listen address (default: [::]:8080)";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -43,13 +43,13 @@ fn main() -> Result<()> {
 }
 
 fn var(name: &str) -> Result<String> {
-    std::env::var(name).ok().filter(|v| !v.is_empty()).with_context(|| format!("set {name}"))
+    std::env::var(name).ok().filter(|v| !v.is_empty()).with_context(|| format!("{name} is not set"))
 }
 
 fn secret() -> Result<String> {
     let secret = var("NUTHATCH_SERVER_SECRET")?;
     if secret.len() < 32 {
-        bail!("NUTHATCH_SERVER_SECRET must have 32 characters or more; try: openssl rand -base64 33");
+        bail!("NUTHATCH_SERVER_SECRET must have at least 32 characters (openssl rand -base64 33)");
     }
     Ok(secret)
 }
@@ -65,7 +65,9 @@ fn site() -> Result<Site> {
             && rest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-.:".contains(&b))
     });
     let Some((_, rest)) = host else {
-        bail!("NUTHATCH_ORIGIN must look like https://vault.example.org, in lower case and without a path");
+        bail!(
+            "NUTHATCH_ORIGIN must be a lowercase https URL without a path, such as https://vault.example.org"
+        );
     };
     let rp_id = rest.split(':').next().unwrap_or(rest).to_owned();
     Ok(Site { origin, rp_id })
@@ -83,17 +85,17 @@ fn serve() -> Result<()> {
     let dir = PathBuf::from(var("NUTHATCH_DATA").unwrap_or_else(|_| "/data".into()));
     let (disk, engine) = disk::Disk::open(&dir)?;
     let listener = match var("NUTHATCH_LISTEN") {
-        Ok(listen) => TcpListener::bind(&listen).with_context(|| format!("listen on {listen}"))?,
+        Ok(listen) => TcpListener::bind(&listen).with_context(|| format!("cannot listen on {listen}"))?,
         // [::] takes IPv4 too, except on hosts without IPv6
         Err(_) => TcpListener::bind(
             &[(Ipv6Addr::UNSPECIFIED, 8080).into(), (Ipv4Addr::UNSPECIFIED, 8080).into()][..],
         )
-        .context("listen on port 8080")?,
+        .context("cannot listen on port 8080")?,
     };
     let listen = listener.local_addr()?;
     let app = app::App::new(engine, secret.as_bytes(), site);
     eprintln!(
-        "nuthatch {} for {} on {listen}: {} accounts",
+        "nuthatch {} serving {} on {listen}, accounts: {}",
         env!("CARGO_PKG_VERSION"),
         app.site.origin,
         app.emails.len()

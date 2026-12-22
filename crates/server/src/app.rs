@@ -29,6 +29,7 @@ pub struct Keys {
     pub access: Key,
     pub challenge: Key,
     pub invitation: Key,
+    pub code: Key,
 }
 
 impl Keys {
@@ -37,6 +38,7 @@ impl Keys {
             access: Key::derive(secret, b"access"),
             challenge: Key::derive(secret, b"challenge"),
             invitation: Key::derive(secret, b"invitation"),
+            code: Key::derive(secret, b"code"),
         }
     }
 }
@@ -71,10 +73,10 @@ pub struct Refusal(pub u16, pub &'static str);
 pub type Answer<T = ()> = Result<T, Refusal>;
 
 pub const NOT_FOUND: Refusal = Refusal(404, "Not found.");
-pub const UNREADABLE: Refusal = Refusal(400, "The request could not be read.");
+pub const UNREADABLE: Refusal = Refusal(400, "Invalid request.");
 pub const SIGNED_OUT: Refusal = Refusal(401, "Sign in again.");
-pub const STALE: Refusal = Refusal(400, "This item changed on another device. Sync, then try again.");
-pub const NEEDS_TOUCH: Refusal = Refusal(403, "Confirm with a passkey first.");
+pub const STALE: Refusal = Refusal(400, "This item was changed on another device. Sync and try again.");
+pub const NEEDS_TOUCH: Refusal = Refusal(403, "This needs a passkey sign-in within the last two minutes.");
 
 impl App {
     pub fn new(engine: Engine, secret: &[u8], site: Site) -> App {

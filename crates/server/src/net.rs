@@ -102,7 +102,7 @@ impl Loop {
             events.clear();
             match epoll::wait(&self.poll, spare_capacity(&mut events), (self.open > 0).then_some(&wait)) {
                 Ok(_) | Err(Errno::INTR) => {}
-                Err(e) => return Err(e).context("wait for connections"),
+                Err(e) => return Err(e).context("cannot wait for connections"),
             }
             self.turn(&events)?;
         }
@@ -128,7 +128,7 @@ impl Loop {
             let at = self.disk.end();
             let block = self.app.with(|e| e.seal(at));
             // state is ahead of the disk now: stopping is the only safe answer to an error
-            self.disk.append(&block).context("write the log")?;
+            self.disk.append(&block).context("cannot write the log")?;
         }
         self.tell();
         while let Some(i) = self.ready.pop() {
@@ -138,10 +138,10 @@ impl Loop {
         if time >= self.swept + SWEEP {
             self.sweep(time);
         }
-        self.disk.prepare().context("extend the log")?;
+        self.disk.prepare().context("cannot extend the log")?;
         if self.disk.wants_compaction() {
             let block = self.app.with(|e| e.compact());
-            self.disk.replace(&block).context("rewrite the log")?;
+            self.disk.replace(&block).context("cannot rewrite the log")?;
         }
         Ok(())
     }
@@ -259,7 +259,7 @@ impl Loop {
                     break;
                 }
                 Parsed::Bad(status) => {
-                    Reply::new(&mut conn.output, None, true).error(status, "The request could not be read.");
+                    Reply::new(&mut conn.output, None, true).error(status, "Invalid request.");
                     conn.last = true;
                 }
             }

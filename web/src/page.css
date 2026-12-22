@@ -51,4 +51,5 @@ ul:empty::before { content: attr(data-none); color: var(--soft); }
 ol { padding-left: 1.25rem; margin: .5rem 0 0; }
 ol li { margin-bottom: .6rem; }
 summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; text-decoration: underline; text-underline-offset: 3px; }
-code { font: .95em ui-monospace, monospace; }
+code, output { font: .95em ui-monospace, monospace; }
+output { font-weight: 600; }

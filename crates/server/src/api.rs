@@ -42,6 +42,13 @@ pub fn route(app: &mut App, r: &Request, re: &mut Reply) -> Next {
             Ok(seat) => return Next::Socket(seat),
             Err(refusal) => Err(refusal),
         },
+        // One icon for every website: finding theirs would tell the world who has accounts where.
+        ["icons", _, "icon.png"] => {
+            re.write(200, "image/svg+xml", &["cache-control: max-age=604800"], |out| {
+                out.raw(GLOBE);
+            });
+            Ok(())
+        }
         ["alive"] => {
             re.empty();
             Ok(())
@@ -136,6 +143,8 @@ struct Created<'a> {
     cipher: &'a serde_json::value::RawValue,
 }
 
+const GLOBE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#808080" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>"##;
+
 const EMPTY_LIST: &str = r#"{"object":"list","data":[],"continuationToken":null}"#;
 
 fn api(app: &mut App, r: &Request, rest: &[&str], re: &mut Reply) -> Answer {
@@ -204,6 +213,19 @@ fn api(app: &mut App, r: &Request, rest: &[&str], re: &mut Reply) -> Answer {
         }
         (Put, ["accounts", "avatar"]) => json(re, |out| account::set_profile(app, &c, r.body, true, out)),
         (Get, ["accounts", "keys"]) => json(re, |out| account::keys(app, &c, out)),
+        (Get, ["accounts", "code"]) => {
+            re.json(|out| account::show_code(app, &c, out));
+            Ok(())
+        }
+        (Post, ["accounts", "request-otp"]) => {
+            re.empty();
+            Ok(())
+        }
+        (Post, ["accounts", "verify-otp"]) => {
+            account::check_code(app, &c, r.body)?;
+            re.empty();
+            Ok(())
+        }
         (Delete, ["accounts"]) => {
             account::leave(app, &c)?;
             re.empty();
@@ -268,6 +290,8 @@ fn api(app: &mut App, r: &Request, rest: &[&str], re: &mut Reply) -> Answer {
             });
             Ok(())
         }
+        // apps offer these to everyone, so the refusal has to say why
+        (_, ["sends", ..]) => Err(Refusal(400, "Send is not supported.")),
         _ => Err(NOT_FOUND),
     }
 }
@@ -345,6 +369,9 @@ fn ciphers(app: &mut App, c: &Claims, r: &Request, rest: &[&str], re: &mut Reply
                 (Put, ["restore"]) => vault::mark(app, c, &[id], Mark::Restore)?,
                 (Put, ["archive"]) => vault::mark(app, c, &[id], Mark::Archive)?,
                 (Put, ["unarchive"]) => vault::mark(app, c, &[id], Mark::Unarchive)?,
+                (_, ["attachment", ..]) => {
+                    return Err(Refusal(400, "Attachments are not supported."));
+                }
                 (Delete, []) | (Post, ["delete"]) => {
                     vault::erase(app, c, &[id])?;
                     re.empty();
@@ -408,5 +435,6 @@ fn config(app: &App, out: &mut Vec<u8>) {
     out.raw(r#","api":"#).text(&format!("{o}/api")).raw(r#","identity":"#).text(&format!("{o}/identity"));
     out.raw(r#","notifications":"#).text(&format!("{o}/notifications")).raw(r#","sso":""}"#);
     out.raw(r#","push":{"pushTechnology":0,"vapidPublicKey":null},"communication":null"#);
-    out.raw(r#","featureStates":{"pm-19148-innovation-archive":true}}"#);
+    // the Health tab: weak, reused and leaked passwords, worked out in the app
+    out.raw(r#","featureStates":{"pm-35928-premium-user-health-reports":true}}"#);
 }
