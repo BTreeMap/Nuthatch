@@ -81,6 +81,8 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   await joe.choose("Wifi", "Favorite");
   await joe.reads("Item added to favorites");
   await joe.choose("Visa", "Clone");
+  // the app would save the form before it has filled it in
+  await page.waitForFunction(() => [...document.querySelectorAll("input")].some((i) => i.value === "Visa - Clone"));
   await joe.save("Item added");
   await joe.choose("Me", "Archive");
   await joe.answer("Archive");
@@ -137,8 +139,9 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   await page.locator("input[type=file]").setInputFiles(w.file("scan.pdf"));
   await joe.press("Upload");
   await joe.reads("Attachment saved");
-  await joe.reads("2.86 MB");
+  // the app leaves this screen by itself
   await joe.view("Shop");
+  await joe.reads("2.86 MB");
   await joe.press("Edit");
   await joe.fill("Username", "joe@example.org");
   await joe.save("Item saved");
