@@ -571,3 +571,16 @@ fn a_change_is_pushed_with_its_revision() {
         assert_eq!((time & 0x3_ffff_ffff) % 60, seconds);
     }
 }
+
+/// The name is in every token, and a request is refused when its head is too long.
+#[test]
+fn a_long_name_does_not_lock_the_account() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut a = App::login(&s, &key, 1);
+    let set = |a: &mut App, n| a.call("PUT", "/api/accounts/profile", json!({"name": "\u{1F511}".repeat(n)}));
+    set(&mut a, 50).ok();
+    assert_eq!(set(&mut a, 51).status, 400);
+    let mut a = App::login(&s, &key, 1);
+    assert_eq!(a.sync()["profile"]["name"], "\u{1F511}".repeat(50));
+}

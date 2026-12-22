@@ -15,6 +15,8 @@ use serde_json::value::RawValue;
 use std::borrow::Cow;
 
 const FAILED: Refusal = Refusal(400, "Passkey not accepted.");
+/// characters, as on Bitwarden's server
+const MAX_NAME: usize = 50;
 
 /// `Device::info` in the core.
 #[derive(Serialize, Deserialize)]
@@ -536,6 +538,10 @@ pub fn set_profile(app: &mut App, c: &Claims, body: &[u8], avatar: bool, out: &m
     if avatar {
         p.color = sent.avatar_color
     } else {
+        // every token holds it, and a request with a long token is refused
+        if sent.name.as_ref().is_some_and(|n| n.chars().count() > MAX_NAME) {
+            return Err(Refusal(400, "The name is longer than 50 characters."));
+        }
         p.name = sent.name.filter(|n| !n.is_empty())
     }
     let rev = app.act(c, Op::Profile { profile: p.bytes() })?;

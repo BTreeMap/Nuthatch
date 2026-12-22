@@ -275,6 +275,10 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
     });
     println!("{sent} requests, {taken} taken");
     assert!(taken * 10 > sent, "nearly all were refused at the door");
+    // whatever it stored, the account they came from can still be used
+    let sync = App::login(&s, &hand.lock().unwrap(), 200).call("GET", "/api/sync", Value::Null).ok();
+    // half a surrogate pair is valid JSON, but not a `Value`
+    serde_json::from_slice::<&serde_json::value::RawValue>(&sync.body).expect("the answer is JSON");
     b.reconnect(&s);
     assert_eq!(b.sync(), vault);
     s.kill();
