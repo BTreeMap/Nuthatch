@@ -62,7 +62,11 @@ impl Server {
 
     /// Starts a server process, and names its port. It may not listen yet.
     pub fn spawn(&self) -> (Child, u16) {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        // one the system never hands out: whoever asked it for a port at the same time could be taken for the server
+        let next =
+            || 10_000 + ((std::process::id() * 64 + NEXT.fetch_add(1, Ordering::Relaxed)) % 20_000) as u16;
+        let free = |port: &u16| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok();
+        let port = std::iter::repeat_with(next).find(free).unwrap();
         let child = Self::command(&self.database)
             .arg("serve")
             .env("NUTHATCH_LISTEN", format!("127.0.0.1:{port}"))

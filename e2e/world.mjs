@@ -51,12 +51,16 @@ export async function path(t, work) {
   }
 }
 
+/** A free port, from those the system never hands out: another program could be given one of its own at any time. */
 const free = async () => {
-  const s = net.createServer().listen(0, "127.0.0.1");
-  await once(s, "listening");
-  const { port } = s.address();
-  s.close();
-  return port;
+  for (;;) {
+    const port = 10_000 + Math.floor(Math.random() * 20_000);
+    const s = net.createServer().listen(port, "127.0.0.1");
+    const taken = await once(s, "listening").then(() => false, () => true);
+    if (taken) continue;
+    s.close();
+    return port;
+  }
 };
 
 async function start() {
