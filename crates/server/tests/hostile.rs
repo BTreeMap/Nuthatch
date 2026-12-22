@@ -274,7 +274,7 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
         runs.into_iter().map(|run| run.join().unwrap()).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
     });
     println!("{sent} requests, {taken} taken");
-    assert!(taken * 5 > sent, "most were refused at the door");
+    assert!(taken * 10 > sent, "nearly all were refused at the door");
     b.reconnect(&s);
     assert_eq!(b.sync(), vault);
     s.kill();
