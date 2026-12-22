@@ -8,27 +8,43 @@ This is an early version. Keep a copy of your passwords elsewhere.
 
 ## Installation
 
-Nuthatch needs Docker, a hostname, and a reverse proxy that terminates TLS and forwards WebSockets, such as Cloudflare Tunnel, Caddy or nginx. The server speaks plain HTTP/1.1 on port 8080.
+Nuthatch needs Docker, a hostname, and a reverse proxy that terminates TLS and forwards WebSockets, such as Cloudflare Tunnel, Caddy or nginx. The server speaks plain HTTP/1.1 on port 8080. The proxy also limits how large an attachment can be: nginx refuses requests over 1 MB unless `client_max_body_size` is raised, and Cloudflare refuses those over 100 MB on its free plan.
 
 ```bash
 export NUTHATCH_ORIGIN=https://vault.example.org
 export NUTHATCH_SERVER_SECRET=$(openssl rand -base64 33)   # keep a copy
 docker compose up -d --build
-docker compose exec nuthatch /nuthatch invite
+docker compose exec nuthatch /nuthatch invite joe@example.org
 ```
 
-The last command prints an invitation link for one account, valid for 7 days. Open it, enter an email address and create a passkey. The passkey provider must support the WebAuthn PRF extension; the page reports an error if it does not. Then add a second passkey from another provider. If every passkey is lost, the vault cannot be recovered.
+The last command prints a link that creates an account for that email address and works for 7 days. The server does not send it, so pass it on yourself. Whoever opens it creates a passkey, and the account is ready. The passkey provider must support the WebAuthn PRF extension, and the page says so if it does not. Add a second passkey from another provider right away: if you lose all your passkeys, nobody can open the vault again.
 
 Passkeys are bound to the hostname, so it cannot be changed later.
 
 | Variable | Description |
 |---|---|
 | `DATABASE_URL` | PostgreSQL 18 or later, as `postgres://user:password@host:5432/database` |
-| `NUTHATCH_ORIGIN` | Public URL |
-| `NUTHATCH_SERVER_SECRET` | At least 32 characters. Signs access tokens and invitations. Changing it invalidates open invitations and can sign apps out; stored data does not depend on it |
-| `NUTHATCH_LISTEN` | Listen address (default: `[::]:8080`) |
+| `NUTHATCH_ORIGIN` | The public URL |
+| `NUTHATCH_SERVER_SECRET` | At least 32 characters. The server signs sessions and invitations with it. If you change it, open invitations stop working and apps may have to sign in again. Stored data does not depend on it |
+| `NUTHATCH_ICONS` | Optional. Where apps get website icons (default: `https://icons.bitwarden.net`), or `off` |
+| `NUTHATCH_PUSH_ID`, `NUTHATCH_PUSH_KEY` | Optional. Installation ID and key from [bitwarden.com/host](https://bitwarden.com/host), for push to phones |
+| `NUTHATCH_LISTEN` | Optional. Listen address (default: `[::]:8080`) |
 
-All data is in one table, `nuthatch_log`. Back it up with `pg_dump`; the server can keep running:
+### Website icons
+
+Apps load website icons from Bitwarden's icon server unless you turn this off. That server learns the hostname of the website and the IP address of the device, and gets no account data. Local names such as `router.lan`, and names under the vault's own domain, are not sent to it. With `NUTHATCH_ICONS=off`, nothing is sent and every website has the same icon.
+
+### Push to phones
+
+Without push, a change appears on a phone at its next sync, which can take 30 minutes. Apple and Google deliver notifications to Bitwarden's apps only from Bitwarden, so Nuthatch passes them through Bitwarden's push relay, as Bitwarden's own self-hosted server does. Request an installation ID and key at [bitwarden.com/host](https://bitwarden.com/host), set the two variables and restart the server. Its log then says whether Bitwarden accepted them.
+
+The relay learns that something changed, when, and the random IDs of the user, the item and the device. It also gets the address that Apple or Google assigned to the phone. It gets no names, email addresses or vault contents. If the relay is unavailable, everything except push keeps working. Push works only with the apps from the App Store and Google Play. For an installation ID from the EU region, also set `NUTHATCH_PUSH_RELAY=https://api.bitwarden.eu` and `NUTHATCH_PUSH_IDENTITY=https://identity.bitwarden.eu`.
+
+This was tested against a stand-in for the relay, not yet with Bitwarden's relay and a phone.
+
+### Database and backup
+
+All data is in two tables: `nuthatch_log` for accounts and items, `nuthatch_file` for the contents of attachments. An attachment takes 1.02 times its size on disk. Back both up with `pg_dump`; the server can keep running:
 
 ```bash
 docker compose exec -T postgres pg_dump -U nuthatch -Fc nuthatch > nuthatch.dump
@@ -42,7 +58,7 @@ docker compose exec -T postgres pg_restore -U nuthatch -d nuthatch --clean --if-
 docker compose start nuthatch
 ```
 
-The connection to PostgreSQL is not encrypted, so keep the two on one host or a private network. Connect directly, not through a pooler. One server uses a database at a time. A second one waits and takes over when the first stops.
+The server opens two connections to PostgreSQL. They are not encrypted, so keep both programs on one host or a private network, and connect directly, not through a pooler. Only one server uses a database at a time. If you start a second one, it waits and takes over when the first stops.
 
 ## Connecting apps
 
@@ -59,19 +75,19 @@ If the proxy asks for a client certificate, the extension does not reach the ser
 | Chromium extension 2026.10.1 and 2026.10.2 | Tested on every change |
 | Chromium extension 2026.11.2 | The same tests pass |
 | Linux desktop app 2026.10.1 and 2026.10.4 | Tested on every change |
-| Android 2026.12.0 (F-Droid build) | Tested by hand in an emulator |
-| iOS 2026.12.0 | Not run. The app's code for reading responses accepts every response of this server |
+| Android 2026.12.0 (F-Droid build) | Tested by hand in an emulator, without push |
+| iOS 2026.12.0 | Not run. The app's code for reading responses and for sending attachments was compiled on Linux and works with this server |
 | Firefox and Safari extensions, macOS and Windows desktop apps | Not tested |
 
 Versions before 2026.10.1 are not supported.
 
 ## Features
 
-All item types, folders, archive, trash, import and export work. Changes show at once in open browser extensions and desktop apps. Phone apps show them at their next sync, because this server does not use the push services of Apple and Google. Accounts have Bitwarden's premium flag, which enables one-time codes and the health report in the apps. For the report, the app sends the first five characters of each password's SHA-1 hash to Have I Been Pwned.
+All item types, folders, attachments, archive, trash, import and export work. An attachment can have up to 100 MB. Changes appear at once in open browser extensions and desktop apps, and on phones if push is set up. Accounts have Bitwarden's premium flag, which enables one-time codes, the health report and the phishing blocker in the apps. For the report, the app sends the first five characters of each password's SHA-1 hash to Have I Been Pwned. For the blocker, the extension downloads a list of phishing sites from Bitwarden and compares addresses on the device.
 
-Exports ask for a verification code. The apps say it was emailed; the account page shows it instead. Items are deleted after 30 days in the trash.
+When you export a vault, the app asks for a verification code and says it was emailed. The account page shows the code instead. The server deletes items after 30 days in the trash.
 
-Organizations, Send, attachments, emergency access, single sign-on, website icons and the command-line app are not supported. The vault key cannot be changed yet. Send is hidden in the extension and desktop app. PIN unlock is hidden in the Chromium extension, where a passkey signs in again.
+Organizations, Send, emergency access, single sign-on and the command-line app are not supported. The vault key cannot be changed yet. Send is hidden in the extension and desktop app. PIN unlock is hidden in the Chromium extension, where a passkey signs in again.
 
 ## Verification
 
@@ -85,24 +101,24 @@ Verus proves the following about the code in [`crates/core`](crates/core/src):
 - An invitation creates one account.
 - Reading the log restores the state that was written, except for sign-in requests that were still pending.
 
-The proofs assume that Verus, the Rust compiler, Rust's standard library and the cryptography in [AWS-LC](https://github.com/aws/aws-lc) are correct. They do not cover PostgreSQL, the code around the core (HTTP, parsing of passkey responses, database access, the account page) or the apps. A compromised server could still withhold data, serve an old copy, or change the account page.
+The proofs assume that Verus, the Rust compiler, Rust's standard library, [AWS-LC](https://github.com/aws/aws-lc) and [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) are correct. They do not cover PostgreSQL, the code around the core (HTTP, parsing of passkey responses, database access, the account page) or the apps. A compromised server could still withhold data, serve an old copy, or change the account page.
 
 To check the proofs, put Verus `0.2026.12.06.d8ac11a` on your `PATH` and run `scripts/check.sh`. It also removes one rule at a time and confirms that a proof then fails.
 
 ## Performance
 
-The image is a 4 MB download. The server runs one thread and holds the vaults in memory: 6 MB in all when empty, 11 MB with 500 items. PostgreSQL has a change on disk before the app is told it is saved.
+The image is a 5 MB download. One thread serves all requests and holds the vaults in memory: 6 MB in all when empty, and 10 to 14 MB with 500 items. Attachments stay in the database and pass through in small pieces. PostgreSQL has a change on disk before the app is told it is saved.
 
 The table shows CPU time per request on a shared 2-core virtual machine, without PostgreSQL's own. The baseline makes the same system calls and commits, and does nothing else.
 
 | Request | Nuthatch | Baseline |
 |---|---|---|
-| Revision date | 9 µs | 6 µs |
-| Change an item | 43 µs | 32 µs |
-| Change an item, 64 clients at once | 12 µs | 8 µs |
-| Full sync of 500 items (580 KB) | 250 µs | 110 µs |
+| Revision date | 6 µs | 4 µs |
+| Change an item | 33 µs | 26 µs |
+| Change an item, 64 clients at once | 9 µs | 5 µs |
+| Full sync of 500 items (580 KB) | 214 µs | 81 µs |
 
-One change is saved in 0.16 ms, against 0.15 ms for the baseline.
+One change is saved in 0.12 ms, and in 0.11 ms by the baseline. On the same machine, without a network in between, a 105 MB attachment is saved in 0.5 s and fetched in 0.3 s.
 
 `cargo bench --target x86_64-unknown-linux-musl` runs these measurements, with `DATABASE_URL` set.
 

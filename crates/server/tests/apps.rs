@@ -25,8 +25,7 @@ fn join_sign_in_and_sync() {
 fn an_invitation_makes_one_account() {
     let s = Server::start();
     let mut http = Http::new(s.port);
-    let invite = s.invite();
-    let mut join = |email: &str, invite: &str| {
+    let mut join = |(invite, email): &(String, String)| {
         let body = json!({"invite": invite, "email": email}).to_string();
         let options = http.call("POST", "/api/join/options", &[], body.as_bytes());
         if options.status != 200 {
@@ -40,15 +39,42 @@ fn an_invitation_makes_one_account() {
         });
         http.call("POST", "/api/join", &[], body.to_string().as_bytes())
     };
-    join("a@example.org", &invite).ok();
-    assert_eq!(join("b@example.org", &invite).message(), "This invitation was already used.");
-    assert_eq!(
-        join("A@example.org", &s.invite()).message(),
-        "An account with this email address already exists."
-    );
-    let mut forged = invite.into_bytes();
+    let first = s.invite(" Joe+1@Example.org ");
+    assert_eq!(first.1, "joe+1@example.org");
+    // made in advance: a second link for one address is no second account
+    let second = s.invite("joe+1@example.org");
+    join(&first).ok();
+    for link in [&first, &second] {
+        let again = join(link);
+        assert_eq!((again.status, again.message().contains("already an account")), (403, true));
+    }
+    // it is good for its address only, and cannot be changed
+    let (invite, email) = s.invite("anna@example.org");
+    let mut forged = invite.clone().into_bytes();
     forged[20] ^= 1;
-    assert_eq!(join("c@example.org", std::str::from_utf8(&forged).unwrap()).status, 403);
+    for (invite, email) in [
+        (invite.clone(), "ben@example.org".to_owned()),
+        (invite.clone(), "Anna@example.org".to_owned()),
+        (invite.clone(), String::new()),
+        (String::from_utf8(forged).unwrap(), email.clone()),
+        (String::new(), email.clone()),
+    ] {
+        let refused = join(&(invite, email));
+        assert_eq!((refused.status, refused.message().contains("incomplete or has expired")), (403, true));
+    }
+    join(&(invite, email)).ok();
+    for bad in ["", "anna", "@example.org", "anna@", "an na@example.org", "anna@example.org\n"] {
+        let out = s.command_line(&["invite", bad]);
+        assert_eq!(
+            (out.status.success(), out.stdout.is_empty()),
+            (bad.ends_with('\n'), !bad.ends_with('\n')),
+            "{bad:?}"
+        );
+    }
+    let expired = s.command_line(&["invite", "ben@example.org", "0"]).stdout;
+    let link = String::from_utf8(expired).unwrap();
+    let invite = link.split("#invite=").nth(1).unwrap().split('&').next().unwrap().to_owned();
+    assert_eq!(join(&(invite, "ben@example.org".into())).status, 403);
 }
 
 #[test]
@@ -61,27 +87,27 @@ fn a_passkey_response_works_once_and_only_as_made() {
     let send = |http: &mut Http, body: &[u8]| http.call("POST", "/identity/connect/token", &[], body).status;
 
     let o = options(&mut http);
-    let body = login_body(&key, &o, &device_id(1));
+    let body = login_body(&key, &o, &device_id(1), "2");
     assert_eq!(send(&mut http, &body), 200);
     assert_eq!(send(&mut http, &body), 400, "replayed");
 
     let o = options(&mut http);
     key.flags = 1;
-    assert_eq!(send(&mut http, &login_body(&key, &o, &device_id(1))), 400, "user not verified");
+    assert_eq!(send(&mut http, &login_body(&key, &o, &device_id(1), "2")), 400, "user not verified");
     key.flags = 5;
     key.origin = "https://evil.example.org".into();
-    assert_eq!(send(&mut http, &login_body(&key, &o, &device_id(1))), 400, "another site");
+    assert_eq!(send(&mut http, &login_body(&key, &o, &device_id(1), "2")), 400, "another site");
     key.origin = "chrome-extension://nngceckbapebfimnlniiiahkandclblb".into();
     let mut o2 = o.clone();
     o2["options"]["rpId"] = json!("example.org");
-    assert_eq!(send(&mut http, &login_body(&key, &o2, &device_id(1))), 400, "another rp id");
+    assert_eq!(send(&mut http, &login_body(&key, &o2, &device_id(1), "2")), 400, "another rp id");
     let mut stranger = Passkey::new(key.user.clone());
     stranger.id = key.id.clone();
-    assert_eq!(send(&mut http, &login_body(&stranger, &o, &device_id(1))), 400, "another key");
+    assert_eq!(send(&mut http, &login_body(&stranger, &o, &device_id(1), "2")), 400, "another key");
     o2 = o.clone();
     o2["options"]["challenge"] = json!("AAAA");
-    assert_eq!(send(&mut http, &login_body(&key, &o2, &device_id(1))), 400, "not our challenge");
-    assert_eq!(send(&mut http, &login_body(&key, &o, &device_id(1))), 200, "the extension");
+    assert_eq!(send(&mut http, &login_body(&key, &o2, &device_id(1), "2")), 400, "not our challenge");
+    assert_eq!(send(&mut http, &login_body(&key, &o, &device_id(1), "2")), 200, "the extension");
 }
 
 #[test]
@@ -148,7 +174,10 @@ fn another_device_joins_by_approval() {
 
     // an approved device is no passkey
     let refused = phone.call("DELETE", "/api/accounts", Value::Null);
-    assert_eq!((refused.status, &*refused.message()), (400, "Delete the account on the account page."));
+    assert_eq!(
+        (refused.status, &*refused.message()),
+        (400, "You can delete your account only on the account page.")
+    );
 }
 
 #[test]
@@ -219,7 +248,7 @@ fn items_change_only_from_their_latest_revision() {
     };
     let after = a.call("PUT", &path, edit("2.two|x|y", &made)).ok().json();
     let late = b.call("PUT", &path, edit("2.three|x|y", &seen));
-    assert_eq!((late.status, late.message().contains("another device")), (400, true));
+    assert_eq!((late.status, late.message().contains("Another device changed this item")), (400, true));
     assert_eq!(b.get(&path)["name"], "2.two|x|y");
     assert!(after["revisionDate"].as_str() > made["revisionDate"].as_str());
     assert_eq!(after["creationDate"], made["creationDate"]);
@@ -330,7 +359,7 @@ fn an_app_is_told_what_to_leave_out() {
     let types = |device_type: &str, n: u32| -> Vec<Value> {
         let mut http = Http::new(s.port);
         let options = http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json();
-        let body = String::from_utf8(login_body(&key, &options, &device_id(n))).unwrap();
+        let body = String::from_utf8(login_body(&key, &options, &device_id(n), "2")).unwrap();
         let body = body.replace("deviceType=2&", &format!("deviceType={device_type}&"));
         let login = http.call("POST", "/identity/connect/token", &[], body.as_bytes()).ok().json();
         let sync = App::from(http, login, n).sync();
@@ -352,14 +381,39 @@ fn what_is_left_out_says_so() {
     let s = Server::start();
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
-    let made = app.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json();
-    let path = format!("/api/ciphers/{}/attachment/v2", made["id"].as_str().unwrap());
-    let refused = app.call("POST", &path, json!({"fileSize": 5}));
-    assert_eq!((refused.status, &*refused.message()), (400, "Attachments are not supported."));
     let refused = app.call("POST", "/api/sends", json!({"type": 0}));
-    assert_eq!((refused.status, &*refused.message()), (400, "Send is not supported."));
-    let icon = app.call("GET", "/icons/example.org/icon.png", Value::Null).ok();
-    assert!(icon.body.starts_with(b"<svg"));
+    assert_eq!((refused.status, &*refused.message()), (400, "This server does not support Send."));
+}
+
+#[test]
+fn icons_come_from_elsewhere_except_for_private_names() {
+    let mut s = Server::start();
+    let ask = |s: &Server, host: &str| {
+        let a = Http::new(s.port).call("GET", &format!("/icons/{host}/icon.png"), &[], b"");
+        let to = a.head.lines().find_map(|l| l.strip_prefix("location: ").map(str::to_owned));
+        assert_eq!(
+            (a.status, a.body.starts_with(b"<svg")),
+            if to.is_some() { (302, false) } else { (200, true) }
+        );
+        to
+    };
+    let globe = None::<String>;
+    assert_eq!(ask(&s, "GitHub.com").unwrap(), "https://icons.bitwarden.net/github.com/icon.png");
+    assert_eq!(ask(&s, "router.lan"), globe);
+    // its neighbour: the vault is at vault.example.org
+    assert_eq!(ask(&s, "nas.example.org"), globe);
+    for (icons, answer) in [
+        ("https://icons.example.net/", Some("https://icons.example.net/github.com/icon.png".to_owned())),
+        ("off", globe),
+    ] {
+        s.kill();
+        s.env = vec![("NUTHATCH_ICONS", icons.into())];
+        s.boot();
+        assert_eq!(ask(&s, "github.com"), answer);
+    }
+    s.kill();
+    s.env = vec![("NUTHATCH_ICONS", "icons.example.net".into())];
+    assert!(s.try_boot().unwrap_err().contains("NUTHATCH_ICONS must be a URL"));
 }
 
 #[test]
@@ -448,7 +502,8 @@ fn bad_tokens_and_large_bodies_are_refused() {
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
     let good = app.token.clone();
-    for i in [good.len() - 1, good.len() - 60, good.len() - 130] {
+    // in the last part: the server reads no other
+    for i in [good.len() - 1, good.len() - 60, good.len() - 110] {
         let mut t = good.clone().into_bytes();
         t[i] = if t[i] == b'A' { b'B' } else { b'A' };
         app.token = String::from_utf8(t).unwrap();
@@ -504,30 +559,6 @@ fn a_large_vault_reaches_a_slow_reader() {
         let sync = app.http.read().unwrap().ok().json();
         assert_eq!(sync["ciphers"].as_array().unwrap().len(), 3000);
     }
-}
-
-/// A device's socket for live updates.
-fn listen(s: &Server, app: &App) -> Http {
-    let mut socket = connect(s, &format!("hub?access_token={}", app.token));
-    greet(&mut socket);
-    socket
-}
-
-fn connect(s: &Server, hub: &str) -> Http {
-    use std::io::Write;
-    let mut socket = Http::new(s.port);
-    let hello =
-        "upgrade: websocket\r\nconnection: upgrade\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
-    let get = format!("GET /notifications/{hub} HTTP/1.1\r\n{hello}\r\n");
-    socket.stream.write_all(get.as_bytes()).unwrap();
-    assert_eq!(socket.read().unwrap().status, 101);
-    socket
-}
-
-/// SignalR's handshake as one masked frame; the mask is zero.
-fn greet(socket: &mut Http) {
-    use std::io::Write;
-    socket.stream.write_all(b"\x81\x83\0\0\0\0{}\x1e").unwrap();
 }
 
 /// It does nothing else while it waits, so a missed approval would leave it waiting.

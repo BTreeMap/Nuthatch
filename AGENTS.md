@@ -2,14 +2,14 @@
 
 Nuthatch = self-hosted Bitwarden server. Passkey only, personal vaults only. Rust core verified in Verus. Goal: rules that guard vault proved on code that runs.
 
-State: server, account page work. Tests run official Chromium extension and Linux desktop app. Tried by hand: Android. Not built: vault key rotation on page (core has it, proved), attachments. Not tried: iOS, Firefox, Safari, desktop on macOS and Windows.
+State: server, account page work. Tests run official Chromium extension and Linux desktop app. Tried by hand: Android. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too). Not tried: iOS, Firefox, Safari, desktop on macOS and Windows.
 
 ## Docs
 
 - README: users and operators, humanized prose, no implementation detail. This file: what next code change needs, caveman.
 - Docs and comments state current truth only. No history: no "was", "previously", "no longer", no decision dates, no story of how code got here. Git keeps history.
 - Line stays only while next change needs it. Settled or stale = delete. Change = edit line in place, never append correction.
-- Text a person sees (page, refusals, CLI, README) = plain, exact, short: what is so, then what to do. No comfort, no picture, no praise. One name per thing: passkey, account, vault, item, device, sign in. Refusals show inside apps: one sentence.
+- Text a person sees (page, refusals, CLI, log, README) = whole plain sentences, as said aloud to colleague: who does what, then what to do next. Name actor (server, app, provider, you). No clipped fragments except buttons, headings, field labels. No comfort, no picture, no praise, no dash. One name per thing: passkey, account, vault, item, attachment, device, sign in. Refusals show inside apps: two short sentences at most.
 - README never claims proof beyond what `scripts/check.sh` checks, nor app support beyond what ran.
 
 ## Principles
@@ -34,24 +34,26 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 
 ## 2. Stored data never breaks
 
-- PostgreSQL 18 or later, nothing else. One table, `nuthatch_log`: one row per block, `at` = its offset. Rows in order = the log: magic, blocks. Format in `engine.rs`, records in `wire.rs`. State lives in memory; table is read once, at start.
-- Permanent, add but never change: record tags and field order (`wire::fields`), first byte of item, `Head` layout, `KNOWN` order (`vault.rs`), public key first byte (`webauthn.rs`), field names of structs kept in `info`, `profile`, `keys`, `wrapped`.
+- PostgreSQL 18 or later, nothing else. `nuthatch_log` = state: one row per block, `at` = its offset. Rows in order = the log: magic, blocks. Format in `engine.rs`, records in `wire.rs`. State lives in memory; log is read once, at start.
+- Permanent, add but never change: record tags and field order (`wire::fields`), first byte of item, `Head` and `Entry` layout, `PART`, `KNOWN` order (`vault.rs`), public key first byte (`webauthn.rs`), field names of structs kept in `info`, `profile`, `keys`, `wrapped`.
 - Log holds deltas, not requests: code of `decide` may change, meaning of old delta may not.
 - Commit, then answer. Session sets `synchronous_commit = on` itself. Any database error = process ends: state is ahead of log. Restart waits for database.
 - One writer: session holds advisory lock as long as it serves. Second server waits for it, then reads log. Pooler breaks this: connect directly.
+- Attachment = entry in log (`file.rs`) plus contents in `nuthatch_file` (`parts.rs`), raw bytes, one part per page, second connection. Entry says whole only after all parts are in; parts go only after log without entry is saved. So crash leaves only parts nobody names: deleted at start. That connection does not wait for disk: log's next commit flushes all WAL before it.
+- App keeps answer to announcement (`attachment/v2`) as its copy of item. So item changes there; end of upload changes only entry. Item changed at end = app's next edit refused.
 - Any bytes that are no whole block at their offset = damage = refuse to start.
 - Snapshot replaces log in one transaction by `DELETE`, never `TRUNCATE`: a dump under way must see old rows.
 - Versions of one item never share a second, account revision rises with every change. Some apps cut revision to seconds, so core compares seconds.
 
 ## 3. Only passkey, device secret or approval makes session
 
-- One record per device. No session table. Token = 57 fixed bytes plus HMAC, third part of a JWT-shaped string; first two parts only for apps, server never reads them.
+- One record per device. No session table. Token = 57 fixed bytes plus 32-byte tag, third part of a JWT-shaped string; first two parts only for apps, server never reads them.
 - Token names user, device, epoch, expiry. Epoch bump clears devices and requests to join.
 - No password anywhere. Approved device signs in with password grant's wire shape; its password field holds access code only.
 - Adding, removing passkeys, rotation, deletion need passkey touch under two minutes old (`strong`). Approved device alone cannot.
 - Stored secrets and access codes are hashes, compared as hashes: plain `==` leaks nothing useful by time. Raw secret comparison = `Key::check`.
-- Request identity comes only from `App::claims`. Handlers see vault only through `State::session`. Never take user id from body or path.
-- Challenges and invitations = signed statements, never stored. Challenge works once: passkey remembers newest it answered. Invitation holds account id, so it makes one account.
+- Request identity comes only from `App::claims`, except link to one attachment: signed, 5 minutes, apps follow it without token. Handlers see vault only through `State::session`. Never take user id from body or path.
+- Challenges and invitations = signed statements, never stored. Challenge works once: passkey remembers newest it answered. Invitation holds account id and hash of email address, address itself stands next to it in link. Used invitation = account exists; no other record.
 - Unanswered requests to join live in memory only, at most 16 per user.
 
 ## 4. Proof covers code that runs
@@ -71,6 +73,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - Hide what server lacks: apps obey policies of an accepted organization and show it nowhere (`POLICY_HOLDER`). No PIN where passkey signs in; PIN stays where sign-in needs approval. Not hidden = 400 with one sentence, app shows it. Policy or flag needs run in each app it goes to.
 - Premium always on. `creationDate` stays old: young account = setup cards and extra requests.
 - Android opens vault after approval only when token answer has `Key`, and as trusted device would ask for approval after every lock: it gets `KeyConnectorOption` instead. Apps differ in case of request names: Bitwarden's server ignores it.
+- Android hides attachment whose `url` in item is null.
 - Export needs code that Bitwarden emails. Page shows it. Made from time and user, never stored; guards nothing on server.
 - Apps promise trash is emptied after 30 days: sync does it.
 - Store item members server does not own exactly as sent, unknown kinds too. Members apps expect though absent = `KNOWN`, sent as null.
@@ -82,25 +85,30 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 
 ## 6. Request costs little more than its system calls
 
-- One thread, one `epoll` loop (`net.rs`). Turn = read all, run all, start commit, send what may leave, then close dead sockets. No locks, channels, async runtime. Nothing blocks once serving.
+- One thread serves, one `epoll` loop (`net.rs`). Turn = read all, run all, start commit, send what may leave, then close dead sockets. No locks, async runtime. Nothing blocks once serving.
 - One commit at a time; changes made meanwhile share next one.
 - Answer waits only while its user has unsaved changes (`App::settled`): others cannot show in it, that is proved. `App::about` names user; unnamed = waits for everything. Same for live updates.
 - Bound = floor: bare loop with same bytes and same commit. `cargo bench` prints both. Judge change by `over` and `ratio`, on musl target.
 - Two builds: `NUTHATCH=<binary> cargo bench`, ABBA order, compare best and range.
+- File goes through in chunks of 32 parts, at most two in memory per connection. Next chunk is asked for only when app took last one.
 - Response body is written straight into connection's buffer, length patched after. One spare buffer kept by loop.
 - Work once per item at write, not per sync: item stored as ready JSON, cipher front = template.
 - Token check = one MAC, no JSON.
+- Phone push = own thread (`phone.rs`), work goes over bounded channel, never waited for, dropped when full. Only other thread there is.
 - Allocator = mimalloc, Microsoft's bindings, on every target.
 
 ## 7. Least code, least trust
 
-- Crypto = AWS-LC through `aws-lc-rs`, one module (`crypto.rs`), nothing else calls it. Exception: `postgres-protocol` signs in to database with its own. MAC and hash = SHA-384 family; SHA-256 and SHA-1 only where WebAuthn and WebSocket fix them.
+- Crypto in one module (`crypto.rs`). Hash, MAC, key derivation that only server reads = BLAKE3: tokens, challenges, invitations, links, export code, stored secrets, log blocks, page tags. Others fix it = theirs: SHA-256 (WebAuthn), SHA-1 (WebSocket). Signatures, randomness = AWS-LC. Exceptions: `postgres-protocol` signs in to database with its own; TLS to relay = rustls on AWS-LC, Mozilla roots, inside `ureq`.
+- Purpose string of `Key::derive` = permanent and unique.
 - `unsafe` forbidden in server crate.
-- Plain HTTP/1.1. TLS, client certificates = proxy's work: no TLS library, never trust what proxy checked. Proofs hold without it.
+- Incoming = plain HTTP/1.1. TLS, client certificates = proxy's work, never trust what proxy checked. Proofs hold without it.
 - First check problem exists, then simplest design. Prefer deleting to adding. One implementation per concern. Abstraction only for second real use.
 - Comments rare: only what code cannot say. Files small, single-purpose.
 - Dependencies latest stable. Official actions pinned to `v{major}`. Other CI downloads pinned by version and SHA-256.
-- No outbound requests. No organizations, Send, emergency access, SSO, website icons (one globe for all), admin web page. Operator work = CLI on host.
+- Icons = redirect to icon server (`icon.rs`): app fetches, server does not. Private names, and names next to vault's own, never leave: globe.
+- Only outbound requests = phone push to Bitwarden's relay, off unless ID and key are set. Relay gets ids, times, kind of change, phone's address: nothing more, ever. It keeps addresses, server does not. Be polite to it: one call per user and 5 seconds, back off up to an hour. Phone registers once a day (iOS) or a week (Android): refuse address when push is off, or turning it on later does nothing for a week.
+- No organizations, Send, emergency access, SSO, admin web page. Operator work = CLI on host.
 - Account page = plain HTML, CSS, two modules. No framework, no bundler. Bitwarden's `sdk-internal` unmodified, only there: server crates never depend on it.
 
 ## Licence
@@ -129,12 +137,13 @@ EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concur
 | `crates/core/src/state.rs` | State that runs, proved equal to model |
 | `crates/core/src/engine.rs` | State plus log: serve, seal block, snapshot, recover |
 | `crates/core/src/{wire,token,table}.rs` | Records, sealed statements, map |
-| `crates/core/src/{stdlib,crypto}.rs` | Trusted: std where `vstd` is silent; AWS-LC |
+| `crates/core/src/{stdlib,crypto}.rs` | Trusted: std where `vstd` is silent; AWS-LC and BLAKE3 |
 | `crates/server/src/net.rs` | Loop, connections, timeouts |
 | `crates/server/src/{http,hub,json,text}.rs` | HTTP, WebSocket and SignalR, JSON, ids and dates |
 | `crates/server/src/{api,account,vault,page}.rs` | Routes; accounts, sign-in, devices; items; page files |
-| `crates/server/src/{app,webauthn}.rs` | What handlers share; passkey responses |
-| `crates/server/src/{db,pg}.rs` | Log in PostgreSQL; its client |
+| `crates/server/src/{app,icon,phone,webauthn}.rs` | What handlers share; website icons; phone push; passkey responses |
+| `crates/server/src/{db,parts,pg}.rs` | Log and attachments in PostgreSQL; its client |
+| `crates/server/src/{file,form,transfer}.rs` | Attachments: entries; multipart body; one file through one connection |
 | `crates/server/tests` | Real binary over TCP, software passkey |
 | `web/src` | Account page; `vault.js` = keys, `page.js` = screens |
 | `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser |

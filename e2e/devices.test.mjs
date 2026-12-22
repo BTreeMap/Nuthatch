@@ -6,7 +6,7 @@ import { path } from "./world.mjs";
 test("several devices and people", (t) => path(t, async (w) => {
   const joe = await w.browser();
   await joe.provider();
-  await joe.join(w.invite(), "joe@example.org");
+  await joe.join(w.invite("joe@example.org"));
   await joe.chooseServer();
   await joe.signIn();
   await joe.add("Note", "Wifi");
@@ -49,7 +49,7 @@ test("several devices and people", (t) => path(t, async (w) => {
   await laptop.page.getByLabel(/Item name/).fill("Wifi at home");
   await laptop.save("Item saved");
   await joe.page.getByLabel(/Item name/).fill("Wifi upstairs");
-  await joe.save(/changed on another device/);
+  await joe.save(/Another device changed this item/);
   w.expect("400 PUT /api/ciphers/");
   await joe.lists(["Door code", "Wifi at home"]);
 
@@ -68,7 +68,7 @@ test("several devices and people", (t) => path(t, async (w) => {
   // someone else on the same server has a vault of their own
   const anna = await w.browser();
   await anna.provider();
-  await anna.join(w.invite(), "anna@example.org");
+  await anna.join(w.invite("anna@example.org"));
   await anna.chooseServer();
   await anna.signIn();
   await anna.reads("Your vault is empty");

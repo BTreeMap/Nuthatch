@@ -98,7 +98,15 @@ async function start() {
   await boot();
 
   // Everything else a browser may reach. No name but these resolves, so nothing here depends on the internet.
-  const sites = { "shop.example.com": shop, "api.pwnedpasswords.com": leaks };
+  const icons = [];
+  const sites = {
+    "shop.example.com": shop, "shop.example.net": shop, "api.pwnedpasswords.com": leaks, "assets.bitwarden.com": phish,
+    "icons.bitwarden.net": (q, r) => {
+      icons.push({ url: q.url, headers: q.headers });
+      r.setHeader("content-type", "image/png");
+      r.end(DOT);
+    },
+  };
   const others = http.createServer((q, r) => sites[q.headers.host](q, r)).listen(0, "127.0.0.1");
   await once(others, "listening");
 
@@ -115,7 +123,7 @@ async function start() {
       inner.on("data", (d) => {
         const status = d.toString("latin1").match(/^HTTP\/1\.1 (\d+)/)?.[1];
         if (!status) return;
-        const line = `${status} ${asked?.replace(/(token|code)=.*/i, "$1=...")}`;
+        const line = `${status} ${asked?.replace(/(token=|code=|files\/).*/i, "$1...")}`;
         journal.push(`${((Date.now() - t0) / 1000).toFixed(1)}s ${line}`);
         // where a website changes passwords is for the app to guess
         if (status >= 400 && !asked?.includes(" /icons/change-password-uri")) refused.push(line);
@@ -188,8 +196,8 @@ async function start() {
   }
 
   return {
-    journal, refused, contexts, file, boot, kill, browser, desktop,
-    invite: () => execFileSync(binary, ["invite"], { env }).toString().trim(),
+    journal, refused, icons, contexts, file, boot, kill, browser, desktop,
+    invite: (email) => execFileSync(binary, ["invite", email], { env }).toString().trim(),
     /** Refusals that must have come: takes them off the list. */
     expect: (line) => {
       const others = refused.filter((r) => !r.startsWith(line));
@@ -236,6 +244,20 @@ function leaks(q, r) {
   r.end(q.url === `/range/${hash.slice(0, 5)}` ? `${hash.slice(5)}:9` : `${"0".repeat(35)}:1`);
 }
 
+/** A picture, one pixel of 1x1. */
+const DOT = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+
+export const PHISH = "https://shop.example.net";
+/** Bitwarden's list of phishing sites, with one in it. */
+function phish(q, r) {
+  const list = `${PHISH}/login\n`;
+  const sha256 = createHash("sha256").update(list).digest("hex");
+  r.setHeader("access-control-allow-origin", "*");
+  r.end(q.url.endsWith("/manifest.json")
+    ? JSON.stringify({ full_list: { sha256, sorted_sha256: sha256 }, patches: [] })
+    : list);
+}
+
 const exact = (name) => ({ name, exact: typeof name === "string" });
 
 /** One person's browser: a tab, a passkey provider whose user always says yes, and the extension. */
@@ -269,9 +291,8 @@ class Browser {
     return new Browser(await opened, undefined, this.journal);
   }
 
-  async join(link, email) {
+  async join(link) {
     await this.page.goto(link);
-    await this.page.fill("#email", email);
     await this.press("Create passkey");
     await this.page.locator("#home").waitFor();
   }

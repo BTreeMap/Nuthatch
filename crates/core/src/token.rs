@@ -1,9 +1,9 @@
-//! Statements this server signs for itself: access tokens, challenges, invitations.
+//! Statements this server signs for itself: access tokens, challenges, invitations, links to files.
 //!
-//! One fixed layout, 57 bytes and a 48-byte tag, so checking one is a MAC and no parsing.
+//! One fixed layout, 57 bytes and a 32-byte tag, so checking one is a MAC and no parsing.
 
 #[cfg(verus_keep_ghost)]
-use crate::crypto::hmac384;
+use crate::crypto::tag_of;
 use crate::crypto::{Key, TAG};
 use crate::model::Claims;
 use vstd::bytes::*;
@@ -22,6 +22,8 @@ const CHALLENGE: u8 = 2;
 
 const INVITATION: u8 = 3;
 
+const LINK: u8 = 4;
+
 #[derive(Clone, Copy)]
 struct Fields {
     kind: u8,
@@ -38,7 +40,7 @@ spec fn body(f: Fields) -> Seq<u8> {
 }
 
 spec fn sealed(key: Seq<u8>, f: Fields) -> Seq<u8> {
-    body(f) + hmac384(key, body(f))
+    body(f) + tag_of(key, body(f))
 }
 
 fn seal(key: &Key, f: Fields) -> (out: Vec<u8>)
@@ -69,7 +71,7 @@ fn open(key: &Key, bytes: &[u8]) -> (r: Option<Fields>)
     ensures
         match r {
             Some(f) => bytes@ == sealed(key@, f),
-            None => forall|f: Fields| bytes@ != #[trigger] sealed(key@, f) || hmac384(key@, body(f)).len() != TAG,
+            None => forall|f: Fields| bytes@ != #[trigger] sealed(key@, f) || tag_of(key@, body(f)).len() != TAG,
         },
 {
     proof {
@@ -83,10 +85,10 @@ fn open(key: &Key, bytes: &[u8]) -> (r: Option<Fields>)
     let head = slice_subrange(bytes, 0, BODY);
     if !key.check(head, slice_subrange(bytes, BODY, SEALED)) {
         proof {
-            assert forall|f: Fields| bytes@ != #[trigger] sealed(key@, f) || hmac384(key@, body(f)).len() != TAG by {
-                if bytes@ == sealed(key@, f) && hmac384(key@, body(f)).len() == TAG {
+            assert forall|f: Fields| bytes@ != #[trigger] sealed(key@, f) || tag_of(key@, body(f)).len() != TAG by {
+                if bytes@ == sealed(key@, f) && tag_of(key@, body(f)).len() == TAG {
                     assert(head@ =~= body(f));
-                    assert(bytes@.subrange(BODY as int, SEALED as int) =~= hmac384(key@, body(f)));
+                    assert(bytes@.subrange(BODY as int, SEALED as int) =~= tag_of(key@, body(f)));
                 }
             }
         }
@@ -186,27 +188,54 @@ pub fn open_challenge(key: &Key, bytes: &[u8], who: u128) -> (issued: Option<u64
     }
 }
 
-pub closed spec fn invitation_bytes(key: Seq<u8>, uid: u128, until: u64) -> Seq<u8> {
-    sealed(key, Fields { kind: INVITATION, a: uid, b: 0, x: 0, y: until, z: 0 })
+pub closed spec fn invitation_bytes(key: Seq<u8>, uid: u128, email: u128, until: u64) -> Seq<u8> {
+    sealed(key, Fields { kind: INVITATION, a: uid, b: email, x: 0, y: until, z: 0 })
 }
 
-pub fn invitation(key: &Key, uid: u128, until: u64) -> (out: Vec<u8>)
+/// email: a hash of the address, which goes along in the clear
+pub fn invitation(key: &Key, uid: u128, email: u128, until: u64) -> (out: Vec<u8>)
     ensures
-        out@ == invitation_bytes(key@, uid, until),
+        out@ == invitation_bytes(key@, uid, email, until),
 {
-    seal(key, Fields { kind: INVITATION, a: uid, b: 0, x: 0, y: until, z: 0 })
+    seal(key, Fields { kind: INVITATION, a: uid, b: email, x: 0, y: until, z: 0 })
 }
 
-/// The account an invitation makes, and until when.
-pub fn open_invitation(key: &Key, bytes: &[u8]) -> (r: Option<(u128, u64)>)
+/// The account an invitation makes, for whom, and until when.
+pub fn open_invitation(key: &Key, bytes: &[u8]) -> (r: Option<(u128, u128, u64)>)
     ensures
         match r {
-            Some((uid, until)) => bytes@ == invitation_bytes(key@, uid, until),
+            Some((uid, email, until)) => bytes@ == invitation_bytes(key@, uid, email, until),
             None => true,
         },
 {
     match open(key, bytes) {
-        Some(f) if f.kind == INVITATION && f.b == 0 && f.x == 0 && f.z == 0 => Some((f.a, f.y)),
+        Some(f) if f.kind == INVITATION && f.x == 0 && f.z == 0 => Some((f.a, f.b, f.y)),
+        _ => None,
+    }
+}
+
+pub closed spec fn link_bytes(key: Seq<u8>, uid: u128, file: u128, until: u64) -> Seq<u8> {
+    sealed(key, Fields { kind: LINK, a: uid, b: file, x: 0, y: until, z: 0 })
+}
+
+/// Lets whoever holds it read one file: apps ask for it signed in, and follow it without their token.
+pub fn link(key: &Key, uid: u128, file: u128, until: u64) -> (out: Vec<u8>)
+    ensures
+        out@ == link_bytes(key@, uid, file, until),
+{
+    seal(key, Fields { kind: LINK, a: uid, b: file, x: 0, y: until, z: 0 })
+}
+
+/// Whose file, which, and until when.
+pub fn open_link(key: &Key, bytes: &[u8]) -> (r: Option<(u128, u128, u64)>)
+    ensures
+        match r {
+            Some((uid, file, until)) => bytes@ == link_bytes(key@, uid, file, until),
+            None => true,
+        },
+{
+    match open(key, bytes) {
+        Some(f) if f.kind == LINK && f.x == 0 && f.z == 0 => Some((f.a, f.b, f.y)),
         _ => None,
     }
 }

@@ -1,10 +1,10 @@
 //! The log in PostgreSQL: one row per block, one commit per batch. Trusted: that a commit is reported only once it
 //! will survive a power cut, and that the lock belongs to one session at a time.
 
-use crate::pg::{Pg, Target, passes};
+use crate::pg::{Pg, Refused, Target, passes};
 use anyhow::{Context, Result, anyhow, bail};
 use nuthatch_core::engine::{Block, Engine, MAGIC, restart};
-use std::os::fd::OwnedFd;
+use postgres_protocol::message::backend::Message;
 use std::time::Duration;
 
 /// Garbage worth rewriting the log for.
@@ -23,12 +23,10 @@ pub struct Db {
 }
 
 impl Db {
-    pub fn open(url: &str) -> Result<(Db, Engine)> {
-        let to = Target::parse(url)
-            .context("DATABASE_URL must have the form postgres://user:password@host:5432/database")?;
-        let mut pg = patient(&to)?;
+    pub fn open(to: &Target) -> Result<(Db, Engine)> {
+        let mut pg = patient(to)?;
         if pg.version < 18 {
-            bail!("PostgreSQL 18 or later is required, this is version {}", pg.version);
+            bail!("this server needs PostgreSQL 18 or later, and this is version {}", pg.version);
         }
         // Held as long as the session. No other server reads or writes the log meanwhile.
         const LOCK: i64 = i64::from_be_bytes(*b"nuthatch");
@@ -37,7 +35,7 @@ impl Db {
             pg.rows(&format!("SELECT pg_advisory_lock({LOCK})"))?;
         }
         if pg.rows("SELECT current_setting('fsync')")?[0][0][..] == *b"off" {
-            eprintln!("warning: fsync is off in PostgreSQL, so a power cut can lose or damage the data");
+            eprintln!("warning: fsync is off in PostgreSQL. A power cut can lose or damage the data");
         }
         pg.rows(
             "CREATE TABLE IF NOT EXISTS nuthatch_log \
@@ -57,7 +55,7 @@ impl Db {
         let log = rows.concat().concat();
         drop(rows);
         let engine = restart(&log).map_err(|at| match at {
-            0 => anyhow!("the table nuthatch_log in {to} has an unknown version"),
+            0 => anyhow!("this version of the server cannot read the table nuthatch_log in {to}"),
             _ => {
                 anyhow!("the table nuthatch_log in {to} is damaged at offset {at}. Restore it from a backup")
             }
@@ -66,16 +64,12 @@ impl Db {
         Ok((Db { pg, end: log.len() as u64, base, busy: false }, engine))
     }
 
-    pub fn fd(&self) -> &OwnedFd {
-        self.pg.fd()
+    pub fn pg(&self) -> &Pg {
+        &self.pg
     }
 
     pub fn busy(&self) -> bool {
         self.busy
-    }
-
-    pub fn blocked(&self) -> bool {
-        self.pg.blocked()
     }
 
     pub fn end(&self) -> u64 {
@@ -110,8 +104,15 @@ impl Db {
 
     /// Goes on when the socket is ready. True once the commit under way is done.
     pub fn saved(&mut self) -> Result<bool> {
-        self.pg.send()?;
-        let done = self.pg.committed()?;
+        self.pg.turn()?;
+        let mut done = false;
+        while let Some(message) = self.pg.come()? {
+            match message {
+                Message::ErrorResponse(e) => return Err(Refused::new(e.fields()).into()),
+                Message::ReadyForQuery(_) => done = true,
+                _ => {}
+            }
+        }
         if done && !std::mem::take(&mut self.busy) {
             bail!("PostgreSQL answered what it was not asked");
         }
@@ -120,7 +121,7 @@ impl Db {
 }
 
 /// Connects, however long PostgreSQL takes to start.
-fn patient(to: &Target) -> Result<Pg> {
+pub fn patient(to: &Target) -> Result<Pg> {
     let mut said = false;
     loop {
         match Pg::connect(to) {

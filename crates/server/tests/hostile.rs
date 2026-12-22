@@ -129,8 +129,9 @@ fn twisted(d: &mut Dice, body: &[u8]) -> Vec<u8> {
 }
 
 fn request(method: &str, path: &str, token: &str, body: &[u8]) -> Vec<u8> {
+    let kind = if body.starts_with(b"--") { "multipart/form-data; boundary=x" } else { "application/json" };
     let head = format!(
-        "{method} {path} HTTP/1.1\r\nhost: vault.example.org\r\nauthorization: Bearer {token}\r\ndevice-type: 2\r\ncontent-length: {}\r\n\r\n",
+        "{method} {path} HTTP/1.1\r\nhost: vault.example.org\r\nauthorization: Bearer {token}\r\ndevice-type: 2\r\ncontent-type: {kind}\r\ncontent-length: {}\r\n\r\n",
         body.len()
     );
     [head.as_bytes(), body].concat()
@@ -142,6 +143,15 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
     let seed: u64 = std::env::var("HOSTILE_SEED").map_or(std::process::id().into(), |s| s.parse().unwrap());
     println!("HOSTILE_SEED={seed}");
     let mut s = Server::start();
+    // with phones to tell, through a relay that is never there
+    s.kill();
+    s.env = vec![
+        ("NUTHATCH_PUSH_ID", device_id(1)),
+        ("NUTHATCH_PUSH_KEY", "key".into()),
+        ("NUTHATCH_PUSH_RELAY", "http://127.0.0.1:1".into()),
+        ("NUTHATCH_PUSH_IDENTITY", "http://127.0.0.1:1".into()),
+    ];
+    s.boot();
 
     // someone else, whose vault has to stay as it is
     let theirs = join(&s, "b@example.org");
@@ -149,19 +159,38 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
     for i in 0..20 {
         b.call("POST", "/api/ciphers", cipher(&format!("2.{i}|x|y"))).ok();
     }
+    let theirs_too = b.sync()["ciphers"][3]["id"].as_str().unwrap().to_owned();
+    let about = json!({"key": "2.k|e|y", "fileName": "2.f|n|m", "fileSize": 5});
+    let file = |data: &str| {
+        format!("--x\r\ncontent-disposition: form-data; name=\"data\"\r\n\r\n{data}\r\n--x--\r\n")
+            .into_bytes()
+    };
+    let attach = |app: &mut App, item: &str, data: Option<&str>| {
+        let path = format!("/api/ciphers/{item}/attachment/");
+        let made = app.call("POST", &format!("{path}v2"), about.clone()).ok().json();
+        let path = path + made["attachmentId"].as_str().unwrap();
+        if let Some(data) = data {
+            app.http.stream.write_all(&request("POST", &path, &app.token, &file(data))).unwrap();
+            app.http.read().unwrap().ok();
+        }
+        path
+    };
+    let kept = attach(&mut b, &theirs_too, Some("theirs"));
     let vault = b.sync();
 
     let key = join(&s, "a@example.org");
     let mut a = App::login(&s, &key, 1);
     let item =
         a.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json()["id"].as_str().unwrap().to_owned();
+    let (sent, awaited) = (attach(&mut a, &item, Some("mine")), attach(&mut a, &item, None));
+    let link = a.get(&sent)["url"].as_str().unwrap().strip_prefix(ORIGIN).unwrap().to_owned();
     let folder = a.call("POST", "/api/folders", json!({"name": "2.f|o|l"})).ok().json()["id"].clone();
     let folder = folder.as_str().unwrap();
     let mut http = Http::new(s.port);
     let options = http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json();
     let new = a.call("POST", "/api/webauthn/options", Value::Null).ok().json();
     let fresh = Passkey::new(key.user.clone());
-    let invite = s.invite();
+    let (invite, _) = s.invite("c@example.org");
     let knock = json!({"email": "a@example.org", "deviceIdentifier": device_id(7), "publicKey": "k", "accessCode": "c", "type": 0});
     let ids = json!({"ids": [item, b.sync()["ciphers"][0]["id"]], "folderId": folder});
     let import = json!({"ciphers": [cipher("2.a|b|c")], "folders": [{"name": "2.f|o|l"}], "folderRelationships": [{"key": 0, "value": 0}]});
@@ -192,7 +221,16 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
         ("PUT", c("/partial"), text(json!({"folderId": folder, "favorite": true}))),
         ("PUT", c("/delete"), vec![]),
         ("PUT", c("/restore"), vec![]),
-        ("POST", c("/attachment/v2"), text(json!({"fileSize": 5}))),
+        ("POST", c("/attachment/v2"), text(about.clone())),
+        ("POST", awaited.clone(), file("some\r\n--more")),
+        ("POST", kept.clone(), file("not theirs")),
+        ("GET", kept.clone(), vec![]),
+        ("DELETE", kept.clone(), vec![]),
+        ("GET", sent, vec![]),
+        ("DELETE", awaited, vec![]),
+        ("GET", link, vec![]),
+        ("GET", "/icons/github.com/icon.png".into(), vec![]),
+        ("PUT", format!("/api/devices/identifier/{}/token", device_id(1)), text(json!({"pushToken": "x"}))),
         ("PUT", "/api/ciphers/move".into(), text(ids.clone())),
         ("PUT", "/api/ciphers/archive".into(), text(ids.clone())),
         ("PUT", "/api/ciphers/restore".into(), text(ids.clone())),
@@ -217,7 +255,7 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
             ),
         ),
         ("POST", "/identity/connect/token".into(), refresh),
-        ("POST", "/identity/connect/token".into(), login_body(&key, &options, &device_id(2))),
+        ("POST", "/identity/connect/token".into(), login_body(&key, &options, &device_id(2), "2")),
         ("GET", format!("/notifications/hub?access_token={}", a.token), vec![]),
         ("GET", format!("/notifications/anonymous-hub?Token={}", device_id(9)), vec![]),
         ("GET", "/sdk.js?v=1".into(), vec![]),
@@ -281,6 +319,8 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
     serde_json::from_slice::<&serde_json::value::RawValue>(&sync.body).expect("the answer is JSON");
     b.reconnect(&s);
     assert_eq!(b.sync(), vault);
+    let link = b.get(&kept)["url"].as_str().unwrap().strip_prefix(ORIGIN).unwrap().to_owned();
+    assert_eq!(b.http.call("GET", &link, &[], b"").ok().body, b"theirs");
     s.kill();
     s.boot();
     b.reconnect(&s);

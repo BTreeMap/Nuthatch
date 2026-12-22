@@ -32,12 +32,12 @@ pub struct Push {
     /// goes to the device waiting on `id` instead of the user's devices
     pub guest: bool,
     /// goes to this device only
-    only: Option<u128>,
-    topic: Topic,
-    id: u128,
+    pub only: Option<u128>,
+    pub topic: Topic,
+    pub id: u128,
     /// device that caused it; it skips its own echo
-    by: Option<u128>,
-    at: u64,
+    pub by: Option<u128>,
+    pub at: u64,
 }
 
 impl Push {

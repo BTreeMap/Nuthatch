@@ -1,20 +1,21 @@
 //! Accounts, sign-in, devices, passkeys.
 
-use crate::app::{Answer, App, Keys, NOT_FOUND, Profile, Refusal, SIGNED_OUT, UNREADABLE, normal};
+use crate::app::{Answer, App, Keys, NOT_FOUND, Profile, Refusal, SIGNED_OUT, UNREADABLE};
 use crate::hub::{Push, Topic};
 use crate::json::Put;
-use crate::text::{b64, parse_uuid, put_b64, unb64, unb64_exact, uuid_text};
+use crate::text::{b64, parse_uuid, put_b64, unb64_exact, uuid_text};
 use crate::vault;
 use crate::webauthn::{Assertion, Registration};
 use nuthatch_core::crypto::{hash, random};
 use nuthatch_core::model::{ASK_LIFE, TOKEN_LIFE, TOUCH_LIFE};
 use nuthatch_core::state::{Ask, Asserted, Claims, Device, Op, Passkey, Req, Resp, User};
-use nuthatch_core::token::{access, challenge, invitation, open_invitation};
+use nuthatch_core::token::{SEALED, access, challenge, invitation, open_invitation};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::borrow::Cow;
 
-const FAILED: Refusal = Refusal(400, "Passkey not accepted.");
+const FAILED: Refusal = Refusal(400, "The server did not accept this passkey. Try again.");
 /// characters, as on Bitwarden's server
 const MAX_NAME: usize = 50;
 
@@ -61,9 +62,44 @@ fn info<'a, T: Deserialize<'a>>(b: &'a [u8]) -> T {
     serde_json::from_slice(b).expect("written by this server")
 }
 
-/// A link that makes one account. The account's id is in it, so using it twice cannot make two.
-pub fn invite(origin: &str, keys: &Keys, until: u64) -> String {
-    format!("{origin}/#invite={}", b64(&invitation(&keys.invitation, App::id(), until)))
+// Invitations
+
+/// One address, however it is typed.
+pub fn normal(email: &str) -> String {
+    email.trim().to_lowercase()
+}
+
+/// What an invitation signs of the address.
+fn digest(email: &str) -> u128 {
+    u128::from_be_bytes(*hash(email.as_bytes()).first_chunk().expect("a hash is longer"))
+}
+
+/// A link that makes one account: its id, its email address and an end, signed. Nothing is stored. A used link is one
+/// whose account exists. None: that is no address.
+pub fn invite(origin: &str, keys: &Keys, email: &str, until: u64) -> Option<String> {
+    let email = normal(email);
+    let (name, place) = email.split_once('@')?;
+    // it ends up in tokens and headers
+    let plain = email.len() <= 254 && !email.contains(|c: char| c.is_whitespace() || c.is_control());
+    (plain && !name.is_empty() && !place.is_empty()).then(|| {
+        let sealed = invitation(&keys.invitation, App::id(), digest(&email), until);
+        format!("{origin}/#invite={}&email={}", b64(&sealed), utf8_percent_encode(&email, NON_ALPHANUMERIC))
+    })
+}
+
+const UNINVITED: Refusal =
+    Refusal(403, "This invitation link is incomplete or has expired. Ask for a new one.");
+const USED: Refusal = Refusal(403, "There is already an account with this email address. Sign in instead.");
+
+/// The id and the end that an invitation for this address holds.
+fn invited(app: &App, invite: &str, email: &str) -> Answer<(u128, u64)> {
+    let (uid, signed, until) = unb64_exact::<SEALED>(invite.as_bytes())
+        .and_then(|sealed| open_invitation(&app.keys.invitation, &sealed))
+        .ok_or(UNINVITED)?;
+    if signed != digest(email) || app.now >= until {
+        return Err(UNINVITED);
+    }
+    if app.emails.contains_key(email) { Err(USED) } else { Ok((uid, until)) }
 }
 
 // Passkeys
@@ -153,7 +189,7 @@ pub fn add_passkey(app: &mut App, c: &Claims, body: &[u8]) -> Answer {
 
 pub fn drop_passkey(app: &mut App, c: &Claims, cred: u128) -> Answer {
     if app.user(c)?.passkeys.len() == 1 {
-        return Err(Refusal(400, "The last passkey cannot be removed."));
+        return Err(Refusal(400, "This is your last passkey. Add another one before you remove it."));
     }
     app.act(c, Op::DropPasskey { cred })?;
     app.pushes.push(Push::account(c.uid, Topic::SignedOut, 0, app.now));
@@ -161,17 +197,6 @@ pub fn drop_passkey(app: &mut App, c: &Claims, cred: u128) -> Answer {
 }
 
 // Joining
-
-const USED: Refusal = Refusal(403, "This invitation was already used.");
-
-fn invited(app: &App, invite: &str) -> Answer<(u128, u64)> {
-    match unb64(invite).and_then(|bytes| open_invitation(&app.keys.invitation, &bytes)) {
-        // the core decides again; this spares a person from making a passkey for nothing
-        Some((uid, _)) if app.emails.values().any(|id| *id == uid) => Err(USED),
-        Some((uid, until)) if app.now < until => Ok((uid, until)),
-        _ => Err(Refusal(403, "This invitation link is invalid or has expired.")),
-    }
-}
 
 #[derive(Deserialize)]
 struct JoinOptions<'a> {
@@ -183,24 +208,12 @@ struct JoinOptions<'a> {
 
 pub fn join_options(app: &App, body: &[u8], out: &mut Vec<u8>) -> Answer {
     let ask: JoinOptions = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
-    let (uid, _) = invited(app, &ask.invite)?;
-    creation_options(app, uid, &usable(app, &ask.email)?, &[], out);
+    let (uid, _) = invited(app, &ask.invite, &ask.email)?;
+    creation_options(app, uid, &ask.email, &[], out);
     // the page binds the account's keys to its id
     out.truncate(out.len() - 1);
     out.raw(r#","userId":"#).id(uid).raw("}");
     Ok(())
-}
-
-fn usable(app: &App, email: &str) -> Answer<String> {
-    let email = normal(email);
-    match email.split_once('@') {
-        Some((a, b)) if !a.is_empty() && !b.is_empty() && email.len() <= 254 => {}
-        _ => return Err(Refusal(400, "Enter a valid email address.")),
-    }
-    if app.emails.contains_key(&email) {
-        return Err(Refusal(400, "An account with this email address already exists."));
-    }
-    Ok(email)
 }
 
 #[derive(Deserialize)]
@@ -217,8 +230,8 @@ struct Join<'a> {
 
 pub fn join(app: &mut App, body: &[u8]) -> Answer {
     let join: Join = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
-    let (uid, until) = invited(app, &join.invite)?;
-    let email = usable(app, &join.email)?;
+    let (uid, until) = invited(app, &join.invite, &join.email)?;
+    let email = join.email.into_owned();
     Keyring::read(join.keys.get().as_bytes()).ok_or(UNREADABLE)?;
     let (cred, passkey) = new_passkey(app, &join.passkey, uid)?;
     let profile = Profile { email: email.clone(), name: None, color: None, created: app.now }.bytes();
@@ -380,9 +393,12 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
             (Req::Enter { uid, rq, code, device: device() }, None)
         }
         "password" => {
-            return Err(Refusal(400, "Passwords are not supported. Log in with passkey or with device."));
+            return Err(Refusal(
+                400,
+                "This server does not use passwords. Log in with a passkey or with another device.",
+            ));
         }
-        _ => return Err(Refusal(400, "This sign-in method is not supported.")),
+        _ => return Err(Refusal(400, "This server does not support this way to sign in.")),
     };
     let Resp::Token(c) = app.serve(request) else {
         return Err(if cred.is_some() { FAILED } else { NOT_APPROVED });
@@ -427,7 +443,10 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
     Ok(())
 }
 
-const NOT_APPROVED: Refusal = Refusal(400, "The sign-in request was not approved.");
+const NO_ACCOUNT: Refusal = Refusal(404, "No account on this server has this email address.");
+
+const NOT_APPROVED: Refusal =
+    Refusal(400, "This sign-in request was not approved. Start again and approve it on another device.");
 
 /// Three parts, like the token apps expect. They read the first two; this server reads only the third.
 fn put_token(app: &App, c: &Claims, client: &str, out: &mut Vec<u8>) {
@@ -462,7 +481,7 @@ fn put_token(app: &App, c: &Claims, client: &str, out: &mut Vec<u8>) {
         scope: ["api", "offline_access"],
         amr: ["Application"],
     };
-    put_b64(out, br#"{"alg":"HS384","typ":"JWT"}"#);
+    put_b64(out, br#"{"alg":"BLAKE3","typ":"JWT"}"#);
     out.push(b'.');
     put_b64(out, &bytes(&said));
     out.push(b'.');
@@ -541,7 +560,7 @@ pub fn set_profile(app: &mut App, c: &Claims, body: &[u8], avatar: bool, out: &m
     } else {
         // every token holds it, and a request with a long token is refused
         if sent.name.as_ref().is_some_and(|n| n.chars().count() > MAX_NAME) {
-            return Err(Refusal(400, "The name is longer than 50 characters."));
+            return Err(Refusal(400, "This name is too long. It can have up to 50 characters."));
         }
         p.name = sent.name.filter(|n| !n.is_empty())
     }
@@ -561,7 +580,7 @@ pub fn keys(app: &App, c: &Claims, out: &mut Vec<u8>) -> Answer {
 }
 
 pub fn sync(app: &mut App, c: &Claims, domains: bool, out: &mut Vec<u8>) -> Answer {
-    vault::empty_trash(app, c)?;
+    vault::tidy(app, c)?;
     app.synced(c.dev);
     let u = app.user(c)?;
     out.raw(r#"{"object":"sync","profile":"#);
@@ -613,7 +632,7 @@ pub fn check_code(app: &App, c: &Claims, body: &[u8]) -> Answer {
     if [turn, turn - 1].iter().any(|turn| code(app, c.uid, *turn) == sent.code.trim()) {
         return Ok(());
     }
-    Err(Refusal(400, "Wrong code. The account page shows the current one."))
+    Err(Refusal(400, "This is not the current code. You can find it on the account page."))
 }
 
 pub const DOMAINS: &str = r#"{"object":"domains","equivalentDomains":[],"globalEquivalentDomains":[]}"#;
@@ -622,10 +641,11 @@ pub fn leave(app: &mut App, c: &Claims) -> Answer {
     let email = Profile::of(app.user(c)?).email;
     app.act(c, Op::Leave).map_err(|e| match e.0 {
         // 403 would sign the app out without a word
-        403 => Refusal(400, "Delete the account on the account page."),
+        403 => Refusal(400, "You can delete your account only on the account page."),
         _ => e,
     })?;
     app.emails.remove(&email);
+    app.erased.push((c.uid, None));
     app.pushes.push(Push::account(c.uid, Topic::SignedOut, 0, app.now));
     Ok(())
 }
@@ -668,8 +688,50 @@ pub fn device(app: &App, c: &Claims, dev: u128, out: &mut Vec<u8>) -> Answer {
     Ok(())
 }
 
+/// Apps on Android and iOS, by the apps' numbers.
+fn is_phone(d: &Device) -> bool {
+    info::<DeviceInfo>(&d.info).r#type <= 1
+}
+
+/// Whether a phone other than the one that caused it is to hear of this. After everything was signed out there is no
+/// telling.
+pub fn concerns_phones(app: &App, push: &Push) -> bool {
+    if push.topic == Topic::SignedOut {
+        return true;
+    }
+    let users = app.engine().state().users();
+    let devices = users.iter().find(|(uid, _)| *uid == push.uid).map(|(_, u)| u.devices.pairs());
+    devices.unwrap_or_default().iter().any(|(dev, d)| Some(*dev) != push.by && is_phone(d))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Address {
+    push_token: String,
+}
+
+/// Where Apple or Google reaches this device. An app that is refused asks again when it starts next: so push works
+/// soon after it is turned on.
+pub fn set_address(app: &App, c: &Claims, body: &[u8]) -> Answer {
+    let sent: Address = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
+    let device = app.user(c)?.devices.get(c.dev).ok_or(NOT_FOUND)?;
+    let phones = app.phones.as_ref().filter(|_| is_phone(device)).ok_or(NOT_FOUND)?;
+    phones.register(c.uid, c.dev, info::<DeviceInfo>(&device.info).r#type, sent.push_token);
+    Ok(())
+}
+
+pub fn clear_address(app: &App, c: &Claims) {
+    if let Some(phones) = &app.phones {
+        phones.forget(c.uid, c.dev);
+    }
+}
+
 pub fn drop_device(app: &mut App, c: &Claims, dev: u128) -> Answer {
+    let phone = app.user(c)?.devices.get(dev).is_some_and(is_phone);
     app.act(c, Op::DropDevice { dev })?;
+    if let Some(phones) = app.phones.as_ref().filter(|_| phone) {
+        phones.forget(c.uid, dev);
+    }
     app.pushes.push(Push::device(c.uid, dev, Topic::SignedOut, app.now));
     Ok(())
 }
@@ -704,12 +766,15 @@ fn put_ask(app: &App, rq: u128, a: &Ask, out: &mut Vec<u8>) {
 
 pub fn knock(app: &mut App, device: u8, body: &[u8], out: &mut Vec<u8>) -> Answer {
     let k: Knock = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
-    let uid = *app.emails.get(&normal(&k.email)).ok_or(NOT_FOUND)?;
+    let uid = *app.emails.get(&normal(&k.email)).ok_or(NO_ACCOUNT)?;
     let dev = parse_uuid(&k.device_identifier).ok_or(UNREADABLE)?;
     let (rq, code) = (App::id(), hash(k.access_code.as_bytes()));
     let info = bytes(&AskInfo { key: k.public_key, r#type: device, created: app.now });
     if app.serve(Req::Knock { uid, rq, dev, code: code.clone(), info }) != Resp::Done {
-        return Err(Refusal(429, "Too many pending sign-in requests."));
+        return Err(Refusal(
+            429,
+            "Too many sign-in requests are waiting. Answer them, or try again in 15 minutes.",
+        ));
     }
     let now = app.now;
     app.asks.retain(|_, (_, until)| *until >= now);
@@ -755,7 +820,8 @@ pub fn answer(app: &mut App, c: &Claims, rq: u128, body: &[u8], out: &mut Vec<u8
     };
     ask(app, c, rq, out)?;
     let approved = key.is_some();
-    app.act(c, Op::Answer { rq, key }).map_err(|_| Refusal(400, "This sign-in request has expired."))?;
+    app.act(c, Op::Answer { rq, key })
+        .map_err(|_| Refusal(400, "This sign-in request has expired. Start again on the other device."))?;
     if approved {
         out.clear();
         ask(app, c, rq, out)?;

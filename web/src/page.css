@@ -21,12 +21,6 @@ header img { display: block; }
 h1 { font-size: 1.75rem; line-height: 1.2; letter-spacing: -.02em; margin: 0 0 .75rem; }
 h2 { font-size: 1rem; margin: 2.5rem 0 .5rem; }
 p { margin: 0 0 1.25rem; text-wrap: pretty; }
-label { display: block; font-weight: 600; margin-bottom: .35rem; }
-input {
-  width: 100%; padding: .7rem .8rem; font: inherit; color: inherit;
-  background: var(--ground); border: 1px solid var(--soft); border-radius: 8px;
-}
-.hint { color: var(--soft); font-size: .9rem; margin-top: .4rem; }
 button {
   min-height: 44px; padding: .6rem 1.1rem; font: inherit; font-weight: 600; cursor: pointer;
   color: var(--ground); background: var(--ink); border: 1px solid var(--ink); border-radius: 8px;

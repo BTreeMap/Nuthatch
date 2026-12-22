@@ -19,7 +19,7 @@ use std::time::Duration;
 pub mod pg;
 
 pub const ORIGIN: &str = "https://vault.example.org";
-const SECRET: &str = "a secret for tests only, 32 characters or more";
+pub const SECRET: &str = "a secret for tests only, 32 characters or more";
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -52,6 +52,8 @@ pub struct Server {
     process: Option<Process>,
     pub database: String,
     pub port: u16,
+    /// more variables for the process
+    pub env: Vec<(&'static str, String)>,
 }
 
 impl Server {
@@ -59,7 +61,7 @@ impl Server {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let database = format!("nuthatch_test_{}_{n}", std::process::id());
         self::database("postgres").rows(&format!("CREATE DATABASE {database}")).unwrap();
-        let mut s = Server { process: None, database, port: 0 };
+        let mut s = Server { process: None, database, port: 0, env: Vec::new() };
         s.boot();
         s
     }
@@ -80,6 +82,10 @@ impl Server {
             .arg("serve")
             // it takes a free port itself and says which
             .env("NUTHATCH_LISTEN", "127.0.0.1:0")
+            .envs(self.env.iter().cloned())
+            .env_remove("HTTPS_PROXY")
+            .env_remove("https_proxy")
+            .env_remove("ALL_PROXY")
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
@@ -136,9 +142,17 @@ impl Server {
         }
     }
 
-    pub fn invite(&self) -> String {
-        let out = Self::command(&self.database).arg("invite").output().unwrap();
-        String::from_utf8(out.stdout).unwrap().trim().split("#invite=").nth(1).unwrap().to_owned()
+    pub fn command_line(&self, args: &[&str]) -> std::process::Output {
+        Self::command(&self.database).args(args).output().unwrap()
+    }
+
+    /// What the page sends of a new link: the invitation and the address in it.
+    pub fn invite(&self, email: &str) -> (String, String) {
+        let out = self.command_line(&["invite", email]);
+        let said = String::from_utf8(out.stdout).unwrap();
+        let link = said.trim().strip_prefix(ORIGIN).and_then(|l| l.strip_prefix("/#")).unwrap();
+        let mut fields = form_urlencoded::parse(link.as_bytes()).map(|(_, value)| value.into_owned());
+        (fields.next().unwrap(), fields.next().unwrap())
     }
 
     /// Runs a statement in the server's database.
@@ -385,7 +399,7 @@ pub fn device_id(n: u32) -> String {
 /// Makes an account and gives its passkey.
 pub fn join(s: &Server, email: &str) -> Passkey {
     let mut http = Http::new(s.port);
-    let invite = s.invite();
+    let (invite, email) = s.invite(email);
     let body = json!({"invite": invite, "email": email}).to_string();
     let options = http.call("POST", "/api/join/options", &[], body.as_bytes()).ok().json();
     let key = Passkey::new(B64.decode(options["options"]["user"]["id"].as_str().unwrap()).unwrap());
@@ -397,12 +411,12 @@ pub fn join(s: &Server, email: &str) -> Passkey {
     key
 }
 
-pub fn login_body(key: &Passkey, options: &Value, device: &str) -> Vec<u8> {
+pub fn login_body(key: &Passkey, options: &Value, device: &str, kind: &str) -> Vec<u8> {
     form(&[
         ("grant_type", "webauthn"),
         ("scope", "api offline_access"),
         ("client_id", "browser"),
-        ("deviceType", "2"),
+        ("deviceType", kind),
         ("deviceIdentifier", device),
         ("deviceName", "chrome"),
         ("token", options["token"].as_str().unwrap()),
@@ -412,9 +426,14 @@ pub fn login_body(key: &Passkey, options: &Value, device: &str) -> Vec<u8> {
 
 impl App {
     pub fn login(s: &Server, key: &Passkey, n: u32) -> App {
+        App::login_as(s, key, n, "2")
+    }
+
+    /// kind: 0 is Android, 1 is iOS, 2 the extension for Chrome
+    pub fn login_as(s: &Server, key: &Passkey, n: u32, kind: &str) -> App {
         let mut http = Http::new(s.port);
         let options = http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json();
-        let body = login_body(key, &options, &device_id(n));
+        let body = login_body(key, &options, &device_id(n), kind);
         let login = http.call("POST", "/identity/connect/token", &[], &body).ok().json();
         App::from(http, login, n)
     }
@@ -461,4 +480,28 @@ pub fn cipher(name: &str) -> Value {
         "login": {"uris": [{"uri": "2.u|v|w", "match": null}], "username": "2.n|a|m", "password": "2.p|w|d", "totp": null},
         "fields": [], "passwordHistory": null, "lastKnownRevisionDate": null,
     })
+}
+
+/// A device's socket for live updates.
+pub fn listen(s: &Server, app: &App) -> Http {
+    let mut socket = connect(s, &format!("hub?access_token={}", app.token));
+    greet(&mut socket);
+    socket
+}
+
+pub fn connect(s: &Server, hub: &str) -> Http {
+    use std::io::Write;
+    let mut socket = Http::new(s.port);
+    let hello =
+        "upgrade: websocket\r\nconnection: upgrade\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+    let get = format!("GET /notifications/{hub} HTTP/1.1\r\n{hello}\r\n");
+    socket.stream.write_all(get.as_bytes()).unwrap();
+    assert_eq!(socket.read().unwrap().status, 101);
+    socket
+}
+
+/// SignalR's handshake as one masked frame; the mask is zero.
+pub fn greet(socket: &mut Http) {
+    use std::io::Write;
+    socket.stream.write_all(b"\x81\x83\0\0\0\0{}\x1e").unwrap();
 }

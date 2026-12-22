@@ -1,5 +1,6 @@
 // Keeping things: every kind of item, folders, archive, trash, search, health, import, export.
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { LEAKED, path } from "./world.mjs";
@@ -7,7 +8,7 @@ import { LEAKED, path } from "./world.mjs";
 test("a vault in daily use", (t) => path(t, async (w) => {
   const joe = await w.browser();
   await joe.provider();
-  await joe.join(w.invite(), "joe@example.org");
+  await joe.join(w.invite("joe@example.org"));
   await joe.chooseServer();
   await joe.signIn();
   await joe.reads("Your vault is empty");
@@ -127,15 +128,24 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   await joe.press("Scan my vault");
   await joe.reads("1 exposed password");
 
-  // what the server leaves out says so
+  // attachments: the file comes back as it was, and an edit right after the upload keeps it
+  const scan = randomBytes(3_000_000);
+  writeFileSync(w.file("scan.pdf"), scan);
   await joe.view("Shop");
   await joe.press("Edit");
   await page.getByText("Attachments").first().click();
-  writeFileSync(w.file("scan.txt"), "a scan");
-  await page.locator("input[type=file]").setInputFiles(w.file("scan.txt"));
+  await page.locator("input[type=file]").setInputFiles(w.file("scan.pdf"));
   await joe.press("Upload");
-  await joe.reads("Attachments are not supported.");
-  w.expect("400 POST /api/ciphers/");
+  await joe.reads("Attachment saved");
+  await joe.reads("2.86 MB");
+  await joe.view("Shop");
+  await joe.press("Edit");
+  await joe.fill("Username", "joe@example.org");
+  await joe.save("Item saved");
+  await joe.view("Shop");
+  const saved = page.waitForEvent("download");
+  await joe.press(/Download scan.pdf/);
+  assert.ok(readFileSync(await (await saved).path()).equals(scan), "the file is not the one that was attached");
 
   // out again: the app asks for a code, which the account page shows
   const app = await joe.window();

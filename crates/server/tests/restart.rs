@@ -2,8 +2,8 @@
 
 mod common;
 
-use aws_lc_rs::digest::{SHA384, digest};
 use common::*;
+use nuthatch_core::crypto::hash;
 use serde_json::{Value, json};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -88,7 +88,8 @@ fn everything_answered_survives_a_kill_while_writing() {
 fn everything_answered_survives_the_loss_of_the_database() {
     end_while_writing(|s| {
         s.sql("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'nuthatch' AND pid <> pg_backend_pid()");
-        assert!(s.ended().contains("cannot save changes"));
+        // which of its two connections it misses first is chance
+        assert!(s.ended().contains("cannot"));
     });
 }
 
@@ -139,7 +140,7 @@ fn damage_to_saved_data_stops_the_server() {
     fails(
         "UPDATE nuthatch_log SET block = 'something else' WHERE at = 0",
         "UPDATE nuthatch_log SET block = 'NUTHATCH log 1' || '\\x0a00'::bytea WHERE at = 0",
-        "has an unknown version",
+        "cannot read the table nuthatch_log",
     );
     s.boot();
     app.reconnect(&s);
@@ -220,8 +221,8 @@ fn edit_log(s: &Server, from: &[u8], to: &[u8]) -> usize {
             block[i..i + to.len()].copy_from_slice(to);
             edits += 1;
         }
-        let tag = digest(&SHA384, &block[48..]);
-        block[..48].copy_from_slice(tag.as_ref());
+        let tag = hash(&block[32..]);
+        block[..32].copy_from_slice(&tag);
         db.bind("put", &[&[&row[0]], &[&block]]).unwrap();
         db.sync().unwrap();
         db.finish().unwrap();
@@ -276,4 +277,30 @@ fn the_trash_is_emptied_after_30_days() {
         s.boot();
         app.reconnect(&s);
     }
+}
+
+#[test]
+fn a_file_that_never_comes_is_dropped_after_a_day() {
+    let mut s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    let item = app.call("POST", "/api/ciphers", cipher("2.a|x|y")).ok().json()["id"].clone();
+    let item = format!("/api/ciphers/{}", item.as_str().unwrap());
+    let mut announce = || {
+        let about = json!({"key": null, "fileName": "2.f|n|m", "fileSize": 5});
+        app.call("POST", &format!("{item}/attachment/v2"), about).ok().json()["attachmentId"].clone()
+    };
+    let (old, new) = (announce(), announce());
+    s.kill();
+    // its id, then when it was announced
+    let id = u128::from_str_radix(&old.as_str().unwrap().replace('-', ""), 16).unwrap().to_le_bytes();
+    let log = s.sql("SELECT block FROM nuthatch_log ORDER BY at").concat().concat();
+    let at = log.windows(16).position(|w| w == id).unwrap() + 16;
+    let since = u64::from_le_bytes(log[at..at + 8].try_into().unwrap());
+    let moved = |to: u64| [&id[..], &to.to_le_bytes()].concat();
+    assert_eq!(edit_log(&s, &moved(since), &moved(since - 86_400_001)), 1);
+    s.boot();
+    app.reconnect(&s);
+    let left = app.sync()["ciphers"][0]["attachments"].clone();
+    assert_eq!((left.as_array().unwrap().len(), &left[0]["id"]), (1, &new));
 }

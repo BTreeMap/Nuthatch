@@ -1,12 +1,13 @@
 // The desktop app: approved on the account page, in step with the extension, signed out from afar.
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { ORIGIN, path } from "./world.mjs";
 
 test("the desktop app", (t) => path(t, async (w) => {
   const joe = await w.browser();
   await joe.provider();
-  await joe.join(w.invite(), "joe@example.org");
+  await joe.join(w.invite("joe@example.org"));
   await joe.chooseServer();
   await joe.signIn();
   // the account page stays open in the first tab, which holds the passkey
@@ -47,6 +48,22 @@ test("the desktop app", (t) => path(t, async (w) => {
   await popup.add("Note", "Wifi");
   await popup.save("Item added");
   await desk.getByText("Wifi", { exact: true }).first().waitFor();
+
+  // also a file: it is there once it is whole, and is fetched
+  writeFileSync(w.file("plan.txt"), "a plan");
+  await popup.view("Wifi");
+  await popup.press("Edit");
+  await popup.page.getByText("Attachments").first().click();
+  await popup.page.locator("input[type=file]").setInputFiles(w.file("plan.txt"));
+  await popup.press("Upload");
+  await popup.reads("Attachment saved");
+  await desk.getByText("Wifi", { exact: true }).first().click();
+  await desk.evaluate(() => {
+    const make = URL.createObjectURL;
+    URL.createObjectURL = (file) => make.call(URL, (window.given = file));
+  });
+  await press(/Download plan.txt/);
+  await desk.waitForFunction(async () => (await window.given?.text()) === "a plan");
 
   // signed out from the account page, it forgets the vault at once, by ending its own window
   const gone = desk.waitForEvent("crash");

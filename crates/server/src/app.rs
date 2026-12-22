@@ -1,6 +1,7 @@
 //! What the loop holds between requests, and how handlers reach the core.
 
 use crate::hub::Push;
+use crate::phone::Phones;
 use crate::text;
 use crate::webauthn::Site;
 use nuthatch_core::crypto::{Key, random};
@@ -15,6 +16,9 @@ pub struct App {
     engine: Option<Engine>,
     pub keys: Keys,
     pub site: Site,
+    /// address of the server that has pictures of websites
+    pub icons: Option<String>,
+    pub phones: Option<Phones>,
     /// milliseconds, read once per turn of the loop
     pub now: u64,
     /// lookups the core does not need, rebuilt at start
@@ -22,6 +26,8 @@ pub struct App {
     /// request to join, its account, its end
     pub asks: HashMap<u128, (u128, u64)>,
     pub pushes: Vec<Push>,
+    /// owners and files whose contents are to go; without a file, all of the owner's
+    pub erased: Vec<(u128, Option<u128>)>,
     /// devices that just signed in, and when each was last given something to open its vault with
     arriving: HashMap<u128, u64>,
     /// Whom the request at hand is about, once known. Answers show nothing of other users: that is proved.
@@ -39,15 +45,17 @@ pub struct Keys {
     pub challenge: Key,
     pub invitation: Key,
     pub code: Key,
+    pub link: Key,
 }
 
 impl Keys {
     pub fn new(secret: &[u8]) -> Keys {
         Keys {
-            access: Key::derive(secret, b"access"),
-            challenge: Key::derive(secret, b"challenge"),
-            invitation: Key::derive(secret, b"invitation"),
-            code: Key::derive(secret, b"code"),
+            access: Key::derive(secret, "nuthatch 2026-12-22 access tokens"),
+            challenge: Key::derive(secret, "nuthatch 2026-12-22 passkey challenges"),
+            invitation: Key::derive(secret, "nuthatch 2026-12-22 invitations"),
+            code: Key::derive(secret, "nuthatch 2026-12-22 export codes"),
+            link: Key::derive(secret, "nuthatch 2026-12-22 links to files"),
         }
     }
 }
@@ -71,24 +79,21 @@ impl Profile {
     }
 }
 
-/// One address, however it is typed.
-pub fn normal(email: &str) -> String {
-    email.trim().to_lowercase()
-}
-
 /// Refused, with the status and the words the app shows.
 pub struct Refusal(pub u16, pub &'static str);
 
 pub type Answer<T = ()> = Result<T, Refusal>;
 
-pub const NOT_FOUND: Refusal = Refusal(404, "Not found.");
-pub const UNREADABLE: Refusal = Refusal(400, "Invalid request.");
-pub const SIGNED_OUT: Refusal = Refusal(401, "Sign in again.");
-pub const STALE: Refusal = Refusal(400, "This item was changed on another device. Sync and try again.");
+pub const NOT_FOUND: Refusal = Refusal(404, "The server could not find this. Sync and try again.");
+pub const UNREADABLE: Refusal =
+    Refusal(400, "The server could not read this request. It may not support this version of the app.");
+pub const SIGNED_OUT: Refusal = Refusal(401, "You are signed out. Sign in again.");
+pub const STALE: Refusal = Refusal(400, "Another device changed this item. Sync and try again.");
 /// Milliseconds an app needs to take in its vault.
 const ARRIVAL: u64 = 3000;
 
-pub const NEEDS_TOUCH: Refusal = Refusal(403, "This needs a passkey sign-in within the last two minutes.");
+pub const NEEDS_TOUCH: Refusal =
+    Refusal(403, "Sign in with your passkey again, then repeat this within two minutes.");
 
 impl App {
     pub fn new(engine: Engine, secret: &[u8], site: Site) -> App {
@@ -97,10 +102,13 @@ impl App {
             engine: Some(engine),
             keys: Keys::new(secret),
             site,
+            icons: None,
+            phones: None,
             now: 0,
             emails,
             asks: HashMap::new(),
             pushes: Vec::new(),
+            erased: Vec::new(),
             arriving: HashMap::new(),
             about: None,
             batch: 1,

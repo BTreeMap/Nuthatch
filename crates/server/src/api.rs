@@ -2,9 +2,12 @@
 
 use crate::account;
 use crate::app::{Answer, App, NOT_FOUND, Refusal, UNREADABLE};
+use crate::file;
 use crate::http::{Method, Reply, Request};
 use crate::hub::Seat;
+use crate::icon;
 use crate::json::Put;
+use crate::parts::Name;
 use crate::text::parse_uuid;
 use crate::vault::{self, Mark};
 use nuthatch_core::state::Claims;
@@ -22,6 +25,23 @@ pub enum Next {
     Done,
     /// the connection becomes a WebSocket
     Socket(Seat),
+    /// a file of this size
+    File(Name, u64),
+}
+
+/// A form with a file, before its body: whose, on which item, and which.
+pub fn upload(app: &mut App, r: &Request) -> Answer<(Claims, u128, u128)> {
+    let c = app.claims(r.headers.token)?;
+    app.about = Some(c.uid);
+    app.user(&c)?;
+    let ids = r.path.strip_prefix("/api/ciphers/").and_then(|path| path.split_once("/attachment/"));
+    match ids.map(|(cipher, file)| (parse_uuid(cipher), parse_uuid(file))) {
+        Some((Some(cipher), Some(file))) if r.method == Method::Post => {
+            file::awaited(app, &c, cipher, file)?;
+            Ok((c, cipher, file))
+        }
+        _ => Err(NOT_FOUND),
+    }
 }
 
 pub fn route(app: &mut App, r: &Request, re: &mut Reply) -> Next {
@@ -42,11 +62,12 @@ pub fn route(app: &mut App, r: &Request, re: &mut Reply) -> Next {
             Ok(seat) => return Next::Socket(seat),
             Err(refusal) => Err(refusal),
         },
-        // One icon for every website: finding theirs would tell the world who has accounts where.
-        ["icons", _, "icon.png"] => {
-            re.write(200, "image/svg+xml", &["cache-control: max-age=604800"], |out| {
-                out.raw(GLOBE);
-            });
+        ["files", link] if r.method == Method::Get => match file::follow(app, link) {
+            Ok((name, size)) => return Next::File(name, size),
+            Err(refusal) => Err(refusal),
+        },
+        ["icons", host, "icon.png"] => {
+            icon::show(app, host, re);
             Ok(())
         }
         ["alive"] => {
@@ -144,8 +165,6 @@ struct Created<'a> {
     #[serde(borrow, alias = "Cipher")]
     cipher: &'a serde_json::value::RawValue,
 }
-
-const GLOBE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#808080" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>"##;
 
 const EMPTY_LIST: &str = r#"{"object":"list","data":[],"continuationToken":null}"#;
 
@@ -268,8 +287,18 @@ fn api(app: &mut App, r: &Request, rest: &[&str], re: &mut Reply) -> Answer {
             let dev = parse_uuid(id).ok_or(NOT_FOUND)?;
             json(re, |out| account::device(app, &c, dev, out))
         }
-        // push tokens: this server sends nothing through Apple, Google or Bitwarden
-        (Put | Post, ["devices", "identifier", _, "token" | "clear-token" | "web-push-auth"]) => {
+        (Put | Post, ["devices", "identifier", _, "token"]) => {
+            account::set_address(app, &c, r.body)?;
+            re.empty();
+            Ok(())
+        }
+        (Put | Post, ["devices", "identifier", _, "clear-token"]) => {
+            account::clear_address(app, &c);
+            re.empty();
+            Ok(())
+        }
+        // browsers hear through their socket
+        (Put | Post, ["devices", "identifier", _, "web-push-auth"]) => {
             re.empty();
             Ok(())
         }
@@ -294,7 +323,7 @@ fn api(app: &mut App, r: &Request, rest: &[&str], re: &mut Reply) -> Answer {
             Ok(())
         }
         // apps offer these to everyone, so the refusal has to say why
-        (_, ["sends", ..]) => Err(Refusal(400, "Send is not supported.")),
+        (_, ["sends", ..]) => Err(Refusal(400, "This server does not support Send.")),
         _ => Err(NOT_FOUND),
     }
 }
@@ -311,7 +340,8 @@ fn ciphers(app: &mut App, c: &Claims, r: &Request, rest: &[&str], re: &mut Reply
         (Get, []) => {
             return json(re, |out| {
                 out.raw(r#"{"object":"list","continuationToken":null,"data":"#);
-                vault::put_ciphers(out, vault::ciphers(app.user(c)?));
+                let u = app.user(c)?;
+                vault::put_ciphers(out, u, vault::ciphers(u));
                 out.raw("}");
                 Ok(())
             });
@@ -344,9 +374,9 @@ fn ciphers(app: &mut App, c: &Claims, r: &Request, rest: &[&str], re: &mut Reply
             )?;
             return json(re, |out| {
                 out.raw(r#"{"object":"list","continuationToken":null,"data":"#);
-                let items = &app.user(c)?.items;
-                let found = ids.iter().filter_map(|id| Some((*id, items.get(*id)?)));
-                vault::put_ciphers(out, found);
+                let u = app.user(c)?;
+                let found = ids.iter().filter_map(|id| Some((*id, u.items.get(*id)?)));
+                vault::put_ciphers(out, u, found);
                 out.raw("}");
                 Ok(())
             });
@@ -372,9 +402,7 @@ fn ciphers(app: &mut App, c: &Claims, r: &Request, rest: &[&str], re: &mut Reply
                 (Put, ["restore"]) => vault::mark(app, c, &[id], Mark::Restore)?,
                 (Put, ["archive"]) => vault::mark(app, c, &[id], Mark::Archive)?,
                 (Put, ["unarchive"]) => vault::mark(app, c, &[id], Mark::Unarchive)?,
-                (_, ["attachment", ..]) => {
-                    return Err(Refusal(400, "Attachments are not supported."));
-                }
+                (_, ["attachment", rest @ ..]) => return attachment(app, c, id, r, rest, re),
                 (Delete, []) | (Post, ["delete"]) => {
                     vault::erase(app, c, &[id])?;
                     re.empty();
@@ -392,6 +420,30 @@ fn ciphers(app: &mut App, c: &Claims, r: &Request, rest: &[&str], re: &mut Reply
             re.empty();
             Ok(())
         }
+    }
+}
+
+/// The contents come and go outside this: `upload`, and `file::follow`.
+fn attachment(app: &mut App, c: &Claims, cipher: u128, r: &Request, rest: &[&str], re: &mut Reply) -> Answer {
+    use Method::{Delete, Get, Post};
+
+    let file = |id: &str| parse_uuid(id).ok_or(NOT_FOUND);
+    match (r.method, rest) {
+        (Post, ["v2"]) => {
+            let file = file::add(app, c, cipher, r.body)?;
+            json(re, |out| file::show_new(app, c, cipher, file, out))
+        }
+        (Get, [id]) => json(re, |out| file::show(app, c, cipher, file(id)?, out)),
+        (Delete, [id]) | (Post, [id, "delete"]) => {
+            file::remove(app, c, cipher, file(id)?)?;
+            json(re, |out| {
+                out.raw(r#"{"object":"deleteAttachment","cipher":"#);
+                vault::show(app, c, cipher, out)?;
+                out.raw("}");
+                Ok(())
+            })
+        }
+        _ => Err(NOT_FOUND),
     }
 }
 
@@ -438,6 +490,7 @@ fn config(app: &App, out: &mut Vec<u8>) {
     out.raw(r#","api":"#).text(&format!("{o}/api")).raw(r#","identity":"#).text(&format!("{o}/identity"));
     out.raw(r#","notifications":"#).text(&format!("{o}/notifications")).raw(r#","sso":""}"#);
     out.raw(r#","push":{"pushTechnology":0,"vapidPublicKey":null},"communication":null"#);
-    // the Health tab: weak, reused and leaked passwords, worked out in the app
-    out.raw(r#","featureStates":{"pm-35928-premium-user-health-reports":true}}"#);
+    // the Health tab: weak, reused and leaked passwords, worked out in the app; and the phishing blocker, whose list
+    // the extension gets from Bitwarden
+    out.raw(r#","featureStates":{"pm-35928-premium-user-health-reports":true,"phishing-detection":true}}"#);
 }

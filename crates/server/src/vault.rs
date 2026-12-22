@@ -1,9 +1,10 @@
-//! Items: ciphers and folders.
+//! Items: ciphers and folders. Files attached to ciphers are items too, in `file.rs`.
 //!
 //! The core stores each as bytes it never reads. A cipher is a fixed head the server owns, then the
 //! members the app sent, untouched: kinds of cipher this server has never heard of work.
 
 use crate::app::{Answer, App, NOT_FOUND, Refusal, STALE, UNREADABLE};
+use crate::file::{self, Files};
 use crate::hub::{Push, Topic};
 use crate::json::{Members, Put};
 use crate::text::{date, parse_date, parse_uuid, uuid};
@@ -12,8 +13,9 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 /// first byte of a stored item: never change
-const CIPHER: u8 = 1;
+pub const CIPHER: u8 = 1;
 const FOLDER: u8 = 2;
+pub const FILE: u8 = 3;
 
 /// Members apps expect even when absent. Order is the stored bit: add at the end, never change.
 const KNOWN: [&str; 16] = [
@@ -60,14 +62,17 @@ const OWNED: [&str; 19] = [
 
 /// What the server knows about a cipher. Stored little-endian in this order after the kind.
 #[derive(Clone, Copy, Default)]
-struct Head {
+pub struct Head {
     created: u64,
     /// zero: not in the trash
     deleted: u64,
     archived: u64,
     /// zero: none
     folder: u128,
+    /// first bit of its byte
     favorite: bool,
+    /// second bit: some are attached
+    pub files: bool,
     /// members of `KNOWN` present
     known: u32,
 }
@@ -83,14 +88,15 @@ impl Head {
             deleted: word(9),
             archived: word(17),
             folder: u128::from_le_bytes(b[25..41].try_into().expect("sixteen bytes")),
-            favorite: b[41] == 1,
+            favorite: b[41] & 1 != 0,
+            files: b[41] & 2 != 0,
             known: u32::from_le_bytes(b[42..46].try_into().expect("four bytes")),
         })
     }
 
     /// What decides the length and the text of a cipher's front, but for ids and dates of fixed length.
-    fn shape(&self) -> (u64, u64, bool, bool, u32) {
-        (self.deleted, self.archived, self.folder == 0, self.favorite, self.known)
+    fn shape(&self) -> (u64, u64, bool, bool, bool, u32) {
+        (self.deleted, self.archived, self.folder == 0, self.favorite, self.files, self.known)
     }
 
     fn bytes(&self) -> [u8; HEAD] {
@@ -100,7 +106,7 @@ impl Head {
         b[9..17].copy_from_slice(&self.deleted.to_le_bytes());
         b[17..25].copy_from_slice(&self.archived.to_le_bytes());
         b[25..41].copy_from_slice(&self.folder.to_le_bytes());
-        b[41] = u8::from(self.favorite);
+        b[41] = u8::from(self.favorite) | u8::from(self.files) << 1;
         b[42..46].copy_from_slice(&self.known.to_le_bytes());
         b
     }
@@ -114,7 +120,7 @@ pub struct Sent {
     base: Option<u64>,
 }
 
-fn string(v: &RawValue) -> Option<&str> {
+pub fn string(v: &RawValue) -> Option<&str> {
     serde_json::from_str(v.get()).ok()
 }
 
@@ -128,7 +134,7 @@ impl Sent {
                 match name {
                     _ if null => {}
                     "organizationId" => {
-                        return Err(Refusal(400, "Organizations are not supported."));
+                        return Err(Refusal(400, "This server does not support organizations."));
                     }
                     "folderId" => sent.head.folder = string(value).and_then(parse_uuid).ok_or(UNREADABLE)?,
                     "favorite" => sent.head.favorite = value.get() == "true",
@@ -171,13 +177,19 @@ const FOLDER_ID: usize = CREATION + 24 + r#"","folderId":""#.len();
 
 /// What goes before the members an app sent. Most items of a vault share all of it but ids and dates, so the last
 /// one is kept, and those are written over.
-#[derive(Default)]
-struct Front {
+struct Front<'a> {
+    user: &'a User,
+    /// gathered for the first item that has some
+    files: Option<Files<'a>>,
     head: Head,
     text: Vec<u8>,
 }
 
-impl Front {
+impl<'a> Front<'a> {
+    fn new(user: &'a User) -> Front<'a> {
+        Front { user, files: None, head: Head::default(), text: Vec::new() }
+    }
+
     fn put(&mut self, out: &mut Vec<u8>, id: u128, item: &Item) {
         let Some(head) = Head::of(&item.blob) else { return };
         if self.text.is_empty() || head.shape() != self.head.shape() {
@@ -191,6 +203,11 @@ impl Front {
             over(FOLDER_ID, &uuid(head.folder));
         }
         out.extend_from_slice(&self.text);
+        if head.files {
+            out.raw(r#""attachments":"#);
+            self.files.get_or_insert_with(|| Files::of(self.user)).put(out, id);
+            out.push(b',');
+        }
         out.extend_from_slice(&item.blob[HEAD..]);
         out.push(b'}');
     }
@@ -206,7 +223,10 @@ impl Front {
         out.raw(r#","deletedDate":"#).maybe_date(head.deleted);
         out.raw(r#","archivedDate":"#).maybe_date(head.archived);
         out.raw(if head.favorite { r#","favorite":true"# } else { r#","favorite":false"# });
-        out.raw(r#","organizationId":null,"organizationUseTotp":true,"attachments":null,"collectionIds":[],"edit":true,"viewPassword":true,"permissions":{"delete":true,"restore":true},"#);
+        out.raw(r#","organizationId":null,"organizationUseTotp":true,"collectionIds":[],"edit":true,"viewPassword":true,"permissions":{"delete":true,"restore":true},"#);
+        if !head.files {
+            out.raw(r#""attachments":null,"#);
+        }
         for (bit, name) in KNOWN.iter().enumerate() {
             if head.known & 1 << bit == 0 {
                 let none = if *name == "reprompt" { "\":0," } else { "\":null," };
@@ -217,8 +237,8 @@ impl Front {
 }
 
 /// A list of ciphers.
-pub fn put_ciphers<'a>(out: &mut Vec<u8>, items: impl IntoIterator<Item = (u128, &'a Item)>) {
-    let mut front = Front::default();
+pub fn put_ciphers<'a>(out: &mut Vec<u8>, u: &User, items: impl IntoIterator<Item = (u128, &'a Item)>) {
+    let mut front = Front::new(u);
     out.list(items, |out, (id, item)| front.put(out, id, item));
 }
 
@@ -247,22 +267,22 @@ pub fn put_all(u: &User, out: &mut Vec<u8>) {
     out.reserve(items.iter().map(|(_, item)| item.blob.len() + AROUND).sum());
     let mut folders = Vec::new();
     let ciphers = items.into_iter().filter(|(id, item)| {
-        let cipher = item.blob.first() == Some(&CIPHER);
-        if !cipher {
+        let kind = item.blob.first();
+        if kind == Some(&FOLDER) {
             folders.push((*id, *item));
         }
-        cipher
+        kind == Some(&CIPHER)
     });
-    put_ciphers(out.raw(r#""ciphers":"#), ciphers);
+    put_ciphers(out.raw(r#""ciphers":"#), u, ciphers);
     out.raw(r#","folders":"#).list(folders, |out, (id, item)| put_folder(out, id, item));
 }
 
-fn find<'a>(app: &'a App, c: &Claims, id: u128, kind: u8) -> Answer<&'a Item> {
+pub fn find<'a>(app: &'a App, c: &Claims, id: u128, kind: u8) -> Answer<&'a Item> {
     app.user(c)?.items.get(id).filter(|i| i.blob.first() == Some(&kind)).ok_or(NOT_FOUND)
 }
 
 /// Rewrites what the server owns about a cipher, on whatever revision it has now.
-fn change(app: &mut App, c: &Claims, id: u128, f: impl FnOnce(&mut Head)) -> Answer<u64> {
+pub fn change(app: &mut App, c: &Claims, id: u128, f: impl FnOnce(&mut Head)) -> Answer<u64> {
     let item = find(app, c, id, CIPHER)?;
     let (base, mut blob) = (item.rev, item.blob.clone());
     let mut head = Head::of(&blob).ok_or(NOT_FOUND)?;
@@ -273,7 +293,7 @@ fn change(app: &mut App, c: &Claims, id: u128, f: impl FnOnce(&mut Head)) -> Ans
 
 pub fn show(app: &App, c: &Claims, id: u128, out: &mut Vec<u8>) -> Answer {
     let item = find(app, c, id, CIPHER)?;
-    Front::default().put(out, id, item);
+    Front::new(app.user(c)?).put(out, id, item);
     Ok(())
 }
 
@@ -283,7 +303,7 @@ pub fn show_folder(app: &App, c: &Claims, id: u128, out: &mut Vec<u8>) -> Answer
 }
 
 /// rev: what the change got. Apps skip news no newer than their own copy.
-fn told(app: &mut App, c: &Claims, topic: Topic, id: u128, rev: u64) {
+pub fn told(app: &mut App, c: &Claims, topic: Topic, id: u128, rev: u64) {
     app.pushes.push(Push::vault(c, topic, id, rev));
 }
 
@@ -341,7 +361,9 @@ pub fn mark(app: &mut App, c: &Claims, ids: &[u128], mark: Mark) -> Answer {
 pub fn erase(app: &mut App, c: &Claims, ids: &[u128]) -> Answer {
     let mut rev = app.now;
     for id in ids {
-        find(app, c, *id, CIPHER)?;
+        if Head::of(&find(app, c, *id, CIPHER)?.blob).is_some_and(|h| h.files) {
+            file::cut_all(app, c, *id)?;
+        }
         rev = app.act(c, Op::Cut { id: *id })?;
     }
     match ids {
@@ -354,13 +376,19 @@ pub fn erase(app: &mut App, c: &Claims, ids: &[u128]) -> Answer {
 /// Milliseconds an item stays in the trash: 30 days, as every app tells its user.
 const TRASH_LIFE: u64 = 30 * 24 * 60 * 60 * 1000;
 
-pub fn empty_trash(app: &mut App, c: &Claims) -> Answer {
-    let old: Vec<u128> = ciphers(app.user(c)?)
-        .filter(|(_, item)| {
-            Head::of(&item.blob).is_some_and(|h| h.deleted != 0 && h.deleted + TRASH_LIFE < app.now)
-        })
-        .map(|(id, _)| id)
-        .collect();
+/// Deletes what has been in the trash for too long, and files that never came.
+pub fn tidy(app: &mut App, c: &Claims) -> Answer {
+    let (mut old, mut never) = (Vec::new(), Vec::new());
+    for (id, item) in app.user(c)?.items.pairs() {
+        if Head::of(&item.blob).is_some_and(|h| h.deleted != 0 && h.deleted + TRASH_LIFE < app.now) {
+            old.push(id);
+        } else if let Some(cipher) = file::abandoned(item, app.now) {
+            never.push((cipher, id));
+        }
+    }
+    for (cipher, id) in never {
+        file::remove(app, c, cipher, id)?;
+    }
     if old.is_empty() { Ok(()) } else { erase(app, c, &old) }
 }
 
