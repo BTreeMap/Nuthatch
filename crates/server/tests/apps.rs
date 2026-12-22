@@ -354,8 +354,37 @@ fn what_is_left_out_says_so() {
     let mut app = App::login(&s, &key, 1);
     let refused = app.call("POST", "/api/sends", json!({"type": 0}));
     assert_eq!((refused.status, &*refused.message()), (400, "Send is not supported."));
-    let icon = app.call("GET", "/icons/example.org/icon.png", Value::Null).ok();
-    assert!(icon.body.starts_with(b"<svg"));
+}
+
+#[test]
+fn icons_come_from_elsewhere_except_for_private_names() {
+    let mut s = Server::start();
+    let ask = |s: &Server, host: &str| {
+        let a = Http::new(s.port).call("GET", &format!("/icons/{host}/icon.png"), &[], b"");
+        let to = a.head.lines().find_map(|l| l.strip_prefix("location: ").map(str::to_owned));
+        assert_eq!(
+            (a.status, a.body.starts_with(b"<svg")),
+            if to.is_some() { (302, false) } else { (200, true) }
+        );
+        to
+    };
+    let globe = None::<String>;
+    assert_eq!(ask(&s, "GitHub.com").unwrap(), "https://icons.bitwarden.net/github.com/icon.png");
+    assert_eq!(ask(&s, "router.lan"), globe);
+    // its neighbour: the vault is at vault.example.org
+    assert_eq!(ask(&s, "nas.example.org"), globe);
+    for (icons, answer) in [
+        ("https://icons.example.net/", Some("https://icons.example.net/github.com/icon.png".to_owned())),
+        ("off", globe),
+    ] {
+        s.kill();
+        s.env = vec![("NUTHATCH_ICONS", icons.into())];
+        s.boot();
+        assert_eq!(ask(&s, "github.com"), answer);
+    }
+    s.kill();
+    s.env = vec![("NUTHATCH_ICONS", "icons.example.net".into())];
+    assert!(s.try_boot().unwrap_err().contains("NUTHATCH_ICONS must be off or a URL"));
 }
 
 #[test]

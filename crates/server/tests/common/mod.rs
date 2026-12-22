@@ -52,6 +52,8 @@ pub struct Server {
     process: Option<Process>,
     pub database: String,
     pub port: u16,
+    /// more variables for the process
+    pub env: Vec<(&'static str, String)>,
 }
 
 impl Server {
@@ -59,7 +61,7 @@ impl Server {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let database = format!("nuthatch_test_{}_{n}", std::process::id());
         self::database("postgres").rows(&format!("CREATE DATABASE {database}")).unwrap();
-        let mut s = Server { process: None, database, port: 0 };
+        let mut s = Server { process: None, database, port: 0, env: Vec::new() };
         s.boot();
         s
     }
@@ -80,6 +82,7 @@ impl Server {
             .arg("serve")
             // it takes a free port itself and says which
             .env("NUTHATCH_LISTEN", "127.0.0.1:0")
+            .envs(self.env.iter().cloned())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();

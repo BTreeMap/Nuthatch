@@ -5,6 +5,7 @@ use crate::app::{Answer, App, NOT_FOUND, Refusal, UNREADABLE};
 use crate::file;
 use crate::http::{Method, Reply, Request};
 use crate::hub::Seat;
+use crate::icon;
 use crate::json::Put;
 use crate::parts::Name;
 use crate::text::parse_uuid;
@@ -65,11 +66,8 @@ pub fn route(app: &mut App, r: &Request, re: &mut Reply) -> Next {
             Ok((name, size)) => return Next::File(name, size),
             Err(refusal) => Err(refusal),
         },
-        // One icon for every website: finding theirs would tell the world who has accounts where.
-        ["icons", _, "icon.png"] => {
-            re.write(200, "image/svg+xml", &["cache-control: max-age=604800"], |out| {
-                out.raw(GLOBE);
-            });
+        ["icons", host, "icon.png"] => {
+            icon::show(app, host, re);
             Ok(())
         }
         ["alive"] => {
@@ -167,8 +165,6 @@ struct Created<'a> {
     #[serde(borrow, alias = "Cipher")]
     cipher: &'a serde_json::value::RawValue,
 }
-
-const GLOBE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#808080" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>"##;
 
 const EMPTY_LIST: &str = r#"{"object":"list","data":[],"continuationToken":null}"#;
 
@@ -484,6 +480,7 @@ fn config(app: &App, out: &mut Vec<u8>) {
     out.raw(r#","api":"#).text(&format!("{o}/api")).raw(r#","identity":"#).text(&format!("{o}/identity"));
     out.raw(r#","notifications":"#).text(&format!("{o}/notifications")).raw(r#","sso":""}"#);
     out.raw(r#","push":{"pushTechnology":0,"vapidPublicKey":null},"communication":null"#);
-    // the Health tab: weak, reused and leaked passwords, worked out in the app
-    out.raw(r#","featureStates":{"pm-35928-premium-user-health-reports":true}}"#);
+    // the Health tab: weak, reused and leaked passwords, worked out in the app; and the phishing blocker, whose list
+    // the extension gets from Bitwarden
+    out.raw(r#","featureStates":{"pm-35928-premium-user-health-reports":true,"phishing-detection":true}}"#);
 }

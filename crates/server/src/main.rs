@@ -6,6 +6,7 @@ mod file;
 mod form;
 mod http;
 mod hub;
+mod icon;
 mod json;
 mod net;
 mod page;
@@ -31,6 +32,7 @@ nuthatch invite [days]   print an invitation link for one account (default: 7 da
 NUTHATCH_ORIGIN          public URL, such as https://vault.example.org; passkeys are bound to its hostname
 NUTHATCH_SERVER_SECRET   at least 32 characters; signs tokens and invitations
 DATABASE_URL             PostgreSQL 18 or later, such as postgres://user:password@host:5432/database
+NUTHATCH_ICONS           where apps get website icons (default: https://icons.bitwarden.net), or off
 NUTHATCH_LISTEN          listen address (default: [::]:8080)";
 
 fn main() -> Result<()> {
@@ -77,6 +79,20 @@ fn site() -> Result<Site> {
     Ok(Site { origin, rp_id })
 }
 
+/// None: the apps show a globe for every website.
+fn icons() -> Result<Option<String>> {
+    let Ok(service) = var("NUTHATCH_ICONS") else { return Ok(Some(icon::SERVICE.to_owned())) };
+    if service == "off" {
+        return Ok(None);
+    }
+    let service = service.trim_end_matches('/');
+    let web = service.starts_with("https://") || service.starts_with("http://");
+    if !web || !service.bytes().all(|b| b.is_ascii_graphic()) {
+        bail!("NUTHATCH_ICONS must be off or a URL, such as {}", icon::SERVICE);
+    }
+    Ok(Some(service.to_owned()))
+}
+
 fn invite(days: u64) -> Result<()> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
     let until = (now + Duration::from_secs(days * 86_400)).as_millis() as u64;
@@ -85,7 +101,7 @@ fn invite(days: u64) -> Result<()> {
 }
 
 fn serve() -> Result<()> {
-    let (site, secret) = (site()?, secret()?);
+    let (site, secret, icons) = (site()?, secret()?, icons()?);
     let database = pg::Target::parse(&var("DATABASE_URL")?)
         .context("DATABASE_URL must have the form postgres://user:password@host:5432/database")?;
     let (db, engine) = db::Db::open(&database)?;
@@ -99,7 +115,7 @@ fn serve() -> Result<()> {
         .context("cannot listen on port 8080")?,
     };
     let listen = listener.local_addr()?;
-    let app = app::App::new(engine, secret.as_bytes(), site);
+    let app = app::App::new(engine, secret.as_bytes(), site, icons);
     eprintln!(
         "nuthatch {} serving {} on {listen}, accounts: {}",
         env!("CARGO_PKG_VERSION"),

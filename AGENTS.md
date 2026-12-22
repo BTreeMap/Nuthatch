@@ -103,7 +103,8 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - First check problem exists, then simplest design. Prefer deleting to adding. One implementation per concern. Abstraction only for second real use.
 - Comments rare: only what code cannot say. Files small, single-purpose.
 - Dependencies latest stable. Official actions pinned to `v{major}`. Other CI downloads pinned by version and SHA-256.
-- No outbound requests. No organizations, Send, emergency access, SSO, website icons (one globe for all), admin web page. Operator work = CLI on host.
+- Icons = redirect to icon server (`icon.rs`): app fetches, server does not. Private names, and names next to vault's own, never leave: globe.
+- No outbound requests. No organizations, Send, emergency access, SSO, admin web page. Operator work = CLI on host.
 - Account page = plain HTML, CSS, two modules. No framework, no bundler. Bitwarden's `sdk-internal` unmodified, only there: server crates never depend on it.
 
 ## Licence
@@ -136,7 +137,7 @@ EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concur
 | `crates/server/src/net.rs` | Loop, connections, timeouts |
 | `crates/server/src/{http,hub,json,text}.rs` | HTTP, WebSocket and SignalR, JSON, ids and dates |
 | `crates/server/src/{api,account,vault,page}.rs` | Routes; accounts, sign-in, devices; items; page files |
-| `crates/server/src/{app,webauthn}.rs` | What handlers share; passkey responses |
+| `crates/server/src/{app,icon,webauthn}.rs` | What handlers share; website icons; passkey responses |
 | `crates/server/src/{db,parts,pg}.rs` | Log and attachments in PostgreSQL; its client |
 | `crates/server/src/{file,form,transfer}.rs` | Attachments: entries; multipart body; one file through one connection |
 | `crates/server/tests` | Real binary over TCP, software passkey |

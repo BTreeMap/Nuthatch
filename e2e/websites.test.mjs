@@ -1,7 +1,7 @@
 // The vault at work on other websites.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SHOP, path } from "./world.mjs";
+import { PHISH, SHOP, path } from "./world.mjs";
 
 test("signing in to websites", (t) => path(t, async (w) => {
   const joe = await w.browser();
@@ -66,6 +66,24 @@ test("signing in to websites", (t) => path(t, async (w) => {
   await logInAndAgree("joe@example.org", "second password 2", /^Update/, /updated/i);
   await joe.view("shop.example.com");
   await joe.reads(/Password history/);
+
+  // the site's icon, whose server hears of nothing but the hostname
+  const icon = joe.page.locator("img[src*='/icons/shop.example.com/']").first();
+  await icon.waitFor();
+  assert.equal(await icon.evaluate(async (img) => (await img.decode(), img.naturalWidth)), 1);
+  assert.ok(w.icons.length > 0);
+  for (const { url, headers } of w.icons) {
+    assert.equal(url, "/shop.example.com/icon.png");
+    for (const name of ["cookie", "authorization", "referer", "origin"]) assert.equal(headers[name], undefined);
+  }
+
+  // a site on the list of phishing sites is not shown
+  for (const end = Date.now() + 30_000; !page.url().includes("/security/phishing-warning"); ) {
+    assert.ok(Date.now() < end, `not blocked: ${page.url()}`);
+    await page.goto(`${PHISH}/login`).catch(() => {});
+    await page.waitForTimeout(500);
+  }
+  await page.getByText("shop.example.net", { exact: true }).waitFor();
 
   // the saved login fills the form
   await page.goto(`${SHOP}/login`);

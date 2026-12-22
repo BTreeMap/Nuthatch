@@ -98,7 +98,15 @@ async function start() {
   await boot();
 
   // Everything else a browser may reach. No name but these resolves, so nothing here depends on the internet.
-  const sites = { "shop.example.com": shop, "api.pwnedpasswords.com": leaks };
+  const icons = [];
+  const sites = {
+    "shop.example.com": shop, "shop.example.net": shop, "api.pwnedpasswords.com": leaks, "assets.bitwarden.com": phish,
+    "icons.bitwarden.net": (q, r) => {
+      icons.push({ url: q.url, headers: q.headers });
+      r.setHeader("content-type", "image/png");
+      r.end(DOT);
+    },
+  };
   const others = http.createServer((q, r) => sites[q.headers.host](q, r)).listen(0, "127.0.0.1");
   await once(others, "listening");
 
@@ -188,7 +196,7 @@ async function start() {
   }
 
   return {
-    journal, refused, contexts, file, boot, kill, browser, desktop,
+    journal, refused, icons, contexts, file, boot, kill, browser, desktop,
     invite: () => execFileSync(binary, ["invite"], { env }).toString().trim(),
     /** Refusals that must have come: takes them off the list. */
     expect: (line) => {
@@ -234,6 +242,20 @@ function leaks(q, r) {
   const hash = createHash("sha1").update(LEAKED).digest("hex").toUpperCase();
   r.setHeader("access-control-allow-origin", "*");
   r.end(q.url === `/range/${hash.slice(0, 5)}` ? `${hash.slice(5)}:9` : `${"0".repeat(35)}:1`);
+}
+
+/** A picture, one pixel of 1x1. */
+const DOT = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+
+export const PHISH = "https://shop.example.net";
+/** Bitwarden's list of phishing sites, with one in it. */
+function phish(q, r) {
+  const list = `${PHISH}/login\n`;
+  const sha256 = createHash("sha256").update(list).digest("hex");
+  r.setHeader("access-control-allow-origin", "*");
+  r.end(q.url.endsWith("/manifest.json")
+    ? JSON.stringify({ full_list: { sha256, sorted_sha256: sha256 }, patches: [] })
+    : list);
 }
 
 const exact = (name) => ({ name, exact: typeof name === "string" });

@@ -26,7 +26,10 @@ Passkeys are bound to the hostname, so it cannot be changed later.
 | `DATABASE_URL` | PostgreSQL 18 or later, as `postgres://user:password@host:5432/database` |
 | `NUTHATCH_ORIGIN` | Public URL |
 | `NUTHATCH_SERVER_SECRET` | At least 32 characters. Signs access tokens and invitations. Changing it invalidates open invitations and can sign apps out; stored data does not depend on it |
+| `NUTHATCH_ICONS` | Where apps get website icons (default: `https://icons.bitwarden.net`), or `off` |
 | `NUTHATCH_LISTEN` | Listen address (default: `[::]:8080`) |
+
+By default, apps load website icons from Bitwarden's icon server. It receives the website's hostname and the device's IP address, and no account data. Local names, such as `router.lan`, and names under the vault's own domain are not sent. With `NUTHATCH_ICONS=off`, every website has the same icon and nothing is sent.
 
 All data is in two tables: `nuthatch_log` for accounts and items, `nuthatch_file` for the contents of attachments. Attachments take 1.02 times their size on disk. Back both up with `pg_dump`; the server can keep running:
 
@@ -67,11 +70,11 @@ Versions before 2026.10.1 are not supported.
 
 ## Features
 
-All item types, folders, attachments, archive, trash, import and export work. An attachment can have up to 100 MB. Changes show at once in open browser extensions and desktop apps. Phone apps show them at their next sync, because this server does not use the push services of Apple and Google. Accounts have Bitwarden's premium flag, which enables one-time codes and the health report in the apps. For the report, the app sends the first five characters of each password's SHA-1 hash to Have I Been Pwned.
+All item types, folders, attachments, archive, trash, import and export work. An attachment can have up to 100 MB. Changes show at once in open browser extensions and desktop apps. Phone apps show them at their next sync, because this server does not use the push services of Apple and Google. Accounts have Bitwarden's premium flag, which enables one-time codes, the health report and the phishing blocker in the apps. For the report, the app sends the first five characters of each password's SHA-1 hash to Have I Been Pwned. For the blocker, the extension downloads a list of phishing sites from Bitwarden and compares addresses on the device.
 
 Exports ask for a verification code. The apps say it was emailed; the account page shows it instead. Items are deleted after 30 days in the trash.
 
-Organizations, Send, emergency access, single sign-on, website icons and the command-line app are not supported. The vault key cannot be changed yet. Send is hidden in the extension and desktop app. PIN unlock is hidden in the Chromium extension, where a passkey signs in again.
+Organizations, Send, emergency access, single sign-on and the command-line app are not supported. The vault key cannot be changed yet. Send is hidden in the extension and desktop app. PIN unlock is hidden in the Chromium extension, where a passkey signs in again.
 
 ## Verification
 
