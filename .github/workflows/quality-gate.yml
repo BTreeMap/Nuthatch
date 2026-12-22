@@ -32,13 +32,15 @@ jobs:
       - run: scripts/check.sh
 
   server:
-    name: Server and extension
+    name: Server and apps
     runs-on: ubuntu-latest
     permissions:
       contents: read
     env:
       EXTENSION_VERSION: 2026.10.1
       EXTENSION_SHA256: d7c2d924f0d21ccb36f57e39bdaf732732644e94db95d5dd967629d8b878b93a
+      DESKTOP_VERSION: 2026.10.1
+      DESKTOP_SHA256: 02cb6bc6a429d8d0da9fdf9d23739358165cf7b98a245783d6f641526f75b0a7
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
@@ -51,18 +53,33 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked
-      - name: Install Chromium and the official extension
+      - name: Install Chromium, the official extension and the official desktop app
         run: |
-          sudo apt-get update && sudo apt-get install -y libnss3-tools
           npm ci --prefix e2e
           e2e/node_modules/.bin/playwright-core install --with-deps chromium
-          curl -fsSL -o "$RUNNER_TEMP/extension.zip" "https://github.com/bitwarden/clients/releases/download/browser-v${EXTENSION_VERSION}/dist-chrome-${EXTENSION_VERSION}.zip"
-          echo "$EXTENSION_SHA256  $RUNNER_TEMP/extension.zip" | sha256sum -c
-          unzip -q "$RUNNER_TEMP/extension.zip" -d "$RUNNER_TEMP/extension"
-      - name: Run the extension against the server
+          cd "$RUNNER_TEMP"
+          releases=https://github.com/bitwarden/clients/releases/download
+          curl -fsSL -o extension.zip "$releases/browser-v$EXTENSION_VERSION/dist-chrome-$EXTENSION_VERSION.zip"
+          curl -fsSL -o desktop.deb "$releases/desktop-v$DESKTOP_VERSION/Bitwarden-$DESKTOP_VERSION-amd64.deb"
+          sha256sum -c <<EOF
+          $EXTENSION_SHA256  extension.zip
+          $DESKTOP_SHA256  desktop.deb
+          EOF
+          unzip -q extension.zip -d extension
+          sudo apt-get install -y ./desktop.deb
+      - name: Run the apps against the server
+        env:
+          EXTENSION: ${{ runner.temp }}/extension
+          DESKTOP: /opt/Bitwarden/bitwarden-app
         run: |
           export CHROME=$(cd e2e && node -p 'require("playwright-core").chromium.executablePath()')
-          node e2e/extension.mjs "$RUNNER_TEMP/extension"
+          node --test --test-concurrency=2 e2e/*.test.mjs
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: screens
+          path: e2e/failed
+          if-no-files-found: ignore
 
   image:
     name: Image
