@@ -81,7 +81,7 @@ test("several devices and people", (t) => path(t, async (w) => {
   await joe.page.getByLabel(/Item name/).fill("Garage code");
   await joe.page.getByRole("button", { name: "Save", exact: true }).click();
   await joe.reads(/error/i);
-  w.boot();
+  await w.boot();
   await joe.save("Item saved");
   await joe.lists(["Garage code", "Wifi at home"]);
 }));

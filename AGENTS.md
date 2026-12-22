@@ -67,6 +67,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 
 - App behaviour claims need run against real app. Reading app source is not evidence: released build differs from source tree.
 - `e2e` = person's main paths in official extension and desktop app, behind TLS proxy. New path = new step there. Run before claiming app works. CI runs oldest supported version and newest on GitHub. Chrome store is ahead of GitHub: before release, run store build too (`EXTENSION`). Apps reach this machine only: Bitwarden's live flags change their screens. Flake = find cause, may be server's. Never job retry or bigger sleep. Reproduce: 3 runs at once.
+- Test never looks for free port by bind and close. Program that other thread starts holds copy of listener from fork to exec: connects succeed, then all reset. Server binds port 0 and prints it. Printed line = ready. Connect that succeeds = not proof.
 - Hide what server lacks: apps obey policies of an accepted organization and show it nowhere (`POLICY_HOLDER`). No PIN where passkey signs in; PIN stays where sign-in needs approval. Not hidden = 400 with one sentence, app shows it. Policy or flag needs run in each app it goes to.
 - Premium always on. `creationDate` stays old: young account = setup cards and extra requests.
 - Android opens vault after approval only when token answer has `Key`, and as trusted device would ask for approval after every lock: it gets `KeyConnectorOption` instead. Apps differ in case of request names: Bitwarden's server ignores it.

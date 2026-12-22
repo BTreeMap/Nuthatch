@@ -51,18 +51,6 @@ export async function path(t, work) {
   }
 }
 
-/** A free port, from those the system never hands out: another program could be given one of its own at any time. */
-const free = async () => {
-  for (;;) {
-    const port = 10_000 + Math.floor(Math.random() * 20_000);
-    const s = net.createServer().listen(port, "127.0.0.1");
-    const taken = await once(s, "listening").then(() => false, () => true);
-    if (taken) continue;
-    s.close();
-    return port;
-  }
-};
-
 async function start() {
   const work = mkdtempSync(join(tmpdir(), "nuthatch-e2e-"));
   const file = (name) => join(work, name);
@@ -82,20 +70,32 @@ async function start() {
   const url = (name) => process.env.DATABASE_URL.replace(/[^/]+$/, name);
   const sql = (text) => execFileSync("psql", [url("postgres"), "-qc", text]);
   sql(`CREATE DATABASE ${database}`);
-  const port = await free();
   const env = {
     NUTHATCH_ORIGIN: ORIGIN,
     NUTHATCH_SERVER_SECRET: "a secret for tests only, 32 characters or more",
     DATABASE_URL: url(database),
-    NUTHATCH_LISTEN: `127.0.0.1:${port}`,
+    // it takes a free port itself and says which
+    NUTHATCH_LISTEN: "127.0.0.1:0",
   };
-  let child;
-  const boot = () => (child = spawn(binary, ["serve"], { env, stdio: ["ignore", "inherit", "inherit"] }));
+  let child, port;
+  const boot = async () => {
+    child = spawn(binary, ["serve"], { env, stdio: ["ignore", "inherit", "pipe"] });
+    let said = "";
+    port = await new Promise((done, fail) => {
+      child.stderr.on("data", (d) => {
+        process.stderr.write(d);
+        said += d;
+        const at = said.match(/^nuthatch .* on 127\.0\.0\.1:(\d+),/m);
+        if (at) done(Number(at[1]));
+      });
+      child.once("close", () => fail(new Error(`the server ended: ${said}`)));
+    });
+  };
   const kill = async () => {
     child.kill("SIGKILL");
     await once(child, "exit");
   };
-  boot();
+  await boot();
 
   // Everything else a browser may reach. No name but these resolves, so nothing here depends on the internet.
   const sites = { "shop.example.com": shop, "api.pwnedpasswords.com": leaks };
@@ -162,17 +162,18 @@ async function start() {
   const apps = [];
   /** The desktop app. Returns a function that finds its page, a new one after each restart. */
   async function desktop() {
-    const debug = await free();
     const home = file("desktop");
     mkdirSync(home);
     const { DBUS_SESSION_BUS_ADDRESS, PATH } = process.env;
     apps.push(spawn("xvfb-run", ["-a", process.env.DESKTOP, "--no-sandbox", "--disable-gpu", "--no-proxy-server",
-      `--remote-debugging-port=${debug}`, `--ignore-certificate-errors-spki-list=${pin}`,
+      "--remote-debugging-port=0", `--ignore-certificate-errors-spki-list=${pin}`,
       `--host-resolver-rules=${names.join()}, MAP * ~NOTFOUND`,
     ], { env: { DBUS_SESSION_BUS_ADDRESS, PATH, HOME: home, XDG_CONFIG_HOME: home, TMPDIR: home }, stdio: "ignore", detached: true }));
     return async () => {
       for (const end = Date.now() + 30_000; ; await new Promise((done) => setTimeout(done, 200))) {
         try {
+          // the app writes here which port it took
+          const [debug] = readFileSync(join(home, "Bitwarden", "DevToolsActivePort"), "utf8").split("\n");
           const context = (await chromium.connectOverCDP(`http://127.0.0.1:${debug}`)).contexts()[0];
           const page = context.pages().find((p) => p.url().startsWith("file:"));
           await page.getByRole("button").first().waitFor({ timeout: 2000 });

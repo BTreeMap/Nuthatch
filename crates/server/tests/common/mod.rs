@@ -9,9 +9,9 @@ use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use serde_json::{Value, json};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -34,8 +34,22 @@ pub fn database(name: &str) -> pg::Pg {
     pg::Pg::connect(&pg::Target::parse(&url(name)).unwrap()).unwrap()
 }
 
+pub struct Process {
+    child: Child,
+    said: BufReader<ChildStderr>,
+}
+
+impl Process {
+    /// The next line it says; empty once it has ended.
+    pub fn line(&mut self) -> String {
+        let mut line = String::new();
+        self.said.read_line(&mut line).unwrap();
+        line
+    }
+}
+
 pub struct Server {
-    child: Option<Child>,
+    process: Option<Process>,
     pub database: String,
     pub port: u16,
 }
@@ -45,7 +59,7 @@ impl Server {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let database = format!("nuthatch_test_{}_{n}", std::process::id());
         self::database("postgres").rows(&format!("CREATE DATABASE {database}")).unwrap();
-        let mut s = Server { child: None, database, port: 0 };
+        let mut s = Server { process: None, database, port: 0 };
         s.boot();
         s
     }
@@ -60,37 +74,36 @@ impl Server {
         c
     }
 
-    /// Starts a server process, and names its port. It may not listen yet.
-    pub fn spawn(&self) -> (Child, u16) {
-        // one the system never hands out: whoever asked it for a port at the same time could be taken for the server
-        let next =
-            || 10_000 + ((std::process::id() * 64 + NEXT.fetch_add(1, Ordering::Relaxed)) % 20_000) as u16;
-        let free = |port: &u16| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok();
-        let port = std::iter::repeat_with(next).find(free).unwrap();
-        let child = Self::command(&self.database)
+    /// Starts a server process, which may not listen yet.
+    pub fn spawn(&self) -> Process {
+        let mut child = Self::command(&self.database)
             .arg("serve")
-            .env("NUTHATCH_LISTEN", format!("127.0.0.1:{port}"))
+            // it takes a free port itself and says which
+            .env("NUTHATCH_LISTEN", "127.0.0.1:0")
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        (child, port)
+        let said = BufReader::new(child.stderr.take().unwrap());
+        Process { child, said }
     }
 
-    /// Makes this process the server once it listens, or returns its last words.
-    pub fn adopt(&mut self, (mut child, port): (Child, u16)) -> Result<(), String> {
-        for _ in 0..1000 {
-            if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                (self.child, self.port) = (Some(child), port);
+    /// Makes this process the server once it says where it listens, or returns its last words.
+    pub fn adopt(&mut self, mut process: Process) -> Result<(), String> {
+        let mut said = String::new();
+        loop {
+            let line = process.line();
+            if line.is_empty() {
+                process.child.wait().unwrap();
+                return Err(said);
+            }
+            if line.starts_with("nuthatch ") {
+                let (_, port) = line.split_once(" on 127.0.0.1:").unwrap();
+                self.port = port.split(',').next().unwrap().parse().unwrap();
+                self.process = Some(process);
                 return Ok(());
             }
-            if child.try_wait().unwrap().is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
+            said += &line;
         }
-        let _ = child.kill();
-        let out = child.wait_with_output().unwrap();
-        Err(String::from_utf8_lossy(&out.stderr).into_owned())
     }
 
     pub fn try_boot(&mut self) -> Result<(), String> {
@@ -103,19 +116,21 @@ impl Server {
     }
 
     pub fn pid(&self) -> u32 {
-        self.child.as_ref().unwrap().id()
+        self.process.as_ref().unwrap().child.id()
     }
 
     /// Waits for the process to end by itself and returns its last words.
     pub fn ended(&mut self) -> String {
-        let out = self.child.take().unwrap().wait_with_output().unwrap();
-        assert!(!out.status.success());
-        String::from_utf8_lossy(&out.stderr).into_owned()
+        let Process { mut child, mut said } = self.process.take().unwrap();
+        let mut last = String::new();
+        said.read_to_string(&mut last).unwrap();
+        assert!(!child.wait().unwrap().success());
+        last
     }
 
     /// Without warning, as a power cut would.
     pub fn kill(&mut self) {
-        if let Some(mut child) = self.child.take() {
+        if let Some(Process { mut child, .. }) = self.process.take() {
             child.kill().unwrap();
             child.wait().unwrap();
         }
@@ -215,11 +230,16 @@ impl Http {
 
     pub fn fill(&mut self) -> std::io::Result<()> {
         let mut chunk = [0; 65536];
-        match self.stream.read(&mut chunk)? {
-            0 => Err(std::io::ErrorKind::UnexpectedEof.into()),
-            n => {
-                self.buf.extend_from_slice(&chunk[..n]);
-                Ok(())
+        loop {
+            match self.stream.read(&mut chunk) {
+                Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+                Ok(n) => {
+                    self.buf.extend_from_slice(&chunk[..n]);
+                    return Ok(());
+                }
+                // a program that another test started has ended; with a timeout set, the system does not go on by itself
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
             }
         }
     }

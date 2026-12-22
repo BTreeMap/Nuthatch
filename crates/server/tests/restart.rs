@@ -97,13 +97,14 @@ fn a_second_server_takes_over_when_the_first_stops() {
     let mut s = Server::start();
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
-    let second = s.spawn();
+    let mut second = s.spawn();
+    let line = second.line();
+    assert!(line.contains("waiting for it to stop"), "{line}");
+    // had it read the log before the first stops, it would miss these
     for i in 0..20 {
         app.call("POST", "/api/ciphers", cipher(&format!("2.{i}|x|y"))).ok();
-        std::thread::sleep(Duration::from_millis(10));
     }
     let before = sorted(app.sync());
-    assert!(std::net::TcpStream::connect(("127.0.0.1", second.1)).is_err(), "it waits");
     s.kill();
     s.adopt(second).unwrap();
     app.reconnect(&s);
