@@ -32,6 +32,8 @@ test("several devices and people", (t) => path(t, async (w) => {
   await ask.filter({ hasText: await phrase() }).getByText("Approve").click();
   await laptop.page.waitForURL(/#\/tabs\/vault/);
   await laptop.reads("Wifi");
+  // the page that let it in lists it by itself
+  await joe.page.waitForFunction(() => document.querySelectorAll("#devices li").length === 2);
 
   // a change on one device shows on the other by itself
   await laptop.add("Note", "Door code");
