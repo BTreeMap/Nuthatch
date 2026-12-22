@@ -7,7 +7,7 @@ use crate::app::{Answer, App, NOT_FOUND, Refusal, UNREADABLE};
 use crate::hub::Topic;
 use crate::json::Put;
 use crate::parts::Name;
-use crate::text::{b64, unb64_exact};
+use crate::text::{b64, unb64_exact, uuid_text};
 use crate::vault::{self, CIPHER, FILE, change, find, string, told};
 use nuthatch_core::state::{Claims, Item, Op, State, User};
 use nuthatch_core::token::{SEALED, link, open_link};
@@ -68,9 +68,9 @@ fn size_name(size: u64) -> String {
     format!("{} {unit}", format!("{n:.2}").trim_end_matches('0').trim_end_matches('.'))
 }
 
-fn put(out: &mut Vec<u8>, id: u128, item: &Item, url: Option<&str>) {
+fn put(out: &mut Vec<u8>, id: u128, item: &Item, url: &str) {
     let Some(entry) = Entry::of(item) else { return };
-    out.raw(r#"{"object":"attachment","id":"#).id(id).raw(r#","url":"#).maybe_text(url);
+    out.raw(r#"{"object":"attachment","id":"#).id(id).raw(r#","url":"#).text(url);
     out.raw(r#","size":""#).number(entry.size).raw(r#"","sizeName":"#).text(&size_name(entry.size)).raw(",");
     out.extend_from_slice(&item.blob[HEAD..]);
     out.push(b'}');
@@ -93,7 +93,11 @@ impl<'a> Files<'a> {
     }
 
     pub fn put(&self, out: &mut Vec<u8>, cipher: u128) {
-        out.list(self.on(cipher), |out, (_, _, id, item)| put(out, *id, item, None));
+        out.list(self.on(cipher), |out, (_, _, id, item)| {
+            // where apps ask for the link. None follows this one, but Android hides an attachment without
+            let url = format!("/api/ciphers/{}/attachment/{}", uuid_text(cipher), uuid_text(*id));
+            put(out, *id, item, &url);
+        });
     }
 }
 
@@ -174,7 +178,7 @@ pub fn show(app: &App, c: &Claims, cipher: u128, file: u128, out: &mut Vec<u8>) 
         return Err(UNFINISHED);
     }
     let link = link(&app.keys.link, c.uid, file, app.now + LINK_LIFE);
-    put(out, file, find(app, c, file, FILE)?, Some(&format!("{}/files/{}", app.site.origin, b64(&link))));
+    put(out, file, find(app, c, file, FILE)?, &format!("{}/files/{}", app.site.origin, b64(&link)));
     Ok(())
 }
 

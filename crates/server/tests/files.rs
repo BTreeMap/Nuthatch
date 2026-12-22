@@ -119,6 +119,7 @@ fn a_file_comes_back_as_sent() {
     let shown = attachments(&mut app, &item);
     let order: Vec<_> = shown.as_array().unwrap().iter().map(|f| text(&f["id"])).collect();
     assert_eq!(order, files.iter().map(|f| f.0.clone()).collect::<Vec<_>>());
+    assert_eq!(shown[9]["url"], format!("/api/ciphers/{item}/attachment/{}", files[9].0));
     assert_eq!(shown[9]["size"], "5000000");
     assert_eq!(shown[9]["sizeName"], "4.77 MB");
     assert_eq!((&shown[9]["fileName"], &shown[9]["key"]), (&json!("2.f|n|m"), &json!("2.k|e|y")));
