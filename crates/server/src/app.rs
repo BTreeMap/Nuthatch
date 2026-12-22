@@ -1,0 +1,134 @@
+//! What the loop holds between requests, and how handlers reach the core.
+
+use crate::hub::Push;
+use crate::text;
+use crate::webauthn::Site;
+use nuthatch_core::crypto::{Key, random};
+use nuthatch_core::engine::Engine;
+use nuthatch_core::state::{Claims, Op, Req, Resp, User};
+use nuthatch_core::token::{SEALED, open_access};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+pub struct App {
+    /// `None` only while a call into it runs
+    engine: Option<Engine>,
+    pub keys: Keys,
+    pub site: Site,
+    /// milliseconds, read once per turn of the loop
+    pub now: u64,
+    /// lookups the core does not need, rebuilt at start
+    pub emails: HashMap<String, u128>,
+    /// request to join, its account, its end
+    pub asks: HashMap<u128, (u128, u64)>,
+    pub pushes: Vec<Push>,
+}
+
+/// One key per kind of statement.
+pub struct Keys {
+    pub access: Key,
+    pub challenge: Key,
+    pub invitation: Key,
+}
+
+impl Keys {
+    pub fn new(secret: &[u8]) -> Keys {
+        Keys {
+            access: Key::derive(secret, b"access"),
+            challenge: Key::derive(secret, b"challenge"),
+            invitation: Key::derive(secret, b"invitation"),
+        }
+    }
+}
+
+/// `User::profile` in the core.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Profile {
+    pub email: String,
+    pub name: Option<String>,
+    pub color: Option<String>,
+    pub created: u64,
+}
+
+impl Profile {
+    pub fn of(u: &User) -> Profile {
+        serde_json::from_slice(&u.profile).expect("profiles are written by `Profile`")
+    }
+
+    pub fn bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("plain fields serialize")
+    }
+}
+
+/// One address, however it is typed.
+pub fn normal(email: &str) -> String {
+    email.trim().to_lowercase()
+}
+
+/// Refused, with the status and the words the app shows.
+pub struct Refusal(pub u16, pub &'static str);
+
+pub type Answer<T = ()> = Result<T, Refusal>;
+
+pub const NOT_FOUND: Refusal = Refusal(404, "Not found.");
+pub const UNREADABLE: Refusal = Refusal(400, "The request could not be read.");
+pub const SIGNED_OUT: Refusal = Refusal(401, "Sign in again.");
+pub const STALE: Refusal = Refusal(400, "This item changed on another device. Sync, then try again.");
+pub const NEEDS_TOUCH: Refusal = Refusal(403, "Confirm with a passkey first.");
+
+impl App {
+    pub fn new(engine: Engine, secret: &[u8], site: Site) -> App {
+        let emails = engine.state().users().iter().map(|(uid, u)| (Profile::of(u).email, *uid)).collect();
+        App {
+            engine: Some(engine),
+            keys: Keys::new(secret),
+            site,
+            now: 0,
+            emails,
+            asks: HashMap::new(),
+            pushes: Vec::new(),
+        }
+    }
+
+    pub fn engine(&self) -> &Engine {
+        self.engine.as_ref().expect("no call is running")
+    }
+
+    /// Runs the core. If it could fail halfway the process would end: panics abort.
+    pub fn with<T>(&mut self, f: impl FnOnce(Engine) -> (Engine, T)) -> T {
+        let (engine, out) = f(self.engine.take().expect("no call is running"));
+        self.engine = Some(engine);
+        out
+    }
+
+    pub fn serve(&mut self, r: Req) -> Resp {
+        let now = self.now;
+        self.with(|e| e.serve(r, now))
+    }
+
+    /// Claims of an access token this server made. Whether they still hold is for the core to say.
+    pub fn claims(&self, token: &[u8]) -> Answer<Claims> {
+        // apps read the first two parts of the token; the server only the last
+        let sealed = token.rsplit(|b| *b == b'.').next().unwrap_or_default();
+        text::unb64_exact::<SEALED>(sealed).and_then(|b| open_access(&self.keys.access, &b)).ok_or(SIGNED_OUT)
+    }
+
+    pub fn user(&self, c: &Claims) -> Answer<&User> {
+        self.engine().state().session(c, self.now).ok_or(SIGNED_OUT)
+    }
+
+    /// One operation of a signed-in device.
+    pub fn act(&mut self, c: &Claims, op: Op) -> Answer<u64> {
+        match self.serve(Req::Authed { claims: *c, op }) {
+            Resp::Rev(rev) => Ok(rev),
+            Resp::Done => Ok(0),
+            Resp::Conflict => Err(STALE),
+            Resp::Denied if self.user(c).is_err() => Err(SIGNED_OUT),
+            Resp::Denied | Resp::Token(_) => Err(NEEDS_TOUCH),
+        }
+    }
+
+    pub fn id() -> u128 {
+        u128::from_be_bytes(random())
+    }
+}

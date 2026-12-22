@@ -1,0 +1,26 @@
+[package]
+name = "nuthatch-core"
+description = "The part of Nuthatch that decides, checked by Verus."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "alloc"] }
+vstd = "=0.0.0-2026-12-06-0432"
+verus_builtin = "=0.0.0-2026-11-22-0344"
+verus_builtin_macros = "=0.0.0-2026-12-06-0432"
+
+[package.metadata.verus]
+verify = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)"] }
+
+# Verus has no specifications for the shorter forms clippy prefers.
+[lints.clippy]
+perf = { level = "allow", priority = -1 }
+complexity = { level = "allow", priority = -1 }
+style = { level = "allow", priority = -1 }
