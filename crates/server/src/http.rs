@@ -147,6 +147,7 @@ fn reason(status: u16) -> &'static str {
         413 => "413 Content Too Large",
         429 => "429 Too Many Requests",
         431 => "431 Request Header Fields Too Large",
+        503 => "503 Service Unavailable",
         _ => "500 Internal Server Error",
     }
 }

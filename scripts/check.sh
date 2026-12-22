@@ -3,6 +3,7 @@
 #   verus and cargo-verus must be on PATH (version in .github/workflows/quality-gate.yml)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+root=$PWD
 src=crates/core/src
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 bad=0
@@ -69,4 +70,23 @@ without "invitation"                   'None => match r {
                 Req::Join { until, profile, keys, cred, passkey, .. } => if now < until' 'None => match r {
                 Req::Join { until, profile, keys, cred, passkey, .. } => if true'
 without "limit on asks"                ' || !room(u.asks, now)' ''
+
+# the same for how rows are read back, on a copy of the source
+cp -r Cargo.toml Cargo.lock crates "$work"
+stored() { # name, rule, replacement
+    local engine; engine=$(<$src/engine.rs)
+    [[ $engine == *"$2"* ]] || { echo "STALE $1: rule not in engine.rs"; bad=1; return; }
+    printf '%s\n' "${engine/"$2"/"$3"}" >"$work/$src/engine.rs"
+    out=$(cd "$work" && CARGO_TARGET_DIR="$root/target/variants" cargo verus focus -p nuthatch-core --locked -- \
+        --triggers-mode silent 2>&1) || true
+    if grep -qE 'verified, [1-9][0-9]* errors' <<<"$out"; then
+        echo "ok    without $1"
+    else
+        echo "FAIL  without $1"; bad=1
+    fi
+}
+
+stored "the search for missing rows"   'version > last && version - last == 1' 'version > last'
+stored "the mark of a first row"       'authentic(uid, version, i == 0,' 'authentic(uid, version, true,'
+stored "the account in the checksum"   'authentic(uid, version, i == 0,' 'authentic(0, version, i == 0,'
 exit $bad

@@ -48,8 +48,7 @@ pub struct User {
     pub asks: Table<Ask>,
 }
 
-/// The only copy of the state. Its field is private: outside this file it changes through
-/// `State::alter` alone.
+/// The users in memory. A user changes through `User::alter` alone.
 pub struct State {
     users: Table<User>,
 }
@@ -651,7 +650,8 @@ impl User {
         out
     }
 
-    fn alter(u: Option<User>, d: Delta) -> (r: Option<User>)
+    /// The only way a user changes, for requests and for stored rows alike.
+    pub(crate) fn alter(u: Option<User>, d: Delta) -> (r: Option<User>)
         ensures
             opt(r) == model::alter(opt(u), d@),
     {
@@ -852,21 +852,29 @@ impl State {
         }
     }
 
-    /// The only way state changes, for requests and for the log alike.
-    pub fn alter(self, uid: u128, d: Delta) -> (s: State)
+    /// Takes a user out.
+    pub(crate) fn take(self, uid: u128) -> (out: (State, Option<User>))
         ensures
-            s@ == model::set(self@, uid, model::alter(self@.get(uid), d@)),
+            out.0@ == self@.remove(uid),
+            opt(out.1) == self@.get(uid),
     {
-        let ghost before = self@;
         let (users, u) = self.users.remove(uid);
-        assert(opt(u) == before.get(uid));
+        let s = State { users };
+        assert(s@ =~= self@.remove(uid));
+        (s, u)
+    }
+
+    pub(crate) fn put(self, uid: u128, u: Option<User>) -> (s: State)
+        ensures
+            s@ == model::set(self@, uid, opt(u)),
+    {
         let s = State {
-            users: match User::alter(u, d) {
-                Some(u) => users.insert(uid, u),
-                None => users,
+            users: match u {
+                Some(u) => self.users.insert(uid, u),
+                None => self.users.remove(uid).0,
             },
         };
-        assert(s@ =~= model::set(before, uid, model::alter(before.get(uid), d@)));
+        assert(s@ =~= model::set(self@, uid, opt(u)));
         s
     }
 
@@ -912,22 +920,13 @@ impl State {
         }
     }
 
-    /// Everyone, for building lookups at start and for snapshots.
-    pub fn users(&self) -> (out: Vec<(u128, &User)>)
+    /// A user without a session, for what the server does by itself and for signed links.
+    pub fn user(&self, uid: u128) -> (u: Option<&User>)
         ensures
-            forall|j: int| 0 <= j < out.len() ==> self@.contains_key((#[trigger] out@[j]).0) && self@[out@[j].0]
-                == out@[j].1@,
-            forall|j: int, k: int| 0 <= j < k < out.len() ==> out@[j].0 != out@[k].0,
-            forall|k: u128| self@.contains_key(k) ==> exists|j: int| 0 <= j < out.len() && (#[trigger] out@[j]).0 == k,
+            u is Some == self@.contains_key(uid),
+            u is Some ==> u->0@ == self@[uid],
     {
-        let out = self.users.pairs();
-        proof {
-            assert forall|j: int| 0 <= j < out.len() implies self@.contains_key((#[trigger] out@[j]).0) && self@[out@[j].0]
-                == out@[j].1@ by {
-                assert(self.users@.contains_key(out@[j].0));
-            }
-        }
-        out
+        self.users.get(uid)
     }
 }
 

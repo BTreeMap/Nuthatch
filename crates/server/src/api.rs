@@ -32,7 +32,6 @@ pub enum Next {
 /// A form with a file, before its body: whose, on which item, and which.
 pub fn upload(app: &mut App, r: &Request) -> Answer<(Claims, u128, u128)> {
     let c = app.claims(r.headers.token)?;
-    app.about = Some(c.uid);
     app.user(&c)?;
     let ids = r.path.strip_prefix("/api/ciphers/").and_then(|path| path.split_once("/attachment/"));
     match ids.map(|(cipher, file)| (parse_uuid(cipher), parse_uuid(file))) {
@@ -94,7 +93,6 @@ fn socket(app: &mut App, r: &Request, rest: &[&str]) -> Answer<Seat> {
         ["hub"] => {
             let given = query(r, "access_token");
             let c = app.claims(given.as_deref().map_or(r.headers.token, str::as_bytes))?;
-            app.about = Some(c.uid);
             app.user(&c)?;
             Ok(Seat::User(c))
         }
@@ -212,7 +210,6 @@ fn api(app: &mut App, r: &Request, rest: &[&str], re: &mut Reply) -> Answer {
     }
 
     let c = app.claims(r.headers.token)?;
-    app.about = Some(c.uid);
     app.user(&c)?;
     match (r.method, rest) {
         (Get, ["accounts", "revision-date"]) => {

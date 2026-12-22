@@ -34,15 +34,22 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 
 ## 2. Stored data never breaks
 
-- PostgreSQL 18 or later, nothing else. `nuthatch_log` = state: one row per block, `at` = its offset. Rows in order = the log: magic, blocks. Format in `engine.rs`, records in `wire.rs`. State lives in memory; log is read once, at start.
-- Permanent, add but never change: record tags and field order (`wire::fields`), first byte of item, `Head` and `Entry` layout, `PART`, `KNOWN` order (`vault.rs`), public key first byte (`webauthn.rs`), field names of structs kept in `info`, `profile`, `keys`, `wrapped`.
-- Log holds deltas, not requests: code of `decide` may change, meaning of old delta may not.
-- Commit, then answer. Session sets `synchronous_commit = on` itself. Any database error = process ends: state is ahead of log. Restart waits for database.
-- One writer: session holds advisory lock as long as it serves. Second server waits for it, then reads log. Pooler breaks this: connect directly.
-- Attachment = entry in log (`file.rs`) plus contents in `nuthatch_file` (`parts.rs`), raw bytes, one part per page, second connection. Entry says whole only after all parts are in; parts go only after log without entry is saved. So crash leaves only parts nobody names: deleted at start. That connection does not wait for disk: log's next commit flushes all WAL before it.
+- PostgreSQL 18 or later, nothing else. `nuthatch_log` = users, row = `(owner, version, body)`, versions one apart. First row = whole user, each later one = changes of one save. Layout in `engine.rs`, records in `wire.rs`, SQL only in `db.rs`.
+- Rows = truth, memory = copies. User may leave memory any time between saves, comes in only through `engine::open`. Missing copy changes speed, never answer: proved.
+- Permanent, add but never change: record tags and field order (`wire::fields`), first byte of item, `Head` and `Entry` layout, `PART`, `KNOWN` order (`vault.rs`), public key first byte (`webauthn.rs`), field names of structs kept in `info`, `profile`, `keys`, `wrapped`. Other row layout = other `FORMAT`, old one stays readable.
+- Rows hold deltas, not requests: code of `decide` may change, meaning of old delta may not.
+- Commit, then answer. Session sets `synchronous_commit = on` itself.
+- Row is saved only behind the row its writer knows. Key `(owner, version)` alone is not enough: folding frees low versions, and writer with old copy fits in there.
+- Snapshot takes place of the row it was made from, only if that still begins with same `tip`. So newest row never goes away, and snapshot is safe at any time, over any connection. Old rows go by `DELETE`, never `TRUNCATE`: a dump under way must see them.
+- Whoever left keeps one empty row: version is never used twice.
+- No change touches two users. Only thing they can meet in = `nuthatch_address` (email, owner), written in same statement as join or leave.
+- One save = all users with changes, one commit. Every statement says how many rows it touched: none = only that user is in doubt. PostgreSQL error = everyone in that save is.
+- User in doubt leaves memory and is read again. Newest row begins with `tip` = saved, answer goes out. Anything else = answer becomes 503. Never guess, never answer first.
+- Lock on whole database stays: no check at save stops second server from answering out of old copy. And lock is free again only once lost session's commit has happened or never will: so lock first, then read. Pooler breaks this: connect directly.
+- Lost connection = both connections closed, everyone out of memory, uploads over. Thread opens new `Store`, reads all as at start. Requests wait in their input buffer, 503 after `PATIENCE`.
+- Row changed, missing in between, or of another user = that account is shut, others go on. Nothing of it is deleted, attachments neither.
+- Attachment = entry in log (`file.rs`) plus contents in `nuthatch_file` (`parts.rs`), raw bytes, one part per page, second connection. Entry says whole only after all parts are in; parts go only after log without entry is saved. So crash leaves only parts nobody names: deleted by next session. That connection does not wait for disk: log's next commit flushes all WAL before it.
 - App keeps answer to announcement (`attachment/v2`) as its copy of item. So item changes there; end of upload changes only entry. Item changed at end = app's next edit refused.
-- Any bytes that are no whole block at their offset = damage = refuse to start.
-- Snapshot replaces log in one transaction by `DELETE`, never `TRUNCATE`: a dump under way must see old rows.
 - Versions of one item never share a second, account revision rises with every change. Some apps cut revision to seconds, so core compares seconds.
 
 ## 3. Only passkey, device secret or approval makes session
@@ -54,11 +61,12 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - Stored secrets and access codes are hashes, compared as hashes: plain `==` leaks nothing useful by time. Raw secret comparison = `Key::check`.
 - Request identity comes only from `App::claims`, except link to one attachment: signed, 5 minutes, apps follow it without token. Handlers see vault only through `State::session`. Never take user id from body or path.
 - Challenges and invitations = signed statements, never stored. Challenge works once: passkey remembers newest it answered. Invitation holds account id and hash of email address, address itself stands next to it in link. Used invitation = account exists; no other record.
-- Unanswered requests to join live in memory only, at most 16 per user.
+- Requests to join are saved like all else, at most 16 per user.
 
 ## 4. Proof covers code that runs
 
-- `decide` reads one user and answers, `alter` is only function that changes state, for requests and for log alike. Both proved equal to `model.rs`. No clock, randomness or I/O inside. One writer.
+- `decide` reads one user and answers, `alter` is only function that changes one, for requests and for rows alike. Both proved equal to `model.rs`. No clock, randomness or I/O inside.
+- `seal` and `open` proved to fit: what one says to save, other reads back as same user.
 - Theorems about model in `theorems.rs`. Theorem states wanted property in own words; never reuse predicate that code checks: proves nothing.
 - New rule = new theorem plus broken variant in `scripts/check.sh`.
 - Prove own logic, trust std. Std has the operation = call it, never rewrite it to get a proof. `vstd` specifies it = use that. It does not = state the assumption in `stdlib.rs`: one line of std, one ordinary test.
@@ -85,21 +93,23 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 
 ## 6. Request costs little more than its system calls
 
-- One thread serves, one `epoll` loop (`net.rs`). Turn = read all, run all, start commit, send what may leave, then close dead sockets. No locks, async runtime. Nothing blocks once serving.
-- One commit at a time; changes made meanwhile share next one.
-- Answer waits only while its user has unsaved changes (`App::settled`): others cannot show in it, that is proved. `App::about` names user; unnamed = waits for everything. Same for live updates.
+- One thread serves, one `epoll` loop (`net.rs`). Turn = read all, run all, start save, send what may leave, then close dead sockets. No locks, async runtime. Nothing blocks once serving.
+- One save at a time; changes made meanwhile share next one. Next save starts before answers of last one are sent.
+- Answer waits only while its user has unsaved changes (`App::shown`): others cannot show in it, that is proved. `App::here` and `App::user` = only ways to a user; they note whom answer is about. Same for live updates.
+- User not in memory: handler returns before it has done anything, loop runs request again once user is there. So: first look at user, then act.
+- Reading users and saving take turns: flood of made-up ids must not hold up saves.
 - Bound = floor: bare loop with same bytes and same commit. `cargo bench` prints both. Judge change by `over` and `ratio`, on musl target.
 - Two builds: `NUTHATCH=<binary> cargo bench`, ABBA order, compare best and range.
 - File goes through in chunks of 32 parts, at most two in memory per connection. Next chunk is asked for only when app took last one.
 - Response body is written straight into connection's buffer, length patched after. One spare buffer kept by loop.
 - Work once per item at write, not per sync: item stored as ready JSON, cipher front = template.
 - Token check = one MAC, no JSON.
-- Phone push = own thread (`phone.rs`), work goes over bounded channel, never waited for, dropped when full. Only other thread there is.
+- Phone push = own thread (`phone.rs`), work goes over bounded channel, never waited for, dropped when full. Only other thread that stays; one more opens lost database session.
 - Allocator = mimalloc, Microsoft's bindings, on every target.
 
 ## 7. Least code, least trust
 
-- Crypto in one module (`crypto.rs`). Hash, MAC, key derivation that only server reads = BLAKE3: tokens, challenges, invitations, links, export code, stored secrets, log blocks, page tags. Others fix it = theirs: SHA-256 (WebAuthn), SHA-1 (WebSocket). Signatures, randomness = AWS-LC. Exceptions: `postgres-protocol` signs in to database with its own; TLS to relay = rustls on AWS-LC, Mozilla roots, inside `ureq`.
+- Crypto in one module (`crypto.rs`). Hash, MAC, key derivation that only server reads = BLAKE3: tokens, challenges, invitations, links, export code, stored secrets, rows, page tags. Others fix it = theirs: SHA-256 (WebAuthn), SHA-1 (WebSocket). Signatures, randomness = AWS-LC. Exceptions: `postgres-protocol` signs in to database with its own; TLS to relay = rustls on AWS-LC, Mozilla roots, inside `ureq`.
 - Purpose string of `Key::derive` = permanent and unique.
 - `unsafe` forbidden in server crate.
 - Incoming = plain HTTP/1.1. TLS, client certificates = proxy's work, never trust what proxy checked. Proofs hold without it.
@@ -135,14 +145,14 @@ EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concur
 | `crates/core/src/model.rs` | State, requests, `decide`, `alter`, as mathematics |
 | `crates/core/src/theorems.rs` | What must hold of model |
 | `crates/core/src/state.rs` | State that runs, proved equal to model |
-| `crates/core/src/engine.rs` | State plus log: serve, seal block, snapshot, recover |
+| `crates/core/src/engine.rs` | Users in memory plus their rows: serve, seal, snapshot, open |
 | `crates/core/src/{wire,token,table}.rs` | Records, sealed statements, map |
 | `crates/core/src/{stdlib,crypto}.rs` | Trusted: std where `vstd` is silent; AWS-LC and BLAKE3 |
 | `crates/server/src/net.rs` | Loop, connections, timeouts |
 | `crates/server/src/{http,hub,json,text}.rs` | HTTP, WebSocket and SignalR, JSON, ids and dates |
 | `crates/server/src/{api,account,vault,page}.rs` | Routes; accounts, sign-in, devices; items; page files |
 | `crates/server/src/{app,icon,phone,webauthn}.rs` | What handlers share; website icons; phone push; passkey responses |
-| `crates/server/src/{db,parts,pg}.rs` | Log and attachments in PostgreSQL; its client |
+| `crates/server/src/{store,db,parts,pg}.rs` | Session with PostgreSQL; users; attachments' contents; its client |
 | `crates/server/src/{file,form,transfer}.rs` | Attachments: entries; multipart body; one file through one connection |
 | `crates/server/tests` | Real binary over TCP, software passkey |
 | `web/src` | Account page; `vault.js` = keys, `page.js` = screens |

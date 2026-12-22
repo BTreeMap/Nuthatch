@@ -10,9 +10,10 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::process::{Child, ChildStderr, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::time::Duration;
 
 #[path = "../../src/pg.rs"]
@@ -32,6 +33,25 @@ fn url(name: &str) -> String {
 
 pub fn database(name: &str) -> pg::Pg {
     pg::Pg::connect(&pg::Target::parse(&url(name)).unwrap()).unwrap()
+}
+
+/// Copies the tables' rows, those that `which` names.
+pub fn copy(from: &mut pg::Pg, to: &Server, which: &str) {
+    let mut to = database(&to.database);
+    for (table, columns, places) in [
+        ("log", "owner, version, body", "$1, $2, $3"),
+        ("address", "email, owner", "$1, $2"),
+        ("file", "owner, file, part, data", "$1, $2, $3, $4"),
+    ] {
+        to.rows("DEALLOCATE ALL").unwrap();
+        to.prepare("put", &format!("INSERT INTO nuthatch_{table} VALUES ({places})")).unwrap();
+        for row in from.rows(&format!("SELECT {columns} FROM nuthatch_{table} {which}")).unwrap() {
+            let values: Vec<[&[u8]; 1]> = row.iter().map(|v| [&v[..]]).collect();
+            to.bind("put", &values.iter().map(|v| &v[..]).collect::<Vec<_>>()).unwrap();
+        }
+        to.sync().unwrap();
+        to.finish().unwrap();
+    }
 }
 
 pub struct Process {
@@ -54,16 +74,28 @@ pub struct Server {
     pub port: u16,
     /// more variables for the process
     pub env: Vec<(&'static str, String)>,
+    /// what it said before it served
+    pub said: String,
 }
 
 impl Server {
     pub fn start() -> Server {
+        let mut s = Server::new();
+        s.boot();
+        s
+    }
+
+    /// Not started, on a database that exists.
+    pub fn on(database: String) -> Server {
+        Server { process: None, database, port: 0, env: Vec::new(), said: String::new() }
+    }
+
+    /// Not started, on an empty database.
+    pub fn new() -> Server {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let database = format!("nuthatch_test_{}_{n}", std::process::id());
         self::database("postgres").rows(&format!("CREATE DATABASE {database}")).unwrap();
-        let mut s = Server { process: None, database, port: 0, env: Vec::new() };
-        s.boot();
-        s
+        Server::on(database)
     }
 
     fn command(database: &str) -> Command {
@@ -106,6 +138,7 @@ impl Server {
                 let (_, port) = line.split_once(" on 127.0.0.1:").unwrap();
                 self.port = port.split(',').next().unwrap().parse().unwrap();
                 self.process = Some(process);
+                self.said = said;
                 return Ok(());
             }
             said += &line;
@@ -125,13 +158,9 @@ impl Server {
         self.process.as_ref().unwrap().child.id()
     }
 
-    /// Waits for the process to end by itself and returns its last words.
-    pub fn ended(&mut self) -> String {
-        let Process { mut child, mut said } = self.process.take().unwrap();
-        let mut last = String::new();
-        said.read_to_string(&mut last).unwrap();
-        assert!(!child.wait().unwrap().success());
-        last
+    /// The next line it says.
+    pub fn line(&mut self) -> String {
+        self.process.as_mut().unwrap().line()
     }
 
     /// Without warning, as a power cut would.
@@ -166,6 +195,73 @@ impl Drop for Server {
         self.kill();
         let _ = database("postgres").rows(&format!("DROP DATABASE {} WITH (FORCE)", self.database));
     }
+}
+
+/// Stands between a server and PostgreSQL, and hangs up when told to.
+pub struct Relay {
+    pub url: String,
+    cut: Arc<AtomicU8>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Cut {
+    /// PostgreSQL never hears of the save
+    Before = 1,
+    /// the server never hears that it is saved
+    After = 2,
+}
+
+impl Relay {
+    pub fn to(database: &str) -> Relay {
+        let given = url(database);
+        let (user, rest) = given.split_once('@').unwrap();
+        let (place, _) = rest.split_once('/').unwrap();
+        let place = place.to_owned();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cut = Arc::new(AtomicU8::new(0));
+        let shared = cut.clone();
+        std::thread::spawn(move || {
+            for server in listener.incoming() {
+                let (server, postgres) = (server.unwrap(), TcpStream::connect(&place).unwrap());
+                let ways = [(&server, &postgres), (&postgres, &server)]
+                    .map(|(from, to)| (from.try_clone().unwrap(), to.try_clone().unwrap()));
+                for (saves, (from, to)) in [true, false].into_iter().zip(ways) {
+                    let cut = shared.clone();
+                    std::thread::spawn(move || carry(saves, from, to, &cut));
+                }
+            }
+        });
+        Relay { url: format!("{user}@127.0.0.1:{port}/{database}"), cut }
+    }
+
+    /// Hangs up at the next save.
+    pub fn cut(&self, when: Cut) {
+        self.cut.store(when as u8, Ordering::SeqCst);
+    }
+}
+
+fn carry(saves: bool, mut from: TcpStream, mut to: TcpStream, cut: &AtomicU8) {
+    const SAVED: u8 = 3;
+    let mut chunk = [0; 65536];
+    while let Ok(n) = from.read(&mut chunk)
+        && n > 0
+    {
+        let when = cut.load(Ordering::SeqCst);
+        // the statement's name in the message that runs it
+        let save = saves && chunk[..n].windows(8).any(|w| w == b"\0append\0");
+        if save && when == Cut::Before as u8 || !saves && when == SAVED {
+            cut.store(0, Ordering::SeqCst);
+            break;
+        }
+        if save && when == Cut::After as u8 {
+            cut.store(SAVED, Ordering::SeqCst);
+        }
+        if to.write_all(&chunk[..n]).is_err() {
+            break;
+        }
+    }
+    let _ = (from.shutdown(Shutdown::Both), to.shutdown(Shutdown::Both));
 }
 
 pub struct Answer {

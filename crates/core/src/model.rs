@@ -128,7 +128,6 @@ pub enum Delta {
     Rekey { rev: u64, keys: Seq<u8> },
     Rewrap { cred: u128, wrapped: Seq<u8> },
     Leave,
-    /// asks live in memory only
     Ask { rq: u128, ask: Ask, now: u64 },
     Answer { rq: u128, key: Option<Seq<u8>> },
 }
@@ -137,10 +136,6 @@ pub enum Change {
     Keep,
     One(Delta),
     Rotate { rev: u64, keys: Seq<u8>, items: Map<u128, Item>, wrapped: Map<u128, Seq<u8>> },
-}
-
-pub open spec fn durable(d: Delta) -> bool {
-    !(d is Ask || d is Answer)
 }
 
 pub open spec fn live(u: User, c: Claims, now: u64) -> bool {
@@ -445,14 +440,6 @@ pub open spec fn fold(u: Option<User>, ds: Seq<Delta>) -> Option<User>
         u
     } else {
         alter(fold(u, ds.drop_last()), ds.last())
-    }
-}
-
-/// what a restart keeps of a user
-pub open spec fn forget(u: Option<User>) -> Option<User> {
-    match u {
-        Some(u) => Some(User { asks: Map::empty(), ..u }),
-        None => None,
     }
 }
 

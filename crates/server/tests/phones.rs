@@ -202,11 +202,13 @@ fn a_burst_becomes_two_calls() {
     let mut browser = App::login(&s, &key, 1);
     let _phone = App::login_as(&s, &key, 2, "0");
     let start = Instant::now();
+    // what comes before the first call is made would be in it
+    browser.call("POST", "/api/ciphers", cipher("2.first|b|c")).ok();
+    assert_eq!(relay.next().1["type"], 1);
     for i in 0..100 {
         browser.call("POST", "/api/ciphers", cipher(&format!("2.{i}|b|c"))).ok();
     }
     let rev = browser.get("/api/accounts/revision-date").as_u64().unwrap();
-    assert_eq!(relay.next().1["type"], 1);
     let (_, body) = relay.next();
     assert!(start.elapsed() > Duration::from_secs(4));
     // look at everything, as of the last change

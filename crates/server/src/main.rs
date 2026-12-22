@@ -13,6 +13,7 @@ mod page;
 mod parts;
 mod pg;
 mod phone;
+mod store;
 mod text;
 mod transfer;
 mod vault;
@@ -146,8 +147,7 @@ fn serve() -> Result<()> {
     let (site, secret, icons, push) = (site()?, secret()?, icons()?, push()?);
     let database = pg::Target::parse(&var("DATABASE_URL")?)
         .context("DATABASE_URL must have the form postgres://user:password@host:5432/database")?;
-    let (db, engine) = db::Db::open(&database)?;
-    let parts = parts::Parts::open(&database, &file::known(engine.state()))?;
+    let (store, contents) = store::Store::open(&database)?;
     let listener = match var("NUTHATCH_LISTEN") {
         Ok(listen) => TcpListener::bind(&listen).with_context(|| format!("cannot listen on {listen}"))?,
         // [::] takes IPv4 too, except on hosts without IPv6
@@ -157,7 +157,7 @@ fn serve() -> Result<()> {
         .context("cannot listen on port 8080")?,
     };
     let listen = listener.local_addr()?;
-    let mut app = app::App::new(engine, secret.as_bytes(), site);
+    let mut app = app::App::new(contents, secret.as_bytes(), site);
     app.icons = icons;
     app.phones = push.map(phone::Phones::start).transpose()?;
     eprintln!(
@@ -166,5 +166,5 @@ fn serve() -> Result<()> {
         app.site.origin,
         app.emails.len()
     );
-    net::Loop::new(app, db, parts, listener)?.run()
+    net::Loop::new(app, database, store, listener)?.run()
 }
