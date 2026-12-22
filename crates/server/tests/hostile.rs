@@ -190,7 +190,7 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
     let options = http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json();
     let new = a.call("POST", "/api/webauthn/options", Value::Null).ok().json();
     let fresh = Passkey::new(key.user.clone());
-    let invite = s.invite();
+    let (invite, _) = s.invite("c@example.org");
     let knock = json!({"email": "a@example.org", "deviceIdentifier": device_id(7), "publicKey": "k", "accessCode": "c", "type": 0});
     let ids = json!({"ids": [item, b.sync()["ciphers"][0]["id"]], "folderId": folder});
     let import = json!({"ciphers": [cipher("2.a|b|c")], "folders": [{"name": "2.f|o|l"}], "folderRelationships": [{"key": 0, "value": 0}]});

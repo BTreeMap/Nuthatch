@@ -142,9 +142,17 @@ impl Server {
         }
     }
 
-    pub fn invite(&self) -> String {
-        let out = Self::command(&self.database).arg("invite").output().unwrap();
-        String::from_utf8(out.stdout).unwrap().trim().split("#invite=").nth(1).unwrap().to_owned()
+    pub fn command_line(&self, args: &[&str]) -> std::process::Output {
+        Self::command(&self.database).args(args).output().unwrap()
+    }
+
+    /// What the page sends of a new link: the invitation and the address in it.
+    pub fn invite(&self, email: &str) -> (String, String) {
+        let out = self.command_line(&["invite", email]);
+        let said = String::from_utf8(out.stdout).unwrap();
+        let link = said.trim().strip_prefix(ORIGIN).and_then(|l| l.strip_prefix("/#")).unwrap();
+        let mut fields = form_urlencoded::parse(link.as_bytes()).map(|(_, value)| value.into_owned());
+        (fields.next().unwrap(), fields.next().unwrap())
     }
 
     /// Runs a statement in the server's database.
@@ -391,7 +399,7 @@ pub fn device_id(n: u32) -> String {
 /// Makes an account and gives its passkey.
 pub fn join(s: &Server, email: &str) -> Passkey {
     let mut http = Http::new(s.port);
-    let invite = s.invite();
+    let (invite, email) = s.invite(email);
     let body = json!({"invite": invite, "email": email}).to_string();
     let options = http.call("POST", "/api/join/options", &[], body.as_bytes()).ok().json();
     let key = Passkey::new(B64.decode(options["options"]["user"]["id"].as_str().unwrap()).unwrap());

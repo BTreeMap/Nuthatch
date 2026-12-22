@@ -188,27 +188,28 @@ pub fn open_challenge(key: &Key, bytes: &[u8], who: u128) -> (issued: Option<u64
     }
 }
 
-pub closed spec fn invitation_bytes(key: Seq<u8>, uid: u128, until: u64) -> Seq<u8> {
-    sealed(key, Fields { kind: INVITATION, a: uid, b: 0, x: 0, y: until, z: 0 })
+pub closed spec fn invitation_bytes(key: Seq<u8>, uid: u128, email: u128, until: u64) -> Seq<u8> {
+    sealed(key, Fields { kind: INVITATION, a: uid, b: email, x: 0, y: until, z: 0 })
 }
 
-pub fn invitation(key: &Key, uid: u128, until: u64) -> (out: Vec<u8>)
+/// email: a hash of the address, which goes along in the clear
+pub fn invitation(key: &Key, uid: u128, email: u128, until: u64) -> (out: Vec<u8>)
     ensures
-        out@ == invitation_bytes(key@, uid, until),
+        out@ == invitation_bytes(key@, uid, email, until),
 {
-    seal(key, Fields { kind: INVITATION, a: uid, b: 0, x: 0, y: until, z: 0 })
+    seal(key, Fields { kind: INVITATION, a: uid, b: email, x: 0, y: until, z: 0 })
 }
 
-/// The account an invitation makes, and until when.
-pub fn open_invitation(key: &Key, bytes: &[u8]) -> (r: Option<(u128, u64)>)
+/// The account an invitation makes, for whom, and until when.
+pub fn open_invitation(key: &Key, bytes: &[u8]) -> (r: Option<(u128, u128, u64)>)
     ensures
         match r {
-            Some((uid, until)) => bytes@ == invitation_bytes(key@, uid, until),
+            Some((uid, email, until)) => bytes@ == invitation_bytes(key@, uid, email, until),
             None => true,
         },
 {
     match open(key, bytes) {
-        Some(f) if f.kind == INVITATION && f.b == 0 && f.x == 0 && f.z == 0 => Some((f.a, f.y)),
+        Some(f) if f.kind == INVITATION && f.x == 0 && f.z == 0 => Some((f.a, f.b, f.y)),
         _ => None,
     }
 }

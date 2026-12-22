@@ -4,7 +4,8 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const show = (id) => ["join", "enter", "home"].forEach((s) => ($(s).hidden = s !== id));
-const invite = new URLSearchParams(location.hash.slice(1)).get("invite");
+const link = new URLSearchParams(location.hash.slice(1));
+const [invite, email] = [link.get("invite"), link.get("email") ?? ""];
 /** Apps always offer single sign-on, and open this page for it. */
 const sso = location.hash.startsWith("#/sso");
 
@@ -183,7 +184,6 @@ $("export").ontoggle = () => $("export").open && code().catch((e) => note(e.mess
 const named = () => prompt("Passkey name, such as its provider:", "")?.trim().slice(0, 50) || "Passkey";
 
 async function join() {
-  const email = $("email").value;
   await start();
   const { options, userId } = await call("POST", "api/join/options", { invite, email });
   const made = await createPasskey(options);
@@ -220,10 +220,7 @@ const gone = () =>
     method: "DELETE", keepalive: true, headers: { authorization: `Bearer ${session.token}` },
   });
 
-$("join").querySelector("form").onsubmit = (e) => {
-  e.preventDefault();
-  run(e.submitter, join);
-};
+$("create").onclick = (e) => run(e.target, join);
 $("signin").onclick = (e) => run(e.target, async () => {
   await start();
   await signIn();
@@ -235,7 +232,7 @@ $("leave").onclick = (e) => run(e.target, async () => {
   signedOut();
 });
 $("erase").onclick = (e) => run(e.target, async () => {
-  if (!confirm(`Delete the account ${session.email} and all its items?`)) return;
+  if (!confirm(`Delete the account ${session.email} and everything in its vault?`)) return;
   await recently();
   await call("DELETE", "api/accounts");
   signedOut("Account deleted.");
@@ -247,6 +244,7 @@ setInterval(() => {
   if ($("export").open) code().catch(() => {});
 }, 3000);
 
+$("email").textContent = email;
 show(invite ? "join" : "enter");
 if (sso) note("Single sign-on is not supported. In the app, choose Log in with passkey or Log in with device.");
 if (!window.PublicKeyCredential) note("This browser does not support passkeys.");

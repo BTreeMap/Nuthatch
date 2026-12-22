@@ -79,11 +79,6 @@ impl Profile {
     }
 }
 
-/// One address, however it is typed.
-pub fn normal(email: &str) -> String {
-    email.trim().to_lowercase()
-}
-
 /// Refused, with the status and the words the app shows.
 pub struct Refusal(pub u16, pub &'static str);
 

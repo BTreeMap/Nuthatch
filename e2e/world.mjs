@@ -197,7 +197,7 @@ async function start() {
 
   return {
     journal, refused, icons, contexts, file, boot, kill, browser, desktop,
-    invite: () => execFileSync(binary, ["invite"], { env }).toString().trim(),
+    invite: (email) => execFileSync(binary, ["invite", email], { env }).toString().trim(),
     /** Refusals that must have come: takes them off the list. */
     expect: (line) => {
       const others = refused.filter((r) => !r.startsWith(line));
@@ -291,9 +291,8 @@ class Browser {
     return new Browser(await opened, undefined, this.journal);
   }
 
-  async join(link, email) {
+  async join(link) {
     await this.page.goto(link);
-    await this.page.fill("#email", email);
     await this.press("Create passkey");
     await this.page.locator("#home").waitFor();
   }

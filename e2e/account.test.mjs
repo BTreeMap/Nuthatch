@@ -10,17 +10,16 @@ test("an account from invitation to deletion", (t) => path(t, async (w) => {
   const create = async (link) => {
     await page.goto("about:blank");
     await page.goto(link);
-    assert.equal(await page.locator("input[type=password]").count(), 0);
-    await page.fill("#email", "joe@example.org");
+    assert.equal(await page.locator("input").count(), 0, "there is nothing to type");
     await joe.press("Create passkey");
   };
 
   await create(`${ORIGIN}/#invite=made-up`);
-  await note("This invitation link is invalid or has expired.");
+  await note("This invitation link is incomplete or has expired.");
   w.expect("403 POST /api/join/options");
 
   // a provider that cannot hold a key, and a person who changes their mind, leave the invitation as it was
-  const link = w.invite();
+  const link = w.invite("joe@example.org");
   for (const [options, says] of [
     [{ hasPrf: false }, "does not support the WebAuthn PRF extension"], [{ isUserVerified: false }, "The passkey prompt was cancelled or timed out."],
   ]) {
@@ -30,6 +29,9 @@ test("an account from invitation to deletion", (t) => path(t, async (w) => {
     await unfit.remove();
   }
   const phone = await joe.provider();
+  await create(link.replace("joe", "ann"));
+  await note("This invitation link is incomplete or has expired.");
+  w.expect("403 POST /api/join/options");
   await create(link);
   await page.locator("#home").waitFor();
   await create(link);
@@ -91,6 +93,6 @@ test("an account from invitation to deletion", (t) => path(t, async (w) => {
   await key.remove();
   await phone.remove();
   await joe.provider();
-  await create(w.invite());
+  await create(w.invite("joe@example.org"));
   await page.locator("#home").waitFor();
 }));

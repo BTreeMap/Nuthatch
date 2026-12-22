@@ -8,7 +8,7 @@ import { LEAKED, path } from "./world.mjs";
 test("a vault in daily use", (t) => path(t, async (w) => {
   const joe = await w.browser();
   await joe.provider();
-  await joe.join(w.invite(), "joe@example.org");
+  await joe.join(w.invite("joe@example.org"));
   await joe.chooseServer();
   await joe.signIn();
   await joe.reads("Your vault is empty");

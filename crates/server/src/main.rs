@@ -40,8 +40,10 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["serve"] => serve(),
-        ["invite"] => invite(7),
-        ["invite", days] => invite(days.parse().context("days must be a number")?),
+        ["invite", email] => invite(email, 7),
+        ["invite", email, days] => {
+            invite(email, days.parse().context("the number of days must be a number")?)
+        }
         _ => {
             println!("{USAGE}");
             Ok(())
@@ -116,10 +118,12 @@ fn push() -> Result<Option<phone::Account>> {
     Ok(Some(phone::Account { id, key, relay, identity }))
 }
 
-fn invite(days: u64) -> Result<()> {
+fn invite(email: &str, days: u64) -> Result<()> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
     let until = (now + Duration::from_secs(days * 86_400)).as_millis() as u64;
-    println!("{}", account::invite(&site()?.origin, &app::Keys::new(secret()?.as_bytes()), until));
+    let keys = app::Keys::new(secret()?.as_bytes());
+    let link = account::invite(&site()?.origin, &keys, email, until);
+    println!("{}", link.with_context(|| format!("{email} is not an email address"))?);
     Ok(())
 }
 

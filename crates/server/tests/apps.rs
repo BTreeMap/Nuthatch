@@ -25,8 +25,7 @@ fn join_sign_in_and_sync() {
 fn an_invitation_makes_one_account() {
     let s = Server::start();
     let mut http = Http::new(s.port);
-    let invite = s.invite();
-    let mut join = |email: &str, invite: &str| {
+    let mut join = |(invite, email): &(String, String)| {
         let body = json!({"invite": invite, "email": email}).to_string();
         let options = http.call("POST", "/api/join/options", &[], body.as_bytes());
         if options.status != 200 {
@@ -40,15 +39,42 @@ fn an_invitation_makes_one_account() {
         });
         http.call("POST", "/api/join", &[], body.to_string().as_bytes())
     };
-    join("a@example.org", &invite).ok();
-    assert_eq!(join("b@example.org", &invite).message(), "This invitation was already used.");
-    assert_eq!(
-        join("A@example.org", &s.invite()).message(),
-        "An account with this email address already exists."
-    );
-    let mut forged = invite.into_bytes();
+    let first = s.invite(" Joe+1@Example.org ");
+    assert_eq!(first.1, "joe+1@example.org");
+    // made in advance: a second link for one address is no second account
+    let second = s.invite("joe+1@example.org");
+    join(&first).ok();
+    for link in [&first, &second] {
+        let again = join(link);
+        assert_eq!((again.status, again.message().contains("already an account")), (403, true));
+    }
+    // it is good for its address only, and cannot be changed
+    let (invite, email) = s.invite("anna@example.org");
+    let mut forged = invite.clone().into_bytes();
     forged[20] ^= 1;
-    assert_eq!(join("c@example.org", std::str::from_utf8(&forged).unwrap()).status, 403);
+    for (invite, email) in [
+        (invite.clone(), "ben@example.org".to_owned()),
+        (invite.clone(), "Anna@example.org".to_owned()),
+        (invite.clone(), String::new()),
+        (String::from_utf8(forged).unwrap(), email.clone()),
+        (String::new(), email.clone()),
+    ] {
+        let refused = join(&(invite, email));
+        assert_eq!((refused.status, refused.message().contains("incomplete or has expired")), (403, true));
+    }
+    join(&(invite, email)).ok();
+    for bad in ["", "anna", "@example.org", "anna@", "an na@example.org", "anna@example.org\n"] {
+        let out = s.command_line(&["invite", bad]);
+        assert_eq!(
+            (out.status.success(), out.stdout.is_empty()),
+            (bad.ends_with('\n'), !bad.ends_with('\n')),
+            "{bad:?}"
+        );
+    }
+    let expired = s.command_line(&["invite", "ben@example.org", "0"]).stdout;
+    let link = String::from_utf8(expired).unwrap();
+    let invite = link.split("#invite=").nth(1).unwrap().split('&').next().unwrap().to_owned();
+    assert_eq!(join(&(invite, "ben@example.org".into())).status, 403);
 }
 
 #[test]

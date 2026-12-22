@@ -1,15 +1,16 @@
 //! Accounts, sign-in, devices, passkeys.
 
-use crate::app::{Answer, App, Keys, NOT_FOUND, Profile, Refusal, SIGNED_OUT, UNREADABLE, normal};
+use crate::app::{Answer, App, Keys, NOT_FOUND, Profile, Refusal, SIGNED_OUT, UNREADABLE};
 use crate::hub::{Push, Topic};
 use crate::json::Put;
-use crate::text::{b64, parse_uuid, put_b64, unb64, unb64_exact, uuid_text};
+use crate::text::{b64, parse_uuid, put_b64, unb64_exact, uuid_text};
 use crate::vault;
 use crate::webauthn::{Assertion, Registration};
 use nuthatch_core::crypto::{hash, random};
 use nuthatch_core::model::{ASK_LIFE, TOKEN_LIFE, TOUCH_LIFE};
 use nuthatch_core::state::{Ask, Asserted, Claims, Device, Op, Passkey, Req, Resp, User};
-use nuthatch_core::token::{access, challenge, invitation, open_invitation};
+use nuthatch_core::token::{SEALED, access, challenge, invitation, open_invitation};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::borrow::Cow;
@@ -61,9 +62,44 @@ fn info<'a, T: Deserialize<'a>>(b: &'a [u8]) -> T {
     serde_json::from_slice(b).expect("written by this server")
 }
 
-/// A link that makes one account. The account's id is in it, so using it twice cannot make two.
-pub fn invite(origin: &str, keys: &Keys, until: u64) -> String {
-    format!("{origin}/#invite={}", b64(&invitation(&keys.invitation, App::id(), until)))
+// Invitations
+
+/// One address, however it is typed.
+pub fn normal(email: &str) -> String {
+    email.trim().to_lowercase()
+}
+
+/// What an invitation signs of the address.
+fn digest(email: &str) -> u128 {
+    u128::from_be_bytes(*hash(email.as_bytes()).first_chunk().expect("a hash is longer"))
+}
+
+/// A link that makes one account: its id, its email address and an end, signed. Nothing is stored. A used link is one
+/// whose account exists. None: that is no address.
+pub fn invite(origin: &str, keys: &Keys, email: &str, until: u64) -> Option<String> {
+    let email = normal(email);
+    let (name, place) = email.split_once('@')?;
+    // it ends up in tokens and headers
+    let plain = email.len() <= 254 && !email.contains(|c: char| c.is_whitespace() || c.is_control());
+    (plain && !name.is_empty() && !place.is_empty()).then(|| {
+        let sealed = invitation(&keys.invitation, App::id(), digest(&email), until);
+        format!("{origin}/#invite={}&email={}", b64(&sealed), utf8_percent_encode(&email, NON_ALPHANUMERIC))
+    })
+}
+
+const UNINVITED: Refusal =
+    Refusal(403, "This invitation link is incomplete or has expired. Ask for a new one.");
+const USED: Refusal = Refusal(403, "There is already an account with this email address. Sign in instead.");
+
+/// The id and the end that an invitation for this address holds.
+fn invited(app: &App, invite: &str, email: &str) -> Answer<(u128, u64)> {
+    let (uid, signed, until) = unb64_exact::<SEALED>(invite.as_bytes())
+        .and_then(|sealed| open_invitation(&app.keys.invitation, &sealed))
+        .ok_or(UNINVITED)?;
+    if signed != digest(email) || app.now >= until {
+        return Err(UNINVITED);
+    }
+    if app.emails.contains_key(email) { Err(USED) } else { Ok((uid, until)) }
 }
 
 // Passkeys
@@ -162,17 +198,6 @@ pub fn drop_passkey(app: &mut App, c: &Claims, cred: u128) -> Answer {
 
 // Joining
 
-const USED: Refusal = Refusal(403, "This invitation was already used.");
-
-fn invited(app: &App, invite: &str) -> Answer<(u128, u64)> {
-    match unb64(invite).and_then(|bytes| open_invitation(&app.keys.invitation, &bytes)) {
-        // the core decides again; this spares a person from making a passkey for nothing
-        Some((uid, _)) if app.emails.values().any(|id| *id == uid) => Err(USED),
-        Some((uid, until)) if app.now < until => Ok((uid, until)),
-        _ => Err(Refusal(403, "This invitation link is invalid or has expired.")),
-    }
-}
-
 #[derive(Deserialize)]
 struct JoinOptions<'a> {
     #[serde(borrow)]
@@ -183,24 +208,12 @@ struct JoinOptions<'a> {
 
 pub fn join_options(app: &App, body: &[u8], out: &mut Vec<u8>) -> Answer {
     let ask: JoinOptions = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
-    let (uid, _) = invited(app, &ask.invite)?;
-    creation_options(app, uid, &usable(app, &ask.email)?, &[], out);
+    let (uid, _) = invited(app, &ask.invite, &ask.email)?;
+    creation_options(app, uid, &ask.email, &[], out);
     // the page binds the account's keys to its id
     out.truncate(out.len() - 1);
     out.raw(r#","userId":"#).id(uid).raw("}");
     Ok(())
-}
-
-fn usable(app: &App, email: &str) -> Answer<String> {
-    let email = normal(email);
-    match email.split_once('@') {
-        Some((a, b)) if !a.is_empty() && !b.is_empty() && email.len() <= 254 => {}
-        _ => return Err(Refusal(400, "Enter a valid email address.")),
-    }
-    if app.emails.contains_key(&email) {
-        return Err(Refusal(400, "An account with this email address already exists."));
-    }
-    Ok(email)
 }
 
 #[derive(Deserialize)]
@@ -217,8 +230,8 @@ struct Join<'a> {
 
 pub fn join(app: &mut App, body: &[u8]) -> Answer {
     let join: Join = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
-    let (uid, until) = invited(app, &join.invite)?;
-    let email = usable(app, &join.email)?;
+    let (uid, until) = invited(app, &join.invite, &join.email)?;
+    let email = join.email.into_owned();
     Keyring::read(join.keys.get().as_bytes()).ok_or(UNREADABLE)?;
     let (cred, passkey) = new_passkey(app, &join.passkey, uid)?;
     let profile = Profile { email: email.clone(), name: None, color: None, created: app.now }.bytes();

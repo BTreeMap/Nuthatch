@@ -22,18 +22,14 @@
 
   <section id="join" hidden>
     <h1>Create account</h1>
-    <p>A passkey unlocks the vault. If every passkey is lost, the vault cannot be recovered.</p>
-    <form>
-      <label for="email">Email address</label>
-      <input id="email" type="email" autocomplete="email" required autofocus>
-      <p class="hint">Identifies the account in apps. No email is sent.</p>
-      <button>Create passkey</button>
-    </form>
+    <p>Your passkey opens your vault. If you lose all your passkeys, nobody can open it again, including the person who runs this server.</p>
+    <p>This account is for <b id="email"></b>. You will enter this address when you connect an app.</p>
+    <button id="create">Create passkey</button>
   </section>
 
   <section id="enter" hidden>
     <h1>Account</h1>
-    <p>Manage passkeys and devices. A new account needs an invitation link.</p>
+    <p>Sign in to manage your passkeys and devices. To create an account, open the invitation link you received.</p>
     <button id="signin">Sign in with passkey</button>
   </section>
 
@@ -51,13 +47,13 @@
       <ol>
         <li>In a Bitwarden app, choose <b>Self-hosted</b> and enter <code id="address"></code>.</li>
         <li>In a Chromium extension, choose <b>Log in with passkey</b>.</li>
-        <li>In any other app, enter your email address, choose <b>Log in with device</b>, and approve the request here if both phrases match.</li>
+        <li>In any other app, enter your email address and choose <b>Log in with device</b>. The request then appears here. Approve it only if both screens show the same phrase.</li>
       </ol>
     </details>
     <details id="export">
       <summary>Verification code for exports</summary>
       <p><output id="code"></output></p>
-      <p>The app says this code was emailed; this server shows it here instead. It changes every 5 minutes.</p>
+      <p>When you export your vault, the app says it emailed you a code. This server does not send email, so the code is here instead. It changes every 5 minutes.</p>
     </details>
 
     <h2>Passkeys</h2>

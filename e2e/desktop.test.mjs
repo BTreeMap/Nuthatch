@@ -7,7 +7,7 @@ import { ORIGIN, path } from "./world.mjs";
 test("the desktop app", (t) => path(t, async (w) => {
   const joe = await w.browser();
   await joe.provider();
-  await joe.join(w.invite(), "joe@example.org");
+  await joe.join(w.invite("joe@example.org"));
   await joe.chooseServer();
   await joe.signIn();
   // the account page stays open in the first tab, which holds the passkey

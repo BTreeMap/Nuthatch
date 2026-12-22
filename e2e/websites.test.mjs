@@ -6,7 +6,7 @@ import { PHISH, SHOP, path } from "./world.mjs";
 test("signing in to websites", (t) => path(t, async (w) => {
   const joe = await w.browser();
   await joe.provider();
-  await joe.join(w.invite(), "joe@example.org");
+  await joe.join(w.invite("joe@example.org"));
   await joe.chooseServer();
   await joe.signIn();
 
