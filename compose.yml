@@ -1,14 +1,25 @@
 services:
-  nuthatch:
-    build: .
+  postgres:
+    image: postgres:18-alpine3.23
     restart: unless-stopped
     environment:
+      POSTGRES_USER: nuthatch
+      POSTGRES_PASSWORD: nuthatch
+      POSTGRES_DB: nuthatch
+    volumes:
+      - data:/var/lib/postgresql
+
+  nuthatch:
+    image: ghcr.io/btreemap/nuthatch:latest
+    build: .
+    restart: unless-stopped
+    depends_on: [postgres]
+    environment:
+      DATABASE_URL: postgres://nuthatch:nuthatch@postgres:5432/nuthatch
       NUTHATCH_ORIGIN: ${NUTHATCH_ORIGIN:?public URL, such as https://vault.example.org}
       NUTHATCH_SERVER_SECRET: ${NUTHATCH_SERVER_SECRET:?generate one with openssl rand -base64 33}
     ports:
       - 127.0.0.1:8080:8080
-    volumes:
-      - data:/data
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

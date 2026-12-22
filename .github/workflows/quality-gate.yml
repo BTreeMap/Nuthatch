@@ -36,7 +36,15 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:18-alpine3.23
+        env:
+          POSTGRES_PASSWORD: nuthatch
+        ports: [5432:5432]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
     env:
+      DATABASE_URL: postgres://postgres:nuthatch@localhost:5432/postgres
       EXTENSION_VERSION: 2026.10.1
       EXTENSION_SHA256: d7c2d924f0d21ccb36f57e39bdaf732732644e94db95d5dd967629d8b878b93a
       DESKTOP_VERSION: 2026.10.1
@@ -96,3 +104,8 @@ jobs:
           docker compose up -d --build
           curl -fsS --retry 10 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/api/config
           docker compose exec nuthatch /nuthatch invite
+          docker compose exec -T postgres pg_dump -U nuthatch -Fc nuthatch > nuthatch.dump
+          docker compose stop nuthatch
+          docker compose exec -T postgres pg_restore -U nuthatch -d nuthatch --clean --if-exists < nuthatch.dump
+          docker compose start nuthatch
+          curl -fsS --retry 10 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/api/config

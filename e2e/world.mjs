@@ -1,10 +1,13 @@
 // What every path starts from: a real server behind a proxy that ends TLS, real Chromium with the official extension,
 // the official desktop app, and other websites, all on this machine.
 //
-//   EXTENSION=<unpacked extension> DESKTOP=<desktop app> node --test e2e/*.test.mjs      needs openssl and xvfb-run
+//   EXTENSION=<unpacked extension> DESKTOP=<desktop app> node --test e2e/*.test.mjs
 //
-//   NUTHATCH   server binary (default target/release/nuthatch)
-//   CHROME     browser binary (default google-chrome; must allow unpacked extensions)
+//   DATABASE_URL   PostgreSQL 18 whose user may create databases, as for cargo test
+//   NUTHATCH       server binary (default target/release/nuthatch)
+//   CHROME         browser binary (default google-chrome; must allow unpacked extensions)
+//
+// Needs openssl, psql and xvfb-run.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { X509Certificate, createHash } from "node:crypto";
@@ -71,12 +74,15 @@ async function start() {
   const spki = new X509Certificate(cert).publicKey.export({ type: "spki", format: "der" });
   const pin = createHash("sha256").update(spki).digest("base64");
 
-  mkdirSync(file("data"));
+  const database = `nuthatch_e2e_${process.pid}_${Date.now()}`;
+  const url = (name) => process.env.DATABASE_URL.replace(/[^/]+$/, name);
+  const sql = (text) => execFileSync("psql", [url("postgres"), "-qc", text]);
+  sql(`CREATE DATABASE ${database}`);
   const port = await free();
   const env = {
     NUTHATCH_ORIGIN: ORIGIN,
     NUTHATCH_SERVER_SECRET: "a secret for tests only, 32 characters or more",
-    NUTHATCH_DATA: file("data"),
+    DATABASE_URL: url(database),
     NUTHATCH_LISTEN: `127.0.0.1:${port}`,
   };
   let child;
@@ -192,6 +198,7 @@ async function start() {
       }
       for (const c of contexts) await c.close().catch(() => {});
       child.kill("SIGKILL");
+      sql(`DROP DATABASE ${database} WITH (FORCE)`);
       proxy.close();
       others.close();
       rmSync(work, { recursive: true, force: true });
