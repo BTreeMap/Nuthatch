@@ -128,6 +128,30 @@ fn no_password_ever_signs_in() {
     }
 }
 
+/// Anyone can send these, and PostgreSQL refuses a text with a NUL.
+#[test]
+fn what_is_no_address_belongs_to_nobody() {
+    let s = Server::start();
+    let mut http = Http::new(s.port);
+    for email in
+        ["nobody@example.org", "a\0b@example.org", "a b@example.org", "a", "@", "", &"é@".repeat(200)]
+    {
+        let knock =
+            json!({"email": email, "deviceIdentifier": device_id(1), "publicKey": "k", "accessCode": "c"});
+        let answer = http.call("POST", "/api/auth-requests", &[], knock.to_string().as_bytes());
+        assert_eq!((answer.status, answer.message().contains("No account")), (404, true), "{email:?}");
+        let grant = form(&[
+            ("grant_type", "password"),
+            ("username", email),
+            ("password", "c"),
+            ("authRequest", &device_id(1)),
+            ("deviceIdentifier", &device_id(1)),
+        ]);
+        let answer = http.call("POST", "/identity/connect/token", &[], &grant);
+        assert_eq!((answer.status, answer.message().contains("not approved")), (400, true), "{email:?}");
+    }
+}
+
 #[test]
 fn another_device_joins_by_approval() {
     let s = Server::start();
