@@ -663,7 +663,8 @@ fn put_device(dev: u128, d: &Device, asks: &[(u128, &Ask)], out: &mut Vec<u8>) {
     out.raw(r#","typeName":"#).text(device_type(i.r#type));
     out.raw(r#","creationDate":"#).date(i.created).raw(r#","lastActivityDate":null,"isTrusted":false"#);
     out.raw(r#","encryptedUserKey":null,"encryptedPublicKey":null,"devicePendingAuthRequest":"#);
-    match asks.iter().find(|(_, a)| a.dev == dev && a.key.is_none()) {
+    let waiting = asks.iter().filter(|(_, a)| a.dev == dev && a.key.is_none());
+    match waiting.max_by_key(|(_, a)| a.until) {
         Some((rq, a)) => {
             out.raw(r#"{"id":"#)
                 .id(*rq)
