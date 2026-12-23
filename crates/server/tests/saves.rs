@@ -21,6 +21,14 @@ fn disconnect(s: &Server, which: &str) -> usize {
     .len()
 }
 
+/// The server's connections, each by its process in PostgreSQL.
+fn connections(s: &Server) -> Vec<Vec<bytes::Bytes>> {
+    s.sql(
+        "SELECT pid FROM pg_stat_activity WHERE datname = current_database() \
+         AND application_name = 'nuthatch' AND pid <> pg_backend_pid()",
+    )
+}
+
 /// How often each name is in the vault.
 fn names(app: &mut App) -> HashMap<String, usize> {
     let mut all = HashMap::new();
@@ -99,9 +107,15 @@ fn every_answer_is_true_while_connections_are_lost() {
     answers_are_true(|s, saved| {
         for _ in 0..12 {
             std::thread::sleep(Duration::from_millis(150));
-            let before = saved();
-            disconnect(s, IDLE);
+            let old = connections(s);
+            while disconnect(s, IDLE) == 0 {}
+            // Three new ones = server got over it. Before that, next save may still be lost.
+            eventually(|| {
+                let new = connections(s);
+                new.len() == 3 && !new.iter().any(|one| old.contains(one))
+            });
             // it saves again soon after
+            let before = saved();
             let late = Instant::now() + Duration::from_secs(20);
             while saved() < before + 50 {
                 assert!(Instant::now() < late, "no more saves");

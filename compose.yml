@@ -18,7 +18,7 @@ services:
       DATABASE_URL: postgres://nuthatch:nuthatch@postgres:5432/nuthatch
       NUTHATCH_ORIGIN: ${NUTHATCH_ORIGIN:?public URL, such as https://vault.example.org}
       NUTHATCH_SERVER_SECRET: ${NUTHATCH_SERVER_SECRET:?generate one with openssl rand -base64 33}
-      # these may be left out; see README.md
+      # these may be left out; see docs/operations.md
       NUTHATCH_ICONS: ${NUTHATCH_ICONS:-}
       NUTHATCH_MEMORY: ${NUTHATCH_MEMORY:-}
       NUTHATCH_PUSH_ID: ${NUTHATCH_PUSH_ID:-}

@@ -1,0 +1,130 @@
+# Nuthatch operations
+
+Nuthatch is a single process with one HTTP listener (port 8080) on top of a PostgreSQL database. It implements the part of Bitwarden's server interface that the official apps need for personal vaults. The apps encrypt a vault before they send it, so the server stores only ciphertext. It decides who may sign in, which device may join and which of two conflicting edits is kept.
+
+This document covers deployment, the database, recovery, connections to other services, and configuration. The [README](../README.md) covers the first start, the supported apps, and what is proved about the server.
+
+## Deployment model
+
+The server speaks HTTP/1.1 without TLS. The reverse proxy or tunnel in front of it terminates TLS and must forward WebSockets, through which the browser extension and the desktop app learn of changes.
+
+`NUTHATCH_ORIGIN` is permanent. Its hostname is the WebAuthn relying party ID to which every passkey is bound, so under another hostname no passkey opens its vault.
+
+The proxy must accept request bodies as large as the attachments that users store, which Nuthatch limits to 100 MiB. nginx refuses bodies over 1 MB unless `client_max_body_size` is raised, and Cloudflare's free plan refuses those over 100 MB.
+
+A proxy can also ask for a client certificate, if each app is able to send one:
+
+- The extension cannot reach the server, and shows no error, until the browser knows which certificate to use. Set Chrome's `AutoSelectCertificateForUrls` policy, or open the server's URL in a tab and choose the certificate there.
+- The Linux desktop app sends the first certificate in the user's store that fits.
+- The Android app has a setting for a certificate. We have not tested it.
+
+The image contains one static binary, and runs as uid 65532 with a read-only root filesystem and no capabilities. It is built for `linux/amd64` and `linux/arm64`.
+
+## Accounts
+
+An account is created with an invitation link:
+
+```bash
+docker compose exec nuthatch /nuthatch invite joe@example.org       # valid for 7 days
+docker compose exec nuthatch /nuthatch invite joe@example.org 2     # valid for 2 days
+```
+
+The link is signed and creates one account. The server does not store it, so an unused link cannot be withdrawn before it expires, except by replacing `NUTHATCH_SERVER_SECRET`. An account whose passkeys are all lost cannot be recovered, because the server never holds a key that opens a vault.
+
+## Storage
+
+Nuthatch needs PostgreSQL 18 or later and opens three connections. They are not encrypted, so keep both programs on one host or on a private network.
+
+An advisory lock, held for the duration of a connection, ensures that one server at a time uses a database. A second server waits for the lock, and takes over when the first one stops. The lock does not work through a connection pooler, so Nuthatch has to connect to PostgreSQL directly.
+
+A change is committed to disk before the app is told that it is saved. Failures are handled as follows:
+
+| Failure | Behavior |
+|---|---|
+| PostgreSQL restarts or the connection breaks | The server reconnects. Requests wait for up to about 10 seconds and then fail with 503 |
+| A change cannot be saved | The app gets an error and the change is undone |
+| Rows of an account are damaged | The server logs it and refuses that account. Other accounts are not affected |
+
+## Backup and recovery
+
+The database holds all state, including attachments, each of which takes 1.02 times its size. The dump can run while Nuthatch serves requests:
+
+```bash
+docker compose exec -T postgres pg_dump -U nuthatch -Fc nuthatch > nuthatch.dump
+```
+
+To restore it:
+
+```bash
+docker compose stop nuthatch
+docker compose exec -T postgres pg_restore -U nuthatch -d nuthatch --clean --if-exists < nuthatch.dump
+docker compose start nuthatch
+```
+
+No stored data depends on `NUTHATCH_SERVER_SECRET`. With another secret, open invitations stop working and apps may have to sign in again.
+
+## Upgrades
+
+Take a backup, then run `docker compose pull nuthatch` and `docker compose up -d`.
+
+## Push to phones
+
+Without push, a phone shows a change at its next sync, which can take 30 minutes.
+
+Apple and Google deliver notifications to Bitwarden's apps only from Bitwarden, so Nuthatch sends them through Bitwarden's push relay, as Bitwarden's own self-hosted server does. Request an installation ID and key at [bitwarden.com/host](https://bitwarden.com/host), add them to `.env`, and run `docker compose up -d`. The log then states whether Bitwarden accepted them.
+
+```bash
+NUTHATCH_PUSH_ID=<installation ID>
+NUTHATCH_PUSH_KEY=<installation key>
+```
+
+For an ID from the EU region, also set `NUTHATCH_PUSH_RELAY=https://api.bitwarden.eu` and `NUTHATCH_PUSH_IDENTITY=https://identity.bitwarden.eu`.
+
+The relay learns the time and kind of a change, the random IDs of the user, the item and the device, and the address that Apple or Google assigned to the phone. It learns no names, email addresses or vault contents. If the relay is unavailable, only push stops working. Push requires the apps from the App Store or Google Play.
+
+We have tested push against a stand-in for the relay, and not yet with Bitwarden's relay and a phone.
+
+## Other services that apps contact
+
+| Purpose | Service | What it learns |
+|---|---|---|
+| Website icons | Bitwarden's icon server, or the one in `NUTHATCH_ICONS` | The hostname of the website and the IP address of the device |
+| Vault health report | Have I Been Pwned | The first five characters of each password's SHA-1 hash |
+| Phishing blocker in the extension | A list published by Bitwarden | That the list was downloaded. The app compares addresses on the device |
+
+For icons, Nuthatch redirects the app to the icon server and does not contact it itself. It never redirects for local names such as `router.lan` or for names under the vault's own domain. With `NUTHATCH_ICONS=off` it redirects for none, and every website has the same icon.
+
+## Verification codes for exports
+
+Before an export, an app asks for a verification code and says that it was emailed. Nuthatch sends no email and shows the code on the account page instead, under Code for exports. A backup made on that page needs no code.
+
+## Resource use
+
+Nuthatch reads an account from PostgreSQL on first use, which takes about 1 ms for 500 items, and then keeps it in memory. It uses 6 MB without accounts, and about 100 MB with 100 accounts of 1,000 items each. When it reaches the limit set by `NUTHATCH_MEMORY`, it evicts the accounts that were unused for the longest time.
+
+A vault can have up to 256 MiB without attachments, which is more than 100,000 logins. If `NUTHATCH_MEMORY` is below 2048, the limit is an eighth of it. Attachments can have up to 100 MiB each and 5 GiB per account.
+
+The following table compares the CPU time per request with a baseline that makes the same system calls and commits and does nothing else. We measured both on a shared virtual machine with 2 cores. PostgreSQL's own CPU time is not included.
+
+| Request | Nuthatch | Baseline |
+|---|---|---|
+| Ask whether anything changed | 7 µs | 4 µs |
+| Change an item | 35 µs | 26 µs |
+| Change an item, 64 clients at once | 10 µs | 5 µs |
+| Load a vault of 500 items (580 KB) | 214 µs | 103 µs |
+
+On the same machine, a change is on disk after 0.14 ms. Without a network in between, an attachment of 100 MiB is saved in 0.5 s and fetched in 0.3 s. `cargo bench --target x86_64-unknown-linux-musl` repeats these measurements, with `DATABASE_URL` set.
+
+## Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DATABASE_URL` | required | PostgreSQL 18 or later, as `postgres://user:password@host:5432/database` |
+| `NUTHATCH_ORIGIN` | required | Public URL. Its hostname is the WebAuthn relying party ID. Permanent |
+| `NUTHATCH_SERVER_SECRET` | required | At least 32 characters. Key for sessions and invitations |
+| `NUTHATCH_ICONS` | `https://icons.bitwarden.net` | Icon server to which apps are redirected, or `off` |
+| `NUTHATCH_PUSH_ID`, `NUTHATCH_PUSH_KEY` | none | Installation ID and key for push |
+| `NUTHATCH_PUSH_RELAY` | `https://push.bitwarden.com` | Push relay |
+| `NUTHATCH_PUSH_IDENTITY` | `https://identity.bitwarden.com` | Where Nuthatch obtains its token for the relay |
+| `NUTHATCH_MEMORY` | `2048` | Upper limit for memory in MiB, at least 192. Nuthatch allocates only what it needs |
+| `NUTHATCH_LISTEN` | `[::]:8080` | Listen address. `[::]` is every interface, over IPv4 and IPv6 |
