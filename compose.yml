@@ -20,6 +20,7 @@ services:
       NUTHATCH_SERVER_SECRET: ${NUTHATCH_SERVER_SECRET:?generate one with openssl rand -base64 33}
       # these may be left out; see README.md
       NUTHATCH_ICONS: ${NUTHATCH_ICONS:-}
+      NUTHATCH_MEMORY: ${NUTHATCH_MEMORY:-}
       NUTHATCH_PUSH_ID: ${NUTHATCH_PUSH_ID:-}
       NUTHATCH_PUSH_KEY: ${NUTHATCH_PUSH_KEY:-}
       NUTHATCH_PUSH_RELAY: ${NUTHATCH_PUSH_RELAY:-}
