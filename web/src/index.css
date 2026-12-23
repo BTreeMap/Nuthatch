@@ -1,4 +1,4 @@
-/* Only Nuthatch needs this. Rest: kit/kit.css. */
+/* What kit lacks. */
 
 .gate > p { max-width: 320px; }
 
@@ -10,7 +10,6 @@ button.row { width: 100%; text-align: left; }
 /* Groups in a part that arrives as one. */
 .shelves { display: flex; flex-direction: column; gap: var(--groups); }
 
-/* What item holds: label above, actions beside. */
 .facts { padding: 4px 20px; }
 .fact {
     display: flex;
@@ -26,7 +25,6 @@ button.row { width: 100%; text-align: left; }
     .code { display: flex; align-items: center; gap: 10px; margin: 0; }
 }
 
-/* Empties as code runs out. */
 .ring {
     width: 16px;
     height: 16px;

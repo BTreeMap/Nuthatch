@@ -53,7 +53,7 @@ test("a passkey says whose it is, and never shows its key", () => {
     assert.ok(!JSON.stringify(shown).includes("SECRET"));
 });
 
-// Items of every shape: members known or not, objects, lists, readable or not. Each text has own number.
+// Members known or not, objects, lists, readable or not. Each text has own number.
 const MEMBERS = ["login", "username", "password", "totp", "uris", "uri", "card", "number", "expYear", "identity", "firstName", "city", "fields", "name", "value", "passwordHistory", "notes", "future", "kept", "deep"];
 let seed = 7;
 const random = (n: number) => {

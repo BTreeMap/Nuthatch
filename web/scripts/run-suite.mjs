@@ -1,4 +1,4 @@
-// node --test passes with zero files; refuse that.
+// `node --test` passes with no files. This fails.
 import { globSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 

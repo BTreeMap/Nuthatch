@@ -17,7 +17,6 @@ const KINDS: Record<string, object> = {
     passport: { type: 8, passport: { surname: "Fang", passportNumber: "P1" } },
 };
 
-// Every text in a value.
 const texts = (value: unknown): string[] => (typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(texts) : []);
 
 test("a backup holds every text of every kind of item", async () => {
@@ -53,7 +52,7 @@ test("what cannot be read is named, and keeps nothing else out", async () => {
     assert.deepEqual(folders, [{ id: "f", name: "Work" }]);
 });
 
-// Written from Bitwarden's description, with Node's crypto instead of the page's.
+// From Bitwarden's description, with Node's crypto.
 function unlock(file: string, password: string): string {
     const { salt, kdfType, kdfIterations, encKeyValidation_DO_NOT_EDIT: check, data } = JSON.parse(file);
     assert.equal(kdfType, 0);

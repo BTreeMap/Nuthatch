@@ -14,12 +14,11 @@ import { EntryTile } from "./EntryTile.tsx";
 import { passwordOf } from "./opened.ts";
 import { ALL, FAVORITES } from "./source.ts";
 
-// Type at once. Not on phone: keyboard would cover list.
+// Not on phone: keyboard would cover list.
 const ready = (field: HTMLInputElement | null) => {
     if (matchMedia("(pointer: fine)").matches) field?.focus({ preventScroll: true });
 };
 
-// Whole vault, to look at. Apps change it.
 export function VaultPage() {
     const favorites = useAnswer(FAVORITES);
     const all = useAnswer(ALL);

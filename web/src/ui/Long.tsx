@@ -5,7 +5,7 @@ const ROW = 60;
 // Rows change in blocks: most of a scroll draws nothing.
 const BLOCK = 20;
 
-// List of any length. Equal rows, so full height from start, and only rows near screen exist.
+// Equal rows: full height from start, only rows near screen exist.
 export function Long<T>({ items, children }: { items: readonly T[]; children: (item: T) => ReactNode }) {
     const list = useRef<HTMLUListElement>(null);
     const [block, setBlock] = useState(0);

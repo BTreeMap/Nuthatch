@@ -1,6 +1,6 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
 
-// Place in page, in address after #: never sent to server, still there after sign-in.
+// In address after #: never sent to server, still there after sign-in.
 export type Route =
     | { readonly page: "home" }
     | { readonly page: "connect" }
@@ -21,11 +21,11 @@ export function parse(hash: string): Route {
     return invite ? { page: "join", invite, email: link.get("email") ?? "" } : { page: "home" };
 }
 
-// Places behind this one in tab. Browser keeps number with each.
+// Places behind this one in tab.
 const depth = () => (history.state as { depth?: number } | null)?.depth ?? 0;
 let last = depth();
 
-// Scroll of each place left. Browser would restore it too early, before place is drawn.
+// Browser would restore scroll too early, before place is drawn.
 history.scrollRestoration = "manual";
 const left = new Map<number, number>();
 let down = 0;
@@ -33,7 +33,7 @@ addEventListener("scroll", () => (down = scrollY), { passive: true });
 
 addEventListener("hashchange", () => {
     left.set(last, down);
-    // New place: top. Back and Forward: place has depth already.
+    // Back and Forward: place has depth already.
     const isNew = history.state === null;
     if (isNew) history.replaceState({ depth: last + 1 }, "");
     last = depth();
@@ -57,19 +57,19 @@ export function useRoute(): Route {
     return parse(hash);
 }
 
-// Goes elsewhere, no way back.
+// No way back.
 export function replace(hash: string): void {
     history.replaceState(history.state, "", hash || location.pathname);
     dispatchEvent(new HashChangeEvent("hashchange"));
 }
 
-// Up. Where up is back, goes back: list keeps its place.
+// Where up is back, goes back: list keeps its place.
 export function goUp(e: { preventDefault(): void }): void {
     if (depth() === 0) return;
     e.preventDefault();
     history.back();
 }
 
-// Typed here, for Back.
+// For Back.
 export const typed = (): string => (history.state as { typed?: string } | null)?.typed ?? "";
 export const keepTyped = (text: string) => history.replaceState({ ...history.state, typed: text }, "");

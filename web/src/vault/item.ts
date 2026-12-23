@@ -1,6 +1,6 @@
-// What page shows of an item. No keys here, no changes.
+// No keys here, no changes.
 
-// Opened item: members as server and apps gave them, text where ciphertext was.
+// Members as server and apps gave them, text where ciphertext was.
 export interface Item {
     readonly id: string;
     readonly type: number;
@@ -12,7 +12,7 @@ export interface Item {
     readonly [member: string]: unknown;
 }
 
-// Something is stored here, cannot be opened.
+// Stored, but cannot be opened.
 export const UNREADABLE = Symbol("unreadable");
 export type Text = string | typeof UNREADABLE;
 
@@ -22,7 +22,7 @@ export interface Attachment {
     readonly sizeName: string;
 }
 
-// secret: hidden until asked. code: new each minute.
+// secret: hidden until asked. code: changes by itself.
 export type Kind = "text" | "secret" | "code" | "link";
 
 export interface Fact {
@@ -44,7 +44,7 @@ export interface Shown {
 
 export const isEmpty = ({ facts, passkeys, old }: Shown) => facts.length + passkeys.length + old.length === 0;
 
-// Labels and order of known members. Several in one string: one line. Plus: closer still, joined by space.
+// Several members in one string: one line. Plus: joined by space.
 type Rule = readonly [label: string, members: string, kind?: Kind, between?: string];
 const RULES: readonly Rule[] = [
     ["Username", "login.username"],
@@ -107,7 +107,7 @@ const RULES: readonly Rule[] = [
     ["Notes", "notes"],
 ];
 
-// Not content: about item itself, or how apps fill it in.
+// About item itself, or how apps fill it in: no content.
 const ABOUT = [
     "id", "object", "type", "name", "key", "data", "organizationId", "folderId", "collectionIds", "revisionDate", "creationDate",
     "deletedDate", "archivedDate", "attachments", "attachmentDecryptionFailures", "permissions", "localData", "partialData",
@@ -123,14 +123,14 @@ const isList = (value: unknown): value is readonly Members[] => Array.isArray(va
 
 type Leaf = readonly [path: string, text: Text];
 
-// Every text in a value, with path of names. List places have no name.
+// Path of names. List places have no name.
 function* leaves(value: unknown, path = ""): Generator<Leaf> {
     if (isText(value)) yield [path, value];
     else if (Array.isArray(value)) for (const each of value) yield* leaves(each, path);
     else if (isObject(value)) for (const [name, each] of Object.entries(value)) yield* leaves(each, path ? `${path}.${name}` : name);
 }
 
-// Attachments aside: read one by one.
+// Attachments are read one by one.
 export const isDamaged = (item: Item) => [...leaves({ ...item, attachments: null })].some(([, text]) => text === UNREADABLE);
 
 // "bankAccount.branchNumber": "Branch number".
@@ -171,11 +171,11 @@ const passkey = (key: Members): Text => {
     return names.length ? joined(names, ", ") : UNREADABLE;
 };
 
-// Total: every text of item lands in exactly one place here, known member or not, unless `isAbout`.
+// Total: every text of item lands in exactly one place, known or not, unless `isAbout`.
 // item.test.ts checks this on items of every shape.
 export function show(item: Item): Shown {
     const rest: Members = { ...item };
-    // Takes out list of things. Any other shape stays, as unknown.
+    // Any shape but list stays, as unknown.
     const lift = (from: Members, member: string) => {
         const value = from[member];
         if (!isList(value)) return [];

@@ -4,7 +4,7 @@ import type { Sdk } from "./keys.ts";
 
 type Glue = Sdk & { __wbg_set_wasm(exports: WebAssembly.Exports): void };
 
-// Loads Bitwarden's SDK, both files served as published.
+// Both files as published.
 export async function load(): Promise<Sdk> {
     const code = import(/* @vite-ignore */ glue) as Promise<Glue & WebAssembly.ModuleImports>;
     const module = WebAssembly.compileStreaming(fetch(wasm));

@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { explain } from "../session.ts";
 
-// Runs button's work, says what went wrong.
 export function useAction() {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string>();

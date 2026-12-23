@@ -1,6 +1,6 @@
 import type { Face } from "#kit/Animal.tsx";
 
-// icon/mark.svg in parts, so nuthatch can close its eye.
+// `icon/mark.svg` in parts, so that eye can close.
 export const nuthatch: Face = {
     name: "Nuthatch",
     shape: <path d="M9.19 42.19C6.54 35.03 5.59 30.41 5.31 25.9C2.99 16.74 7.21 10.55 13.23 9.59C16.3 9.11 18.96 10.2 20.72 12.41L27.22 13.77L21.87 16.89C22.46 19.29 24.49 21.13 25.66 24.42C26.86 27.91 27.42 32.8 27.58 39.28Z" />,

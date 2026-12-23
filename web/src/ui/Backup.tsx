@@ -11,7 +11,7 @@ import { REVISION } from "../vault/source.ts";
 import { useAction } from "./useAction.ts";
 import { useUser } from "./useSession.ts";
 
-// Last backup from this browser. No secret, may outlive page.
+// No secret: may outlive page.
 interface Last {
     readonly at: number;
     readonly revision: number;
@@ -75,7 +75,7 @@ export function Backup() {
                 <form className="group" onSubmit={save}>
                     <div className="field first">
                         <KeyRound size={20} aria-hidden />
-                        {/* Shown as typed: with a typo nobody could open file. */}
+                        {/* Shown as typed: with typo nobody could open file. */}
                         <input aria-label="Password for the file" placeholder="Password for the file" autoFocus autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={password} onChange={(e) => setPassword(e.target.value)} onKeyDown={(e) => e.key === "Escape" && toggle()} />
                         <Button type="submit" kind="main" busy={busy} disabled={password.length < MIN}>
                             Download

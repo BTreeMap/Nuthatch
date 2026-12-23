@@ -6,7 +6,7 @@ import { opener } from "../session.ts";
 import { siteOf } from "./entries.ts";
 import { UNREADABLE, type Fact } from "./item.ts";
 
-// One thing item holds: label, text, copy. Secret copies without showing.
+// Secret copies without showing.
 export function FactRow({ fact: { label, text, kind } }: { fact: Fact }) {
     const [seen, setSeen] = useState(false);
     if (text === UNREADABLE) {
@@ -36,7 +36,7 @@ export function FactRow({ fact: { label, text, kind } }: { fact: Fact }) {
     );
 }
 
-// Only web address becomes link. Others could run or open something.
+// Only web address becomes link: others could run or open something.
 function Value({ text, isLink }: { text: string; isLink: boolean }) {
     if (!text) return <span className="soft">Empty</span>;
     if (!isLink || !siteOf(text)) return text;
@@ -47,7 +47,6 @@ function Value({ text, isLink }: { text: string; isLink: boolean }) {
     );
 }
 
-// One-time code, ring empties while it lasts.
 function CodeRow({ label, secret }: { label: string; secret: string }) {
     const [now, setNow] = useState(Date.now);
     let made: { code: string; period: number } | null = null;

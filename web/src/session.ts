@@ -7,13 +7,13 @@ import { load } from "./sdk.ts";
 import { unb64 } from "./lib/bytes.ts";
 import { Opener } from "./vault/open.ts";
 
-// Who is signed in, and what needs their keys. Vault key stays in this file, gone with page.
+// Vault key stays in this file, gone with page.
 export interface User {
     readonly id: string;
     readonly email: string;
 }
 
-// No user: `why` says what ended session.
+// `why`: what ended session.
 export type State = { readonly user: User; readonly why?: undefined } | { readonly user?: undefined; readonly why?: string };
 
 interface Token extends api.Tokens {
@@ -46,7 +46,7 @@ export const opener = () => mine().opener;
 export const DEVICE = crypto.randomUUID();
 
 let sdk: Promise<keys.Sdk> | undefined;
-// Called on page load: SDK here before passkey.
+// At page load: here before passkey is asked for.
 export const loadSdk = () => (sdk ??= load().catch((e) => {
     sdk = undefined;
     throw new Error("A part of this page did not load. Check your connection and try again.", { cause: e });
@@ -54,7 +54,7 @@ export const loadSdk = () => (sdk ??= load().catch((e) => {
 
 const options = () => read<{ options: passkey.TouchOptions }>("identity/accounts/webauthn/assertion-options").then((r) => r.options);
 
-// ID and address are in token. No request.
+// Read from token: no request.
 function userIn(token: string): User {
     const [, claims] = token.split(".");
     const { sub, email } = JSON.parse(new TextDecoder().decode(unb64(claims)));
@@ -89,7 +89,7 @@ export async function signIn(): Promise<void> {
     await enter(await passkey.touch(await options()));
 }
 
-// No undo: needs touch under two minutes old, by passkey that signed in.
+// For what has no undo: touch under two minutes old, by passkey that signed in.
 export async function recently(): Promise<void> {
     const { touched, passkey: id } = mine();
     if (Date.now() - touched > 100_000) await enter(await passkey.touch(await options(), id));
@@ -108,10 +108,10 @@ export function signOut(why?: string): void {
     forget(why);
 }
 
-// Closing page signs it out, also if browser brings it back.
+// Also if browser brings page back.
 addEventListener("pagehide", () => signOut());
 
-// Account from invitation. `onSecond` runs before second passkey prompt.
+// `onSecond` runs before second passkey prompt.
 export async function join(invite: string, email: string, onSecond: () => void): Promise<void> {
     const s = await loadSdk();
     const { options: make, userId } = await write<{ options: Parameters<typeof passkey.create>[0]; userId: string }>("POST", "api/join/options", { invite, email });
@@ -144,7 +144,7 @@ export async function removePasskey(id: string): Promise<void> {
     forget("The passkey is removed, and all your devices are signed out.");
 }
 
-// Lets waiting device in by sealing vault key to it, or turns it away.
+// Lets device in by sealing vault key to it, or turns it away.
 export async function answer(request: { id: string; publicKey: string }, approve: boolean): Promise<void> {
     const key = approve ? keys.sealTo(await loadSdk(), request.publicKey, mine().vaultKey) : "";
     await write("PUT", `api/auth-requests/${request.id}`, { deviceIdentifier: DEVICE, key, requestApproved: approve });
@@ -156,7 +156,6 @@ export async function deleteAccount(): Promise<void> {
     forget("Your account is deleted.");
 }
 
-// Error, for people.
 export function explain(e: unknown): string {
     if (e instanceof DOMException && e.name === "NotAllowedError") return "The passkey prompt was closed or timed out. Try again.";
     if (e instanceof DOMException && e.name === "InvalidStateError") return "This provider already has a passkey for your account. Choose another provider.";

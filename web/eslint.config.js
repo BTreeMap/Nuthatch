@@ -23,7 +23,7 @@ export default tseslint.config(
         },
     },
     {
-        // Vault is read-only: its code reaches nothing that can change server.
+        // Vault is read-only: reaches nothing that can change server.
         files: ["src/vault/**"],
         rules: {
             "no-restricted-imports": [

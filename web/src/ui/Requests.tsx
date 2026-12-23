@@ -11,7 +11,6 @@ import { useAction } from "./useAction.ts";
 
 const OFTEN = 3000;
 
-// Devices waiting to be let in. New one shows within seconds.
 export function Requests() {
     const { value: requests } = useAnswer(REQUESTS);
     useEffect(() => {

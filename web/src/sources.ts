@@ -4,7 +4,6 @@ import { DEVICE, get } from "./session.ts";
 import { phrase } from "./lib/phrase.ts";
 import words from "./words.txt?url";
 
-// What server knows about account.
 interface List<T> {
     data: T[];
 }
@@ -29,7 +28,7 @@ export interface Device {
     creationDate: string;
 }
 
-// Without this page itself: that one has "Sign out".
+// Without this page itself: it has "Sign out".
 export const DEVICES: Source<Device[]> = {
     key: "devices",
     read: async (signal) => (await read<List<Device>>("api/devices", signal)).data.filter((d) => d.identifier !== DEVICE).sort(oldest),
@@ -46,7 +45,7 @@ export interface Request {
 let list: Promise<string[]> | undefined;
 const wordList = () => (list ??= fetch(words).then(async (r) => (await r.text()).trim().split("\n")));
 
-// Devices waiting to be let in, each with words it shows too.
+// With words that device shows too.
 export const REQUESTS: Source<Request[]> = {
     key: "requests",
     read: async (signal) => {

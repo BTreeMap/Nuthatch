@@ -6,11 +6,11 @@ import { current } from "./source.ts";
 
 export interface Backup {
     readonly file: string;
-    // Vault as of then. Read before contents, so equal later means nothing changed.
+    // Read before contents: equal later means nothing changed.
     readonly revision: number;
     // Format has no place for them.
     readonly attachments: number;
-    // Items not in file, or not in full.
+    // Not in file, or not in full.
     readonly lacking: readonly string[];
 }
 

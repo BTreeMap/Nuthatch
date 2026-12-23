@@ -60,7 +60,7 @@ export function Passkeys() {
 
 const MAX_NAME = 50;
 
-// Name first: providers do not tell theirs reliably, and prompts follow each other.
+// Name first: providers do not tell theirs reliably, prompts follow each other.
 function Add({ onDone }: { onDone: () => void }) {
     const { busy, error, run } = useAction();
     const [second, setSecond] = useState(false);

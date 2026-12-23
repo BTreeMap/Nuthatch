@@ -1,15 +1,15 @@
 import { UNREADABLE, type Item, type Text } from "./item.ts";
 import type { Sealed } from "./open.ts";
 
-// Line of list. No secret kept: item is opened again when someone looks.
+// No secret kept: item is opened again when someone looks.
 export interface Entry {
     readonly id: string;
     readonly type: number;
     readonly name: string;
-    // Whole item or its name not readable.
+    // Whole item, or its name.
     readonly unreadable: boolean;
     readonly sub: string;
-    // Login's website without `www`. Gives tile its tone.
+    // Without `www`. Gives tile its tone.
     readonly site?: string;
     readonly favorite: boolean;
     readonly archived: boolean;
@@ -65,7 +65,7 @@ export function entryOf(sealed: Sealed, item: Item | null): Entry {
 
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
-// A to Z, unreadable last.
+// Unreadable last.
 export const sorted = (entries: readonly Entry[]): readonly Entry[] =>
     [...entries].sort((a, b) => Number(a.unreadable) - Number(b.unreadable) || byName.compare(a.name, b.name) || byName.compare(a.sub, b.sub));
 

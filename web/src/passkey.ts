@@ -26,7 +26,6 @@ export interface Touched {
 
 const as = <T>(credential: Credential | null) => credential as (PublicKeyCredential & { response: T }) | null;
 
-// Makes passkey, options from server.
 export async function create(options: CreateOptions) {
     const made = as<AuthenticatorAttestationResponse>(
         await navigator.credentials.create({
@@ -52,10 +51,10 @@ export async function create(options: CreateOptions) {
     };
 }
 
-// Same salt and stretching as apps: one passkey opens vault everywhere.
+// As in apps: one passkey opens vault everywhere.
 const SALT = "passwordless-login";
 
-// Asks passkey for signature and key. Key never goes to server: answer built field by field.
+// Key never goes to server: answer is built field by field.
 export async function touch(options: TouchOptions, id?: ArrayBuffer): Promise<Touched> {
     const first = await crypto.subtle.digest("SHA-256", utf8.encode(SALT));
     const got = as<AuthenticatorAssertionResponse>(

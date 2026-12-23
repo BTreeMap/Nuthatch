@@ -7,10 +7,10 @@ export interface Folder {
     readonly name: string;
 }
 
-// Server's and keys' business. Everything else goes out, known here or not.
+// Server's and keys' business. Everything else goes out, known or not.
 const ASIDE = ["object", "key", "data", "attachments", "permissions", "edit", "viewPassword", "organizationUseTotp", "localData", "partial"];
 
-// An item in the form Bitwarden's apps export and import.
+// As Bitwarden's apps export and import it.
 export function exported(item: Item): object {
     const out: Record<string, unknown> = Object.fromEntries(Object.entries(item).filter(([name]) => !ASIDE.includes(name)));
     const { fingerprint, ...ssh } = (item.sshKey ?? {}) as { fingerprint?: unknown };
@@ -18,7 +18,7 @@ export function exported(item: Item): object {
     return { ...out, organizationId: null, collectionIds: null };
 }
 
-// SDK can export too, but drops bank accounts, licenses, passports and damaged items without a word.
+// SDK can export too, but silently drops bank accounts, licenses, passports, damaged items.
 export async function gather(keys: Opener, sealed: readonly Sealed[], folders: readonly Folder[]): Promise<{ text: string; lacking: string[] }> {
     const lacking: string[] = [];
     const items = await inSlices(

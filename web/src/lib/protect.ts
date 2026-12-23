@@ -1,8 +1,8 @@
 import type { Sdk } from "../keys.ts";
 import { b64, expand, utf8 } from "./bytes.ts";
 
-// Bitwarden's password-protected export: https://bitwarden.com/help/encrypted-export/
-// Same key derivation as its SDK.
+// Bitwarden's password-protected export: https://bitwarden.com/help/encrypted-export
+// Key derivation as in its SDK.
 const ITERATIONS = 600_000;
 
 async function keyFrom(password: string, salt: string): Promise<Uint8Array> {

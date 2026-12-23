@@ -1,4 +1,3 @@
-// Browser saves it as file.
 export function save(name: string, contents: BlobPart): void {
     const url = URL.createObjectURL(new Blob([contents]));
     const a = document.createElement("a");

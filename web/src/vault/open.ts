@@ -4,7 +4,6 @@ import { unb64 } from "../lib/bytes.ts";
 import { protect } from "../lib/protect.ts";
 import { isEmpty, show, UNREADABLE, type Attachment, type Item, type Text } from "./item.ts";
 
-// Item as server sends it.
 export interface Sealed {
     readonly id: string;
     readonly type: number;
@@ -27,7 +26,7 @@ interface SealedFile {
 // Bitwarden's encrypted string: kind, then Base64 parts.
 const ENCRYPTED = /^[0-7]\.[\w+/=|-]+$/;
 
-// Opens items with vault key, one by one: bad one keeps no other shut.
+// One by one: bad item keeps no other shut.
 export class Opener {
     private readonly pure: Sdk["PureCrypto"];
     private readonly vaultKey: Uint8Array;

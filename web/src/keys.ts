@@ -1,7 +1,7 @@
 import type * as Bitwarden from "@bitwarden/sdk-internal";
 import { b64, unb64 } from "./lib/bytes.ts";
 
-// All that Bitwarden's SDK does for page. SDK is argument: tests load it from disk.
+// All that SDK does for page. Argument, so tests load it from disk.
 export type Sdk = typeof Bitwarden;
 
 export interface AccountKeys {
@@ -16,7 +16,7 @@ export interface PrfOption {
     CredentialId: string;
 }
 
-// Wraps vault key for one passkey. Key rotation then needs no passkey.
+// Key rotation then needs no passkey.
 export function wrapFor({ PureCrypto, PublicKeyEncryptionAlgorithm, UnsignedSharedKeyNamespace }: Sdk, passkeyKey: Uint8Array, vaultKey: string) {
     const secret = PureCrypto.make_public_key_encryption_private_key(PublicKeyEncryptionAlgorithm.RsaOaepSha1);
     const open = PureCrypto.derive_public_key_encryption_public_key(secret);
@@ -27,25 +27,22 @@ export function wrapFor({ PureCrypto, PublicKeyEncryptionAlgorithm, UnsignedShar
     };
 }
 
-// Opens vault key with passkey that just signed in.
 export function unwrap({ PureCrypto, UnsignedSharedKeyNamespace }: Sdk, option: PrfOption, passkeyKey: Uint8Array): string {
     const secret = PureCrypto.unwrap_public_key_encryption_private_key(option.EncryptedPrivateKey, passkeyKey);
     return PureCrypto.decapsulate_key_unsigned(option.EncryptedUserKey, secret, UnsignedSharedKeyNamespace.PasskeyPrf) as string;
 }
 
-// Seals vault key to device that asked to join.
 export const sealTo = ({ PureCrypto, UnsignedSharedKeyNamespace }: Sdk, publicKey: string, vaultKey: string): string =>
     PureCrypto.encapsulate_key_unsigned(vaultKey, publicKey, UnsignedSharedKeyNamespace.AuthRequest) as string;
 
-// SDK client. Never calls server.
+// Never calls server.
 function clientOf(sdk: Sdk): Bitwarden.PasswordManagerClient {
     const nowhere = `${location.origin}/answered-on-this-page`;
     return new sdk.PasswordManagerClient({ get_access_token: async () => undefined }, { apiUrl: nowhere, identityUrl: nowhere } as Bitwarden.ClientSettings, new sdk.ManagedSettingsClient());
 }
 
-// Keys of new account.
-// SDK makes keys without password only for organizations, and posts them itself. So page answers its two requests.
-// First: wrapped keys. Second: recovery by organization. Dropped, with organization's key, made only for this call.
+// SDK makes keys without password only for organizations, and posts them itself: page answers its two requests.
+// First: wrapped keys. Second: recovery by organization, dropped with organization's key made for this call.
 export async function makeAccount(sdk: Sdk, userId: string) {
     const rsa = { name: "RSA-OAEP", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-1" };
     const { publicKey } = await crypto.subtle.generateKey(rsa, false, ["encrypt", "decrypt"]);
@@ -76,7 +73,7 @@ export async function makeAccount(sdk: Sdk, userId: string) {
     }
 }
 
-// Client that opens vault. Holds vault key until freed.
+// Holds vault key until freed.
 export async function unlock(sdk: Sdk, user: { id: string; email: string }, vaultKey: string, keys: AccountKeys): Promise<Bitwarden.PasswordManagerClient> {
     const client = clientOf(sdk);
     await client.crypto().initialize_user_crypto({
