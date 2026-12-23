@@ -40,7 +40,7 @@ struct Side {
     keys: Vec<Passkey>,
     /// two devices of each of two accounts
     apps: Vec<App>,
-    /// in the order they first came
+    /// drawn by the server, in the order they first came
     ids: Vec<String>,
 }
 
@@ -58,12 +58,14 @@ impl Side {
         self.ids.get(n).map_or("00000000-0000-4000-8000-000000000000", |id| id)
     }
 
-    /// The answer in words that both sides share: ids by number, no times, no signatures.
+    /// The answer in words that both sides share: drawn ids by number, no times, no signatures.
     fn plain(&mut self, answer: Value) -> Value {
         match answer {
             Value::String(text) => {
                 let hex = |b: u8| b.is_ascii_hexdigit();
-                if text.len() == 36 && text.bytes().filter(|b| *b == b'-').count() == 4 {
+                // Fixed ids are same text on both sides. Lists have no order: two new ones in a list would swap numbers.
+                let fixed = text.starts_with("00000000-");
+                if !fixed && text.len() == 36 && text.bytes().filter(|b| *b == b'-').count() == 4 {
                     let known = self.ids.iter().position(|id| *id == text);
                     let n = known.unwrap_or_else(|| {
                         self.ids.push(text);
