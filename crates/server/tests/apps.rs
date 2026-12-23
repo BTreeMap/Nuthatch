@@ -1,11 +1,10 @@
-//! What an app sees, against the real binary.
+//! What app sees, against real binary.
 
 mod common;
 
 use common::*;
 use serde_json::{Value, json};
 
-/// The answer to SignalR's handshake.
 const HELLO: &[u8] = b"{}\x1e";
 
 #[test]
@@ -44,14 +43,13 @@ fn an_invitation_makes_one_account() {
     };
     let first = s.invite(" Joe+1@Example.org ");
     assert_eq!(first.1, "joe+1@example.org");
-    // made in advance: a second link for one address is no second account
+    // link made before: address has its account by then
     let second = s.invite("joe+1@example.org");
     join(&first).ok();
     for link in [&first, &second] {
         let again = join(link);
         assert_eq!((again.status, again.message().contains("already an account")), (403, true));
     }
-    // it is good for its address only, and cannot be changed
     let (invite, email) = s.invite("anna@example.org");
     let mut forged = invite.clone().into_bytes();
     forged[20] ^= 1;
@@ -131,7 +129,7 @@ fn no_password_ever_signs_in() {
     }
 }
 
-/// Anyone can send these, and PostgreSQL refuses a text with a NUL.
+/// PostgreSQL refuses text with NUL, and anyone can send one.
 #[test]
 fn what_is_no_address_belongs_to_nobody() {
     let s = Server::start();
@@ -199,7 +197,7 @@ fn another_device_joins_by_approval() {
     assert_eq!(phone.sync()["profile"]["email"], "a@example.org");
     assert_eq!(laptop.get("/api/devices")["data"].as_array().unwrap().len(), 2);
 
-    // an approved device is no passkey
+    // approved by another device: no passkey
     let refused = phone.call("DELETE", "/api/accounts", Value::Null);
     assert_eq!(
         (refused.status, &*refused.message()),
@@ -282,8 +280,7 @@ fn items_change_only_from_their_latest_revision() {
     assert_eq!(b.call("PUT", &path, cipher("2.blind|x|y")).status, 400, "does not say what it edits");
 }
 
-/// Extension 2026.11.2 sends the revision back without its fraction. That must neither refuse a good
-/// edit nor let a stale one through, however fast the edits come.
+/// Extension 2026.11.2 sends revision back without fraction. Good edit passes, stale one does not, however fast edits come.
 #[test]
 fn a_revision_cut_to_seconds_still_names_one_version() {
     let s = Server::start();
@@ -427,7 +424,7 @@ fn icons_come_from_elsewhere_except_for_private_names() {
     let globe = None::<String>;
     assert_eq!(ask(&s, "GitHub.com").unwrap(), "https://icons.bitwarden.net/github.com/icon.png");
     assert_eq!(ask(&s, "router.lan"), globe);
-    // its neighbour: the vault is at vault.example.org
+    // same domain as vault
     assert_eq!(ask(&s, "nas.example.org"), globe);
     for (icons, answer) in [
         ("https://icons.example.net/", Some("https://icons.example.net/github.com/icon.png".to_owned())),
@@ -495,7 +492,7 @@ fn second_passkey_and_removal() {
     app.call("POST", "/api/webauthn", new_passkey(&spare, &options["options"])).ok();
     let mut other = App::login(&s, &spare, 2);
 
-    // a renewed token has no passkey behind it
+    // renewed token: no passkey behind it
     let body =
         form(&[("grant_type", "refresh_token"), ("refresh_token", &other.refresh), ("client_id", "browser")]);
     let renewed = other.http.call("POST", "/identity/connect/token", &[], &body).ok().json();
@@ -529,12 +526,12 @@ fn bad_tokens_and_large_bodies_are_refused() {
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
     let good = app.token.clone();
-    // in the last part: the server reads no other
+    // last part: server reads no other
     for i in [good.len() - 1, good.len() - 60, good.len() - 110] {
         let mut t = good.clone().into_bytes();
         t[i] = if t[i] == b'A' { b'B' } else { b'A' };
         app.token = String::from_utf8(t).unwrap();
-        // the last character holds unused bits; a change there may not decode, never pass as another token
+        // last character has unused bits: may not decode, never passes as another token
         assert_eq!(app.call("GET", "/api/sync", Value::Null).status, 401, "{i}");
     }
     app.token = String::new();
@@ -579,7 +576,7 @@ fn a_large_vault_reaches_a_slow_reader() {
     for _ in 0..3 {
         app.http.send("GET", "/api/sync", &[("authorization", &bearer)], b"").unwrap();
     }
-    // it began to answer, and is not stuck on the rest
+    // answer has begun, server is not stuck on rest
     app.http.stream.peek(&mut [0]).unwrap();
     Http::new(s.port).call("GET", "/api/config", &[], b"").ok();
     for _ in 0..3 {
@@ -588,7 +585,7 @@ fn a_large_vault_reaches_a_slow_reader() {
     }
 }
 
-/// It does nothing else while it waits, so a missed approval would leave it waiting.
+/// It does nothing else while it waits: missed approval = waits forever.
 #[test]
 fn a_waiting_device_hears_of_its_approval_once_whenever_it_listens() {
     let s = Server::start();
@@ -623,17 +620,16 @@ fn a_device_signed_out_is_told_and_only_that_one() {
     let key = join(&s, "a@example.org");
     let (mut a, b, c) = (App::login(&s, &key, 1), App::login(&s, &key, 2), App::login(&s, &key, 3));
     let (mut to_b, mut to_c) = (listen(&s, &b), listen(&s, &c));
-    // MessagePack: the four letters, then the number
+    // MessagePack: four letters, then number
     let topic = |frame: &[u8]| frame[frame.windows(4).position(|w| w == b"Type").unwrap() + 4];
-    // Every 5 seconds the server closes the sockets of devices no longer signed in. This makes that due, and nothing
-    // wakes the server for it, so it comes with the message.
+    // Every 5 seconds server closes sockets of devices signed out. Due by now, but only message wakes server.
     std::thread::sleep(std::time::Duration::from_millis(1200));
     a.sync();
     std::thread::sleep(std::time::Duration::from_millis(4800));
     a.call("DELETE", &format!("/api/devices/{}", b.device), Value::Null).ok();
     a.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok();
     assert_eq!((to_b.hears(), to_c.hears()), (HELLO.to_vec(), HELLO.to_vec()));
-    // the server hangs up after it told the first
+    // server hangs up after it told first one
     let topics = |all: Vec<Vec<u8>>| all.iter().map(|frame| topic(frame)).collect::<Vec<_>>();
     assert_eq!((topics(to_b.heard()), topics(to_c.heard())), (vec![11], vec![1]));
 }
@@ -646,26 +642,26 @@ fn a_change_is_pushed_with_its_revision() {
     let made = a.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json();
     let id = made["id"].as_str().unwrap().to_owned();
 
-    // while a device signs in, its handshake waits until it has had time to open its vault
+    // device signs in: handshake waits until vault is open
     let start = std::time::Instant::now();
     b.sync();
     let mut socket = listen(&s, &b);
     assert!(socket.heard().is_empty());
     assert_eq!(socket.hears(), HELLO);
     assert!(start.elapsed().as_millis() > 2900, "{:?}", start.elapsed());
-    // later ones do not, however fresh the vault is
+    // later one does not
     b.sync();
     let mut socket = listen(&s, &b);
     assert_eq!(socket.heard(), [HELLO]);
 
-    // edits this fast push the revision ahead of the clock
+    // edits this fast push revision ahead of clock
     for favorite in [true, false, true] {
         a.call("PUT", &format!("/api/ciphers/{id}/partial"), json!({"folderId": null, "favorite": favorite}))
             .ok();
         let revision = a.get(&format!("/api/ciphers/{id}"))["revisionDate"].as_str().unwrap().to_owned();
         let frame = socket.hears();
         let at = frame.windows(36).position(|w| w == id.as_bytes()).expect("names the item");
-        // timestamp after "RevisionDate": d7 ff, then nanoseconds and seconds
+        // after "RevisionDate": d7 ff, nanoseconds, seconds
         let time = &frame[at + 36 + 13 + 2..][..8];
         let time = u64::from_be_bytes(time.try_into().unwrap());
         let seconds = revision[17..19].parse::<u64>().unwrap();
@@ -674,7 +670,7 @@ fn a_change_is_pushed_with_its_revision() {
     }
 }
 
-/// The name is in every token, and a request is refused when its head is too long.
+/// Name is in every token, and request with long head is refused.
 #[test]
 fn a_long_name_does_not_lock_the_account() {
     let s = Server::start();

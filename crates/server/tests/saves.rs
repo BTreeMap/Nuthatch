@@ -1,4 +1,4 @@
-//! What is answered, and to whom, when PostgreSQL fails or refuses. The server goes on.
+//! What is answered, and to whom, when PostgreSQL fails or refuses.
 
 mod common;
 
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 const IDLE: &str = "state <> 'active'";
 const WAITING: &str = "wait_event_type = 'Lock'";
 
-/// Ends the server's connections that are idle, or that wait for somebody's lock.
+/// Those idle, or waiting for somebody's lock.
 fn disconnect(s: &Server, which: &str) -> usize {
     s.sql(&format!(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() \
@@ -21,7 +21,7 @@ fn disconnect(s: &Server, which: &str) -> usize {
     .len()
 }
 
-/// The server's connections, each by its process in PostgreSQL.
+/// By process in PostgreSQL.
 fn connections(s: &Server) -> Vec<Vec<bytes::Bytes>> {
     s.sql(
         "SELECT pid FROM pg_stat_activity WHERE datname = current_database() \
@@ -31,7 +31,6 @@ fn connections(s: &Server) -> Vec<Vec<bytes::Bytes>> {
 
 const STALE: &str = "was not saved: its data is not as this server left it";
 
-/// How often each name is in the vault.
 fn names(app: &mut App) -> HashMap<String, usize> {
     let mut all = HashMap::new();
     for c in app.sync()["ciphers"].as_array().unwrap() {
@@ -40,7 +39,7 @@ fn names(app: &mut App) -> HashMap<String, usize> {
     all
 }
 
-/// Makes one account's saves fail in PostgreSQL.
+/// One account only.
 fn refuse(s: &Server, owner: &str) {
     s.sql("CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''the disk is full''; END'");
     s.sql(&format!(
@@ -53,8 +52,7 @@ fn owner(app: &mut App) -> String {
     app.sync()["profile"]["id"].as_str().unwrap().to_owned()
 }
 
-/// Eight devices of two accounts save as fast as they can while `trouble` goes on. It can ask how many changes were
-/// saved and refused so far. Then every answer must be true.
+/// Eight devices of two accounts save as fast as they can during `trouble`, which can ask how many were saved and refused. Then every answer must be true.
 fn answers_are_true(says: &[&'static str], trouble: impl Fn(&Server, &dyn Fn() -> [usize; 2])) {
     let mut s = Server::start().may_say(says);
     let keys = ["a@example.org", "b@example.org"].map(|email| join(&s, email));
@@ -104,7 +102,7 @@ fn answers_are_true(says: &[&'static str], trouble: impl Fn(&Server, &dyn Fn() -
     }
 }
 
-/// Waits for so many more. Every one of them starts the clock again: slow is not stuck.
+/// Each one starts clock again: slow is not stuck.
 #[track_caller]
 fn more(count: impl Fn() -> usize, by: usize) {
     let before = count();
@@ -143,7 +141,6 @@ fn every_answer_is_true_while_saves_are_refused() {
         s.sql("CREATE TRIGGER refuse BEFORE INSERT ON nuthatch_log FOR EACH ROW EXECUTE FUNCTION refuse()");
         more(|| saved()[0], 1000);
         assert!(saved()[1] > 0);
-        // the end has to be told apart from the trouble
         s.sql("DROP TRIGGER refuse ON nuthatch_log");
     });
 }
@@ -168,12 +165,11 @@ fn a_save_of_unknown_outcome_is_looked_up() {
                 assert!(answer.message().contains("could not save this change"), "{}", answer.message());
                 assert_eq!(names(&mut app).get(&name), None);
             } else {
-                // what the app is told is what a restart would find
+                // app is told what restart would find
                 let made = answer.ok().json();
                 assert_eq!(app.get(&format!("/api/ciphers/{}", made["id"].as_str().unwrap())), made);
                 assert_eq!(names(&mut app).get(&name), Some(&1));
             }
-            // everyone else had to wait at most, and all can save
             other.call("POST", "/api/ciphers", cipher(&name)).ok();
             app.call("POST", "/api/ciphers", cipher(&format!("2.{round} then {}|x|y", when as u8))).ok();
         }
@@ -181,7 +177,6 @@ fn a_save_of_unknown_outcome_is_looked_up() {
     let before = names(&mut app);
     assert_eq!(before.len(), 15);
     assert_eq!(names(&mut other).len(), 10);
-    // its device was told to look
     assert!(!socket.heard().is_empty());
     s.kill();
     s.boot();
@@ -211,7 +206,7 @@ fn a_refused_save_undoes_itself_and_shuts_nobody_out() {
         assert_eq!(a.sync(), before, "{method} {path}");
         b.call("POST", "/api/ciphers", cipher("2.b|x|y")).ok();
     }
-    // a sign-in that is not saved is none
+    // sign-in that is not saved is none
     let options = b.http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json();
     let body = login_body(&keys[0], &options, &device_id(7), "2");
     let refused = b.http.call("POST", "/identity/connect/token", &[], &body);
@@ -220,7 +215,7 @@ fn a_refused_save_undoes_itself_and_shuts_nobody_out() {
     assert!(s.line().contains("the disk is full"));
 
     s.sql("DROP TRIGGER refuse ON nuthatch_log");
-    // the passkey did not use up the challenge either
+    // nor is challenge used up
     b.http.call("POST", "/identity/connect/token", &[], &body).ok();
     a.call("POST", "/api/ciphers", cipher("2.new|x|y")).ok();
     a.call("DELETE", "/api/accounts", Value::Null).ok();
@@ -248,7 +243,7 @@ fn whose_joining_is_not_saved_can_join_again() {
     assert_eq!(s.sql("SELECT FROM nuthatch_address").len(), 0);
     s.sql("DROP TRIGGER refuse ON nuthatch_log");
     join(200);
-    // an address is whose the database says, whether this server knows of it or not
+    // database says whose an address is, whether server knows of it or not
     s.sql("INSERT INTO nuthatch_address VALUES ('b@example.org', uuidv4())");
     let (invite, email) = s.invite("b@example.org");
     let body = json!({"invite": invite, "email": email}).to_string();
@@ -265,11 +260,10 @@ fn an_old_copy_saves_nothing() {
         app.call("POST", "/api/ciphers", cipher(&format!("2.{i}|x|y"))).ok();
     }
     let whose = owner(&mut app);
-    // as if the server had been away while another one wrote and folded: its next version is free again
+    // as if another server wrote and folded meanwhile: next version is free again
     s.sql("CREATE TABLE copy AS SELECT * FROM nuthatch_log");
     let newest = "(SELECT max(version) FROM nuthatch_log)";
     for change in [
-        // another row in the place of the next one
         format!(
             "INSERT INTO nuthatch_log SELECT owner, version + 1, body FROM nuthatch_log WHERE version = {newest}"
         ),
@@ -282,11 +276,11 @@ fn an_old_copy_saves_nothing() {
         assert_eq!(s.sql("SELECT version, body FROM nuthatch_log ORDER BY version"), rows, "{change}");
         s.sql("DELETE FROM nuthatch_log");
         s.sql("INSERT INTO nuthatch_log SELECT * FROM copy");
-        // those rows were damage, and an account that is shut stays so until the server starts again
+        // account shut by damage stays shut until server starts again
         disconnect(&s, IDLE);
         eventually(|| app.call("GET", "/api/sync", Value::Null).status == 200);
     }
-    // rows that were there before, as after a restore: this one goes on from them
+    // as after restore: it goes on from old rows
     let old = s.sql("SELECT FROM nuthatch_log").len();
     app.call("POST", "/api/ciphers", cipher("2.undone|x|y")).ok();
     app.call("POST", "/api/ciphers", cipher("2.undone too|x|y")).ok();
@@ -296,7 +290,6 @@ fn an_old_copy_saves_nothing() {
     app.call("POST", "/api/ciphers", cipher("2.next|x|y")).ok();
     assert_eq!(names(&mut app).len(), 4);
 
-    // rows that another server wrote and folded: the version this one would write next is free, and still refused
     let mut other = Server::new();
     other.boot();
     other.kill();
@@ -321,7 +314,7 @@ fn an_old_copy_saves_nothing() {
     assert_eq!(app.call("POST", "/api/ciphers", cipher("2.late|x|y")).status, 503);
     assert_eq!(app.sync(), theirs);
     app.call("POST", "/api/ciphers", cipher("2.next|x|y")).ok();
-    // six of its own, "next" twice among them, and five of the other's
+    // six of its own, "next" twice among them, five of other's
     assert_eq!(names(&mut app).values().sum::<usize>(), 10);
 }
 
@@ -374,7 +367,7 @@ fn requests_wait_for_the_database_and_not_for_ever() {
     let mut app = App::login(&s, &key, 1);
     app.call("POST", "/api/ciphers", cipher("2.one|x|y")).ok();
     let before = app.sync();
-    // the server's lock is taken by the time it comes back
+    // server's lock is taken when it comes back
     let lock = i64::from_be_bytes(*b"nuthatch");
     let mut holder = database(&s.database);
     let waiting = "SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
@@ -396,10 +389,10 @@ fn requests_wait_for_the_database_and_not_for_ever() {
         }
     });
     assert!((10..30).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
-    // even if it is thrown out while it waits its turn
+    // even if thrown out while it waits its turn
     eventually(|| s.sql(waiting).len() == 1);
     assert_eq!(disconnect(&s, WAITING), 1);
-    // what needs nobody's data is there all the time
+    // needs nobody's data
     assert_eq!(app.http.call("GET", "/alive", &[], b"").status, 200);
     std::thread::scope(|scope| {
         let get = scope.spawn(|| second.call("GET", "/api/sync?excludeDomains=true", Value::Null));
@@ -424,7 +417,7 @@ fn an_upload_ends_with_the_connection_and_can_be_repeated() {
     let body = [&head[..], &vec![7; 700_000], b"\r\n--b--\r\n"].concat();
     let bearer = format!("Bearer {}", app.token);
     let headers = [("authorization", &*bearer), ("content-type", "multipart/form-data; boundary=b")];
-    // all of it has come, and none is saved
+    // all has come, none is saved
     let mut slow = database(&s.database);
     slow.rows("BEGIN").unwrap();
     slow.rows("LOCK TABLE nuthatch_file IN EXCLUSIVE MODE").unwrap();
@@ -456,7 +449,6 @@ fn an_answer_that_waits_too_long_says_that_it_does_not_know() {
     std::thread::scope(|scope| {
         let put = scope.spawn(|| a.call("POST", "/api/ciphers", cipher("2.slow|x|y")));
         while !put.is_finished() {
-            // who changes nothing does not wait
             assert_eq!(b.sync(), before);
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -481,7 +473,7 @@ fn a_made_up_account_is_looked_for_and_forgotten() {
         let refresh = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, secret);
         let body =
             form(&[("grant_type", "refresh_token"), ("client_id", "browser"), ("refresh_token", &refresh)]);
-        // several at once in one connection are answered one after the other
+        // several at once in one connection: one after the other
         let head = format!(
             "POST /identity/connect/token HTTP/1.1\r\nhost: x\r\ncontent-length: {}\r\n\r\n",
             body.len()
@@ -494,7 +486,7 @@ fn a_made_up_account_is_looked_for_and_forgotten() {
     }
     app.sync();
 
-    // a flood of them starves nobody: a save that waits too long is refused
+    // save that waits too long is refused
     let (over, lookups) = (AtomicBool::new(false), AtomicUsize::new(0));
     std::thread::scope(|scope| {
         let _end = Ends(&over);

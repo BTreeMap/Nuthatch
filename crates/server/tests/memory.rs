@@ -1,6 +1,6 @@
-//! What is in memory changes no answer, and stays within its limit.
+//! What is in memory changes no answer, and stays within limit.
 //!
-//! `MEMORY_SECONDS` sets how long to try, `MEMORY_SEED` repeats a run, `MEMORY_MB` tries a larger server.
+//! `MEMORY_SECONDS`: how long to try. `MEMORY_SEED`: repeats a run. `MEMORY_MB`: larger server.
 
 mod common;
 
@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-/// Bytes of memory the process takes, or the most it ever took.
 fn resident(pid: u32, which: &str) -> usize {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
     let line = status.lines().find_map(|line| line.strip_prefix(which)).unwrap();
@@ -22,7 +21,7 @@ fn import(items: usize, note: usize) -> Value {
     json!({"ciphers": ciphers, "folders": [], "folderRelationships": []})
 }
 
-/// xorshift64*
+/// xorshift64
 struct Dice(u64);
 
 impl Dice {
@@ -34,13 +33,12 @@ impl Dice {
     }
 }
 
-/// One of two servers that get the same requests, with what it has given out so far.
 struct Side {
     server: Server,
     keys: Vec<Passkey>,
     /// two devices of each of two accounts
     apps: Vec<App>,
-    /// drawn by the server, in the order they first came
+    /// drawn by server, in order they came
     ids: Vec<String>,
 }
 
@@ -58,7 +56,7 @@ impl Side {
         self.ids.get(n).map_or("00000000-0000-4000-8000-000000000000", |id| id)
     }
 
-    /// The answer in words that both sides share: drawn ids by number, no times, no signatures.
+    /// Same on both sides: drawn ids by number, no times, no signatures.
     fn plain(&mut self, answer: Value) -> Value {
         match answer {
             Value::String(text) => {
@@ -93,7 +91,6 @@ impl Side {
         }
     }
 
-    /// Does the n-th kind of thing, and returns what came of it.
     fn act(&mut self, what: usize, app: usize, [one, two]: [usize; 2], text: &str) -> (u16, Value) {
         let (id, other) = (self.id(one).to_owned(), self.id(two).to_owned());
         let cipher_path = format!("/api/ciphers/{id}");
@@ -150,7 +147,6 @@ impl Side {
                 app.http.call("POST", "/identity/connect/token", &[], &form(&refresh))
             }
             23 => {
-                // a device asks to join, looks, is let in or not, and signs in
                 let email = text.strip_prefix("2.").unwrap();
                 let ask = json!({
                     "email": email, "deviceIdentifier": device_id(9), "publicKey": "key", "accessCode": "code", "type": 0,
@@ -187,7 +183,6 @@ impl Side {
     }
 }
 
-/// Where two answers differ first.
 fn differ(at: &str, a: &Value, b: &Value) -> Option<String> {
     match (a, b) {
         (Value::Object(a), Value::Object(b)) if a.len() == b.len() => {
@@ -200,7 +195,7 @@ fn differ(at: &str, a: &Value, b: &Value) -> Option<String> {
     }
 }
 
-/// The same requests to a server that forgets half of its users after every turn, and to one that forgets nobody.
+/// One server forgets half of its users after every turn, other forgets nobody.
 #[test]
 fn answers_do_not_tell_who_was_in_memory() {
     let seed = std::env::var("MEMORY_SEED").map_or_else(
@@ -234,8 +229,7 @@ fn seconds() -> u64 {
     std::env::var("MEMORY_SECONDS").map_or(5, |s| s.parse().unwrap())
 }
 
-/// The largest vault for so much memory, by default the least there can be: it fills up, is read back, changed as a
-/// whole and folded.
+/// By default least memory there can be. Vault fills up, is read back, changed whole and folded.
 #[test]
 fn a_full_vault_still_works() {
     let megabytes: usize = std::env::var("MEMORY_MB").map_or(192, |mb| mb.parse().unwrap());
@@ -243,7 +237,7 @@ fn a_full_vault_still_works() {
     s.env.push(("NUTHATCH_MEMORY", megabytes.to_string()));
     s.boot();
     let mut app = App::login(&s, &join(&s, "a@example.org"), 1);
-    // nearly a quarter of the vault: with what is around it, an item counts as 12,300 bytes
+    // nearly a quarter of vault: item counts as 12,300 bytes with what is around it
     let items = (megabytes / 8).min(256) * (1 << 20) / 4 / 12_900;
     let quarter = import(items, 10_000);
     for _ in 0..4 {
@@ -268,7 +262,7 @@ fn a_full_vault_still_works() {
         }
         before.push(made.json()["id"].as_str().unwrap().to_owned());
     };
-    // less in the place of more is welcome, and what is gone makes room
+    // less in place of more is welcome
     let mut less = cipher("2.a|b|y");
     less["lastKnownRevisionDate"] = app.get(&format!("/api/ciphers/{last}"))["revisionDate"].clone();
     app.call("PUT", &format!("/api/ciphers/{last}"), less).ok();
@@ -290,7 +284,6 @@ fn a_full_vault_still_works() {
     assert!(most <= megabytes, "{most} MB");
 }
 
-/// More accounts than fit, answers nobody takes, and large requests, all at once.
 #[test]
 fn memory_stays_within_its_limit() {
     const MB: usize = 1 << 20;
@@ -300,7 +293,7 @@ fn memory_stays_within_its_limit() {
     s.boot();
     let keys: Vec<_> = (0..USERS).map(|i| join(&s, &format!("{i}@example.org"))).collect();
     let (busy, done, over) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicBool::new(false));
-    // whether it was done, or the server said that it has no room
+    // done, or refused for lack of room
     let settled = |answer: &Answer| match answer.status {
         200 => {
             done.fetch_add(1, Ordering::Relaxed);
@@ -342,7 +335,7 @@ fn memory_stays_within_its_limit() {
                 }
             });
         }
-        // asks for as much and takes nothing
+        // asks for as much, takes nothing
         for n in 0..2 {
             scope.spawn(move || {
                 while !over.load(Ordering::Relaxed) {

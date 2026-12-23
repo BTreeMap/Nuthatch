@@ -1,4 +1,4 @@
-//! Live updates for phones, with a stand-in for Bitwarden's relay.
+//! Stand-in for Bitwarden's relay.
 
 mod common;
 
@@ -15,13 +15,12 @@ const ID: &str = "11111111-2222-4333-8444-555555555555";
 #[derive(Clone, Copy, PartialEq)]
 enum Mood {
     Fine,
-    /// answers every call with this
+    /// every call
     Refuses(u16),
-    /// takes requests and never answers
     Hangs,
 }
 
-/// A request the relay got: path, what admits it, body.
+/// path, authorization, body
 type Call = (String, String, String);
 
 struct Relay {
@@ -30,7 +29,7 @@ struct Relay {
     port: u16,
 }
 
-/// `None` if the server went away meanwhile.
+/// None: server went away.
 fn serve(stream: TcpStream, mood: Mood, calls: &Sender<Call>, tokens: &Mutex<u32>) -> Option<()> {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut head = String::new();
@@ -93,20 +92,18 @@ impl Relay {
         (path, serde_json::from_str(&body).unwrap())
     }
 
-    /// The next request, whatever it is.
     #[track_caller]
     fn take(&self) -> Call {
         self.calls.recv_timeout(LATE).expect("no call came")
     }
 
-    /// Nothing is left to say: news of a vault waits for five seconds at most.
+    /// News of a vault waits five seconds at most.
     #[track_caller]
     fn quiet(&self) {
         let call = self.calls.recv_timeout(Duration::from_secs(7));
         assert!(call.is_err(), "{call:?}");
     }
 
-    /// What it was asked for a token with.
     #[track_caller]
     fn asked_for_a_token(&self) {
         let (path, by, body) = self.take();
@@ -144,7 +141,7 @@ fn a_phone_is_registered_told_and_forgotten() {
     relay.asked_for_a_token();
     let mut browser = App::login(&s, &key, 1);
     let made = browser.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json();
-    // nobody to tell yet, and browsers are not for the relay: it hears of the phone first
+    // browsers are not for relay
     assert_eq!(register(&mut browser, "x").status, 404);
 
     let mut phone = App::login_as(&s, &key, 2, "1");
@@ -162,7 +159,7 @@ fn a_phone_is_registered_told_and_forgotten() {
     );
     assert_ne!(name, json!(device_id(2)));
 
-    // an edit elsewhere, with the revision the phone will find
+    // with revision that phone will find
     let mut edit = cipher("2.d|e|f");
     edit["lastKnownRevisionDate"] = made["revisionDate"].clone();
     let path = format!("/api/ciphers/{}", made["id"].as_str().unwrap());
@@ -181,20 +178,18 @@ fn a_phone_is_registered_told_and_forgotten() {
         })
     );
 
-    // its own edits are no news to it, or the next news would be of two changes
+    // own edits are no news, else next news would be of two changes
     phone.call("POST", "/api/ciphers", cipher("2.g|h|i")).ok();
     let more = browser.call("POST", "/api/ciphers", cipher("2.j|k|l")).ok().json();
     let (_, body) = relay.next();
     assert_eq!((&body["type"], &body["payload"]["id"]), (&json!(1), &more["id"]));
 
-    // somebody asks to be let in
     let knock = json!({"email": "a@example.org", "deviceIdentifier": device_id(3), "publicKey": "cHVi", "accessCode": "code", "type": 0});
     let asked =
         Http::new(s.port).call("POST", "/api/auth-requests", &[], knock.to_string().as_bytes()).ok().json();
     let (_, body) = relay.next();
     assert_eq!((&body["type"], &body["payload"]), (&json!(15), &json!({"id": asked["id"], "userId": user})));
 
-    // signed out, the relay forgets its address, and there is nobody to tell of a change
     browser.call("DELETE", &format!("/api/devices/{}", device_id(2)), Value::Null).ok();
     assert_eq!(relay.next(), ("/push/delete".into(), json!({"id": name})));
     browser.call("POST", "/api/ciphers", cipher("2.m|n|o")).ok();
@@ -211,10 +206,10 @@ fn a_burst_becomes_two_calls() {
     let mut browser = App::login(&s, &key, 1);
     let _phone = App::login_as(&s, &key, 2, "0");
     let start = Instant::now();
-    // what comes before the first call is made would be in it
+    // before first call: would be in it
     browser.call("POST", "/api/ciphers", cipher("2.first|b|c")).ok();
     assert_eq!(relay.next().1["type"], 1);
-    // as many as fit well into the pause
+    // as many as fit well into pause
     let began = Instant::now();
     for i in 0..100 {
         browser.call("POST", "/api/ciphers", cipher(&format!("2.{i}|b|c"))).ok();
@@ -225,7 +220,7 @@ fn a_burst_becomes_two_calls() {
     let rev = browser.get("/api/accounts/revision-date").as_u64().unwrap();
     let (_, body) = relay.next();
     assert!(start.elapsed() > Duration::from_secs(4));
-    // look at everything, as of the last change
+    // 5 = look at everything
     assert_eq!((&body["type"], &body["identifier"]), (&json!(5), &json!(device_id(1))));
     let date = body["payload"]["date"].as_str().unwrap().to_owned();
     assert_eq!(
@@ -250,7 +245,7 @@ fn a_relay_that_is_away_costs_nothing_and_loses_nothing_that_matters() {
         let mut browser = App::login(&s, &key, 1);
         let mut phone = App::login_as(&s, &key, 2, "0");
         register(&mut phone, "google's address").ok();
-        // one that waited for the relay would take five seconds or more
+        // one that waited for relay would take five seconds or more
         let slowest = (0..200).map(|i| {
             let start = Instant::now();
             browser.call("POST", "/api/ciphers", cipher(&format!("2.{i}|b|c"))).ok();
@@ -258,7 +253,6 @@ fn a_relay_that_is_away_costs_nothing_and_loses_nothing_that_matters() {
         });
         assert!(slowest.max() < Some(Duration::from_secs(5)));
         relay.becomes(Mood::Fine);
-        // back again, it is told where the phone is, then once that there is news
         let calls: Vec<_> = std::iter::repeat_with(|| relay.take())
             .filter(|(path, ..)| path != "/connect/token")
             .take(2)

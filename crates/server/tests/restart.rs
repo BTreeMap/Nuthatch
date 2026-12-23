@@ -1,4 +1,4 @@
-//! What is there after a stop, a restore or damage.
+//! What is there after stop, restore or damage.
 
 mod common;
 
@@ -53,7 +53,7 @@ fn everything_answered_survives_a_kill_while_writing() {
                     }
                 });
             }
-            // however slow the disk is
+            // however slow disk is
             let late = Instant::now() + LATE;
             while answered.lock().unwrap().len() < 100 && Instant::now() < late {
                 std::thread::sleep(Duration::from_millis(1));
@@ -79,7 +79,7 @@ fn a_second_server_takes_over_when_the_first_stops() {
     let mut second = s.spawn();
     let line = second.line();
     assert!(line.contains("waiting for it to stop"), "{line}");
-    // had it read the log before the first stops, it would miss these
+    // had it read log before first one stops, it would miss these
     for i in 0..20 {
         app.call("POST", "/api/ciphers", cipher(&format!("2.{i}|x|y"))).ok();
     }
@@ -125,7 +125,6 @@ fn a_sign_in_request_outlives_a_restart_at_every_step() {
     assert_eq!(laptop.get("/api/devices")["data"].as_array().unwrap().len(), 2);
 }
 
-/// Two accounts, each with items and one of them with an attachment's contents.
 fn two(s: &Server) -> [App; 2] {
     ["a@example.org", "b@example.org"].map(|email| {
         let key = join(s, email);
@@ -137,7 +136,6 @@ fn two(s: &Server) -> [App; 2] {
     })
 }
 
-/// The account's id as PostgreSQL writes it.
 fn owner(app: &mut App) -> String {
     app.sync()["profile"]["id"].as_str().unwrap().to_owned()
 }
@@ -157,11 +155,11 @@ fn damage_shuts_one_account_and_no_other() {
     let first = "(SELECT min(version) FROM nuthatch_log WHERE owner = '{whose}')";
     let row = "owner = '{whose}' AND version = ";
     for (change, says) in [
-        // one bit of what it holds, of its checksum, of its kind
+        // one bit of contents, of checksum, of kind
         (format!("UPDATE nuthatch_log SET body = set_bit(body, 800, 1 - get_bit(body, 800)) WHERE {row}{third}"), "is damaged"),
         (format!("UPDATE nuthatch_log SET body = set_bit(body, 100, 1 - get_bit(body, 100)) WHERE {row}{third}"), "is damaged"),
         (format!("UPDATE nuthatch_log SET body = set_byte(body, 1, 0) WHERE {row}{third}"), "is damaged"),
-        // cut, gone, or in another's place
+        // cut, gone, in another's place
         (format!("UPDATE nuthatch_log SET body = substring(body FROM 1 FOR 20) WHERE {row}{third}"), "is damaged"),
         (format!("UPDATE nuthatch_log SET body = '' WHERE {row}{third}"), "is damaged"),
         (format!("DELETE FROM nuthatch_log WHERE {row}{third}"), "is damaged"),
@@ -221,7 +219,7 @@ fn a_log_is_folded_when_it_has_grown_large() {
     };
     // of 40 MB
     eventually(|| of("sum(length(body))", "=") < 2 << 20);
-    // one to join, one to sign in, then one for each change
+    // one to join, one to sign in, then one per change
     assert_eq!(of("max(version)", "="), 208);
     assert_eq!((of("count(*)", "<>"), of("max(version)", "<>")), (7, 7));
     let before = [a.sync(), b.sync()];
@@ -239,7 +237,7 @@ fn a_backup_made_while_the_server_works_can_be_restored() {
     let big = "x".repeat(200_000);
     let made = a.call("POST", "/api/ciphers", cipher(&format!("2.{big}|x|y"))).ok().json();
     let before = [a.sync(), b.sync()];
-    // what pg_dump does: one snapshot, then the rows
+    // as pg_dump: one snapshot, then rows
     let mut dump = database(&s.database);
     dump.rows("BEGIN ISOLATION LEVEL REPEATABLE READ").unwrap();
     let rows = count(dump.rows("SELECT count(*) FROM nuthatch_log").unwrap());
@@ -281,7 +279,7 @@ fn one_account_moves_to_another_database() {
         a.reconnect(s);
         paths.map(|path| {
             let mut answer = a.get(path);
-            // a link holds the time
+            // link holds time
             answer.as_object_mut().unwrap().remove("url");
             ordered(answer)
         })
@@ -297,7 +295,6 @@ fn one_account_moves_to_another_database() {
     assert_eq!(all(&other), before);
     let url = a.get(&file)["url"].as_str().unwrap().strip_prefix(ORIGIN).unwrap().to_owned();
     assert_eq!(a.http.call("GET", &url, &[], b"").ok().body, b"abcde");
-    // it goes on as before, and nobody came along
     a.call("POST", "/api/ciphers", cipher("2.more|x|y")).ok();
     b.reconnect(&other);
     assert_eq!(b.call("GET", "/api/sync", Value::Null).status, 401);
@@ -330,7 +327,7 @@ fn whoever_leaves_leaves_nothing_and_may_come_back() {
     let old = app.token.clone();
     app.call("DELETE", "/api/accounts", Value::Null).ok();
     assert_eq!(app.call("GET", "/api/sync", Value::Null).status, 401);
-    // a random id and a number stay, so that no version is ever used twice
+    // random id and number stay: no version is ever used twice
     let left = rows(&s);
     assert_eq!(
         (left.len(), count(left.clone()), i64::from_be_bytes(left[0][1][..].try_into().unwrap())),

@@ -1,6 +1,6 @@
-//! Requests no app would send. A panic ends the process, so none may cause one, nor touch another user's vault.
+//! Requests no app would send. Panic ends process, so none may cause one, nor touch another user's vault.
 //!
-//! `HOSTILE_SECONDS` sets how long to try, `HOSTILE_SEED` repeats a run.
+//! `HOSTILE_SECONDS`: how long to try. `HOSTILE_SEED`: repeats a run.
 
 mod common;
 
@@ -11,7 +11,7 @@ use std::net::TcpStream;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// xorshift64*
+/// xorshift64
 struct Dice(u64);
 
 impl Dice {
@@ -97,7 +97,6 @@ fn odd(d: &mut Dice) -> Value {
     }
 }
 
-/// Puts something odd somewhere in a value.
 fn twist(d: &mut Dice, v: &mut Value) {
     let deeper = d.roll(6) > 0;
     match v {
@@ -143,7 +142,7 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
     let seed: u64 = std::env::var("HOSTILE_SEED").map_or(std::process::id().into(), |s| s.parse().unwrap());
     println!("HOSTILE_SEED={seed}");
     let mut s = Server::start().may_say(&["phone push does not work now"]);
-    // with phones to tell, through a relay that is never there
+    // phones to tell, through relay that is never there
     s.kill();
     s.env = vec![
         ("NUTHATCH_PUSH_ID", device_id(1)),
@@ -153,7 +152,6 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
     ];
     s.boot();
 
-    // someone else, whose vault has to stay as it is
     let theirs = join(&s, "b@example.org");
     let mut b = App::login(&s, &theirs, 1);
     for i in 0..20 {
@@ -261,7 +259,7 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
         ("GET", "/sdk.js?v=1".into(), vec![]),
     ];
 
-    // of two sign-ins at once with one passkey, the older challenge is refused
+    // of two sign-ins at once with one passkey, older challenge is refused
     let hand = Mutex::new(key);
     let end = Instant::now() + Duration::from_secs(seconds);
     let (sent, taken) = std::thread::scope(|scope| {
@@ -272,17 +270,16 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
                     let mut d = Dice((seed + n) | 1 << 40);
                     let (mut sent, mut taken) = (0, 0);
                     let mut token = String::new();
-                    // on a slow machine for longer, until enough got past the door
+                    // slow machine: longer, until enough got past door
                     while Instant::now() < end || taken < 100 {
                         assert!(Instant::now() < end + LATE, "of {sent} requests only {taken} were taken");
-                        // some of these sign the account out
+                        // some sign account out
                         if sent % 100 == 0 {
                             token = App::login(s, &key.lock().unwrap(), 100 + n as u32).token;
                         }
                         let pick = |d: &mut Dice| &corpus[d.roll(corpus.len())];
                         let ((method, path, body), other) = (pick(&mut d), pick(&mut d));
                         let token = if d.roll(5) == 0 { "" } else { &token };
-                        // the body, the path, or whatever the wire can hold
                         let bytes = match d.roll(6) {
                             3..6 => request(method, path, token, &twisted(&mut d, body)),
                             0 => request(method, path, token, &mutate(&mut d, body.clone(), &other.2)),
@@ -296,7 +293,7 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
                             }
                         };
                         let mut c = TcpStream::connect(("127.0.0.1", s.port)).expect("the server is there");
-                        // some never end; the next request makes the server hang up after the others
+                        // some never end: next request makes server hang up after others
                         c.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
                         let bytes =
                             [&bytes, &b"GET /alive HTTP/1.1\r\nconnection: close\r\n\r\n"[..]].concat();
@@ -314,9 +311,8 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
         runs.into_iter().map(|run| run.join().unwrap()).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
     });
     println!("{sent} requests, {taken} taken");
-    // whatever it stored, the account they came from can still be used
     let sync = App::login(&s, &hand.lock().unwrap(), 200).call("GET", "/api/sync", Value::Null).ok();
-    // half a surrogate pair is valid JSON, but not a `Value`
+    // half a surrogate pair is valid JSON, but no `Value`
     serde_json::from_slice::<&serde_json::value::RawValue>(&sync.body).expect("the answer is JSON");
     b.reconnect(&s);
     assert_eq!(b.sync(), vault);
