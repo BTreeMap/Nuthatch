@@ -75,3 +75,23 @@ export async function makeAccount(sdk: Sdk, userId: string) {
         globalThis.fetch = send;
     }
 }
+
+// Client that opens vault. Holds vault key until freed.
+export async function unlock(sdk: Sdk, user: { id: string; email: string }, vaultKey: string, keys: AccountKeys): Promise<Bitwarden.PasswordManagerClient> {
+    const client = clientOf(sdk);
+    await client.crypto().initialize_user_crypto({
+        userId: user.id,
+        email: user.email,
+        kdfParams: { pBKDF2: { iterations: 600_000 } },
+        accountCryptographicState: {
+            V2: {
+                private_key: keys.publicKeyEncryptionKeyPair.wrappedPrivateKey,
+                signed_public_key: keys.publicKeyEncryptionKeyPair.signedPublicKey,
+                signing_key: keys.signatureKeyPair.wrappedSigningKey,
+                security_state: keys.securityState.securityState,
+            },
+        },
+        method: { decryptedKey: { decrypted_user_key: vaultKey } },
+    } as unknown as Bitwarden.InitUserCryptoRequest);
+    return client;
+}

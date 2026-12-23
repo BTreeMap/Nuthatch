@@ -22,4 +22,20 @@ export default tseslint.config(
             "react-refresh/only-export-components": ["warn", { allowConstantExport: true }],
         },
     },
+    {
+        // Vault is read-only: its code reaches nothing that can change server.
+        files: ["src/vault/**"],
+        rules: {
+            "no-restricted-imports": [
+                "error",
+                {
+                    patterns: [
+                        { group: ["**/api.ts"], allowImportNames: ["read", "download"], message: "The vault's screens only read." },
+                        { group: ["**/session.ts"], allowImportNames: ["opener"], message: "The vault's screens only open items." },
+                    ],
+                },
+            ],
+            "no-restricted-globals": ["error", "fetch", "XMLHttpRequest", "WebSocket"],
+        },
+    },
 );

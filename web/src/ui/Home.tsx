@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Download, Trash2 } from "lucide-react";
+import { ChevronRight, Download, LockKeyholeOpen, Trash2 } from "lucide-react";
 import { changed } from "#kit/answers.ts";
 import { Slip } from "#kit/Copy.tsx";
 import { Note } from "#kit/Note.tsx";
@@ -19,6 +19,18 @@ export function Home() {
     return (
         <Page>
             <Requests />
+            <section className="group" aria-label="Vault">
+                <div className="list">
+                    <a href="#vault" className="row">
+                        <Tile icon={LockKeyholeOpen} />
+                        <span className="what">
+                            <span>Vault</span>
+                            <span className="soft small cut">Look something up without an app</span>
+                        </span>
+                        <ChevronRight size={20} aria-hidden />
+                    </a>
+                </div>
+            </section>
             <Passkeys />
             <Devices />
             <Account />

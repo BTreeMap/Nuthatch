@@ -4,6 +4,8 @@ import { useLayoutEffect, useSyncExternalStore } from "react";
 export type Route =
     | { readonly page: "home" }
     | { readonly page: "connect" }
+    | { readonly page: "vault" }
+    | { readonly page: "item"; readonly id: string }
     | { readonly page: "join"; readonly invite: string; readonly email: string }
     // Apps offer single sign-on, and open this for it.
     | { readonly page: "sso" };
@@ -11,7 +13,9 @@ export type Route =
 export function parse(hash: string): Route {
     const place = hash.replace(/^#/, "");
     if (place.startsWith("/sso")) return { page: "sso" };
-    if (place === "connect") return { page: "connect" };
+    if (place === "connect" || place === "vault") return { page: place };
+    const [, id] = /^vault\/([\w-]+)$/.exec(place) ?? [];
+    if (id) return { page: "item", id };
     const link = new URLSearchParams(place);
     const invite = link.get("invite");
     return invite ? { page: "join", invite, email: link.get("email") ?? "" } : { page: "home" };
@@ -65,3 +69,7 @@ export function goUp(e: { preventDefault(): void }): void {
     e.preventDefault();
     history.back();
 }
+
+// Typed here, for Back.
+export const typed = (): string => (history.state as { typed?: string } | null)?.typed ?? "";
+export const keepTyped = (text: string) => history.replaceState({ ...history.state, typed: text }, "");

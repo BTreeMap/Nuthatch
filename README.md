@@ -84,6 +84,14 @@ If the proxy asks for a client certificate, the extension does not reach the ser
 
 Versions before 2026.10.1 are not supported.
 
+## Without an app
+
+If no Bitwarden app is at hand, or an app has become too new for your server, open the server's URL and sign in with your passkey. **Vault** shows everything you saved: passwords, notes, custom fields, one-time codes, old passwords and attachments. You can search, copy and download, and you cannot change anything there.
+
+Your browser opens the items, so the server sees none of their contents. The key is gone as soon as you close the tab, reload it or sign out. A passkey that is saved in an item works only in an app. If the page cannot read an item, it lists the item and says so.
+
+This is tested with Chromium on every change, on a vault filled by the official extension. In WebKit, the engine of Safari, it was tried with a stand-in for the passkey, and not yet on an iPhone.
+
 ## Features
 
 All item types, folders, attachments, archive, trash, import and export work. An attachment can have up to 100 MB, and all attachments of an account together up to 5 GB, as with Bitwarden Premium. Without them, a vault can have up to 256 MB, which is more than 100,000 logins. If `NUTHATCH_MEMORY` is below 2048, the largest vault is an eighth of it. Changes appear at once in open browser extensions and desktop apps, and on phones if push is set up. Accounts have Bitwarden's premium flag, which enables one-time codes, the health report and the phishing blocker in the apps. For the report, the app sends the first five characters of each password's SHA-1 hash to Have I Been Pwned. For the blocker, the extension downloads a list of phishing sites from Bitwarden and compares addresses on the device.

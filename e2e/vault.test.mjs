@@ -167,4 +167,43 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   assert.equal(shop.passwordHistory[0].password, LEAKED);
   assert.deepEqual(shop.fields.map((f) => [f.name, f.value]), [["PIN", "4242"]]);
   assert.equal(out.items.find((i) => i.name === "Wifi").notes, "guest, 你好");
+
+  // no app at hand: page shows same vault, and only reads
+  await joe.signInToPage();
+  const before = w.journal.length;
+  await page.getByRole("link", { name: /^Vault/ }).click();
+  const all = joe.rows("All items");
+  await all.nth(5).waitFor();
+  assert.deepEqual(await all.locator("a > :first-child").allInnerTexts(), ["Me", "Old mail", "Server key", "Shop", "Visa", "Wifi"]);
+  const items = page.locator(".row a");
+  await joe.fill("Search", "SHOP.example");
+  await items.nth(1).waitFor({ state: "detached" });
+  await items.click();
+  const holds = async (label, value) => assert.equal(await page.locator(".fact", { hasText: label }).locator("dd").first().innerText(), value);
+  await page.getByRole("heading", { name: "Shop" }).waitFor();
+  await holds("Username", "joe@example.org");
+  await holds("Password", "••••••••");
+  await joe.press("Show Password");
+  await holds("Password", "a longer one, 9 words");
+  await holds("PIN", "4242");
+  assert.match(await page.locator(".fact", { hasText: "One-time code" }).locator("dd").innerText(), /^\d{3} \d{3}/);
+  await joe.press(/^Show Until/);
+  await joe.reads(LEAKED);
+  const fetched = page.waitForEvent("download");
+  await joe.press("Download scan.pdf");
+  assert.ok(readFileSync(await (await fetched).path()).equals(scan), "the file is not the one that was attached");
+  // hour later: page renews its session, Back leads to search as it was
+  await page.clock.setSystemTime(Date.now() + 2 * 3600_000);
+  await page.goBack();
+  await items.first().waitFor();
+  assert.equal(await page.getByLabel("Search").inputValue(), "SHOP.example");
+  await joe.fill("Search", "wif");
+  await items.filter({ hasText: "Wifi" }).click();
+  await holds("Notes", "guest, 你好");
+  const asked = w.journal.slice(before).map((line) => line.replace(/^\S+ \d+ /, "")).filter((line) => !line.startsWith("GET "));
+  assert.deepEqual(asked, ["POST /identity/connect/token"], "the page changed something");
+  // reloaded page asks for passkey, then shows same item
+  await page.reload();
+  await joe.press("Sign in");
+  await holds("Notes", "guest, 你好");
 }));

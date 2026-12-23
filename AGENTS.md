@@ -2,7 +2,7 @@
 
 Nuthatch = self-hosted Bitwarden server. Passkey only, personal vaults only. Rust core verified in Verus. Goal: rules that guard vault proved on code that runs.
 
-State: server, account page work. Tests run official Chromium extension and Linux desktop app. Tried by hand: Android. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too). Not tried: iOS, Firefox, Safari, desktop on macOS and Windows.
+State: server, page (account, read-only vault) work. Tests run official Chromium extension and Linux desktop app. Tried by hand: Android. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too). Not tried: iOS, Firefox, Safari, desktop on macOS and Windows.
 
 ## Docs
 
@@ -127,13 +127,21 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - No organizations, Send, emergency access, SSO, admin web page. Operator work = CLI on host.
 - Bitwarden's `sdk-internal` unmodified, only on page: both files served as published (`sdk.ts` loads them by address, bundler never touches them), server crates never depend on it.
 
-## 8. Account page
+## 8. Page: account and break-glass vault
 
 - React, Vite, plain CSS. Look, small controls, loading rules = `web/src/kit/`, same files as in Lynx, Serval and Eider. Read its `README.md` before any screen work. Change there = same change in all four. No Tailwind, no web font, no second icon set.
-- Every read = `Source` (`sources.ts`), shown by `useAnswer`. No loading flag, no fetch in component.
-- Address after `#` = place, never sent to server.
+- Every read = `Source` (`sources.ts`, `vault/source.ts`), shown by `useAnswer`. No loading flag, no fetch in component.
+- Break-glass vault = for when app is newer than server, or no app is at hand. Strict read-only: `src/vault/` can import nothing that writes, ESLint refuses. No code there that creates, edits or deletes, ever.
+- `vault/item.ts` decides what item shows. Total: every text of item ends in one place, unknown members too (hidden, under own name). New item type works without change; `RULES` only gives better labels and order. `item.test.ts` checks it on 20,000 random shapes.
+- What cannot be opened says so. Never shorter list, never empty item. SDK calls item empty when it does not recognize sealed data: `Opener.open` refuses that.
+- Apps seal item as whole (`data`): SDK opens it. Older ones seal each member: page opens those itself, because SDK drops damaged member and reports success.
+- One item at a time: SDK rejects whole list over one unknown type.
+- Vault opens in slices of 12 ms, favorites first. List draws rows near screen only (`Long`, rows are 60 px). Check change with 2,000 items and CPU slowed 4 times.
+- Item page opens its item alone. Password of list line is opened on copy, not kept.
+- Address after `#` = place, never sent to server. Item ID stands there, name and search text never.
 - No idle timer: keys go when tab closes, signs out or reloads. `pagehide` signs page out.
 - Token lasts an hour, page renews it (`api.ts`). Passkey touch for removal or deletion asks for passkey that signed in, and refuses another account's.
+- Links in items: only `http` and `https` become links.
 
 ## Licence
 
@@ -172,7 +180,7 @@ EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concur
 | `crates/server/src/{file,form,transfer}.rs` | Attachments: entries; multipart body; one file through one connection |
 | `crates/server/tests` | Real binary over TCP, software passkey |
 | `web/src/{session,keys,passkey,api,sdk}.ts` | Who is signed in and what their keys do; SDK calls; WebAuthn; requests; loading SDK |
-| `web/src/ui` | Screens |
+| `web/src/ui`, `web/src/vault` | Account screens; vault, read-only |
 | `web/src/kit` | Look and loading shared with Lynx, Serval and Eider |
 | `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser |
 | `web/icon/mark.svg` | Icon source. `web/scripts/icons.sh` makes `web/public` from it; `face.tsx` repeats its paths |

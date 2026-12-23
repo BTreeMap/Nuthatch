@@ -5,6 +5,7 @@ import * as keys from "./keys.ts";
 import * as passkey from "./passkey.ts";
 import { load } from "./sdk.ts";
 import { unb64 } from "./lib/bytes.ts";
+import { Opener } from "./vault/open.ts";
 
 // Who is signed in, and what needs their keys. Vault key stays in this file, gone with page.
 export interface User {
@@ -21,7 +22,7 @@ interface Token extends api.Tokens {
 }
 
 let state: State = {};
-let held: { user: User; vaultKey: string; passkey: ArrayBuffer; touched: number } | undefined;
+let held: { user: User; vaultKey: string; opener: Opener; passkey: ArrayBuffer; touched: number } | undefined;
 const screens = new Set<() => void>();
 
 export const get = () => state;
@@ -38,6 +39,8 @@ const mine = () => {
     if (!held) throw new Error("You are signed out. Sign in again.");
     return held;
 };
+
+export const opener = () => mine().opener;
 
 // Page is a device of account while open.
 export const DEVICE = crypto.randomUUID();
@@ -75,7 +78,8 @@ async function enter({ key, answer }: passkey.Touched): Promise<void> {
     const s = await loadSdk();
     const option = token.UserDecryptionOptions.WebAuthnPrfOption;
     const vaultKey = keys.unwrap(s, option, key);
-    held = { user, vaultKey, passkey: unb64(option.CredentialId).buffer, touched: Date.now() };
+    const opener = held?.opener ?? new Opener(s, vaultKey, await keys.unlock(s, user, vaultKey, token.AccountKeys));
+    held = { user, vaultKey, opener, passkey: unb64(option.CredentialId).buffer, touched: Date.now() };
     api.begin(token, () => forget("Your session has ended. Sign in again."));
     if (!state.user) become({ user });
 }
@@ -92,6 +96,7 @@ async function recently(): Promise<void> {
 }
 
 function forget(why?: string): void {
+    held?.opener.close();
     held = undefined;
     api.end();
     forgetAll();

@@ -70,7 +70,7 @@ async function renewed(): Promise<void> {
     await renewing;
 }
 
-// Changes nothing.
+// Changes nothing. Vault screens may import this, not `write` (eslint.config.js).
 export async function read<T>(path: string, signal?: AbortSignal): Promise<T> {
     await renewed();
     return request<T>("GET", path, undefined, signal);
@@ -84,4 +84,11 @@ export async function write<T = void>(method: "POST" | "PUT" | "DELETE", path: s
 // Sent even while page closes.
 export function leave(path: string): void {
     void request("DELETE", path, undefined, undefined, { keepalive: true }).catch(() => {});
+}
+
+// File's contents, by link from server.
+export async function download(link: string): Promise<Uint8Array> {
+    const r = await fetch(link, { cache: "no-store" }).catch(() => null);
+    if (!r?.ok) throw new Error("The file could not be downloaded. Try again.");
+    return new Uint8Array(await r.arrayBuffer());
 }
