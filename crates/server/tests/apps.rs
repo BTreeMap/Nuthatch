@@ -4,6 +4,7 @@ mod common;
 
 use common::*;
 use serde_json::{Value, json};
+use std::io::Write;
 
 const HELLO: &[u8] = b"{}\x1e";
 
@@ -90,7 +91,8 @@ fn a_passkey_response_works_once_and_only_as_made() {
     let o = options(&mut http);
     let body = login_body(&key, &o, &device_id(1), "2");
     assert_eq!(send(&mut http, &body), 200);
-    assert_eq!(send(&mut http, &body), 400, "replayed");
+    let again = http.call("POST", "/identity/connect/token", &[], &body);
+    assert_eq!((again.status, again.message().contains("passkey")), (400, true), "replayed");
 
     let o = options(&mut http);
     key.flags = 1;
@@ -127,6 +129,81 @@ fn no_password_ever_signs_in() {
         ]);
         assert_eq!(http.call("POST", "/identity/connect/token", &[], &body).status, 400);
     }
+}
+
+/// Server reads keys again whenever it shows account.
+#[test]
+fn nobody_joins_with_keys_that_cannot_be_read() {
+    let s = Server::start();
+    let mut http = Http::new(s.port);
+    let (invite, email) = s.invite("a@example.org");
+    let who = json!({"invite": invite, "email": email});
+    let options = http.call("POST", "/api/join/options", &[], who.to_string().as_bytes()).ok().json();
+    let user = options["options"]["user"]["id"].as_str().unwrap();
+    let key = Passkey::new(
+        base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, user).unwrap(),
+    );
+    let mut join = |keys: Value| {
+        let mut body = who.clone();
+        body["keys"] = keys;
+        body["passkey"] = new_passkey(&key, &options["options"]);
+        http.call("POST", "/api/join", &[], body.to_string().as_bytes()).status
+    };
+    let good = keys();
+    for (member, bad) in
+        [("userKeyId", Value::Null), ("accountKeys", Value::Null), ("accountKeys", json!({}))]
+    {
+        let mut keys = good.clone();
+        keys[member] = bad;
+        assert_eq!(join(keys), 400, "{member}");
+    }
+    assert_eq!(join(json!([])), 400);
+    assert_eq!(join(good), 200);
+    assert_eq!(App::login(&s, &key, 1).sync()["profile"]["email"], email);
+}
+
+/// Its token is good for an hour, but whose session it names is over.
+#[test]
+fn a_device_signed_out_gets_nothing_more() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let (mut a, mut b) = (App::login(&s, &key, 1), App::login(&s, &key, 2));
+    let item = b.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json()["id"].clone();
+    let path = format!("/api/ciphers/{}/attachment", item.as_str().unwrap());
+    let about = json!({"key": null, "fileName": "2.f|n|m", "fileSize": 5});
+    let file = b.call("POST", &format!("{path}/v2"), about).ok().json()["attachmentId"].clone();
+    a.call("DELETE", &format!("/api/devices/{}", b.device), Value::Null).ok();
+
+    let bearer = format!("Bearer {}", b.token);
+    let hello = [
+        ("authorization", &*bearer),
+        ("upgrade", "websocket"),
+        ("connection", "upgrade"),
+        ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+    ];
+    assert_eq!(b.http.call("GET", "/notifications/hub", &hello, b"").status, 401);
+    let form = [("authorization", &*bearer), ("content-type", "multipart/form-data; boundary=x")];
+    let path = format!("{path}/{}", file.as_str().unwrap());
+    let body = b"--x\r\ncontent-disposition: form-data; name=\"data\"\r\n\r\nabcde\r\n--x--\r\n";
+    assert_eq!(Http::new(s.port).call("POST", &path, &form, body).status, 401);
+    assert_eq!(Http::new(s.port).call("GET", "/api/sync", &form[..1], b"").status, 401);
+}
+
+/// Anyone can send it, and server keeps it for a quarter of an hour.
+#[test]
+fn a_request_to_join_is_small_and_says_from_what_device() {
+    let s = Server::start();
+    join(&s, "a@example.org");
+    let knock = |size: usize| {
+        let body = json!({"email": "a@example.org", "deviceIdentifier": device_id(2), "publicKey": "k".repeat(size), "accessCode": "c"});
+        Http::new(s.port).call("POST", "/api/auth-requests", &[], body.to_string().as_bytes()).status
+    };
+    assert_eq!((knock(4096), knock(4097)), (200, 400));
+    let body = json!({"email": "a@example.org", "deviceIdentifier": device_id(2), "publicKey": "k", "accessCode": "c"}).to_string();
+    // iPhone
+    let phone = [("Device-Type", "1")];
+    let asked = Http::new(s.port).call("POST", "/api/auth-requests", &phone, body.as_bytes()).ok().json();
+    assert_eq!((&asked["requestDeviceTypeValue"], &asked["requestDeviceType"]), (&json!(1), &json!("iOS")));
 }
 
 /// More than RFC 5321 allows as a whole, and each part as long as it may be.
@@ -505,7 +582,7 @@ fn import_links_items_to_folders() {
 
 #[test]
 fn accounts_cannot_reach_each_other() {
-    let s = Server::start();
+    let mut s = Server::start();
     let (ka, kb) = (join(&s, "a@example.org"), join(&s, "b@example.org"));
     let (mut a, mut b) = (App::login(&s, &ka, 1), App::login(&s, &kb, 1));
     let made = a.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json();
@@ -517,6 +594,48 @@ fn accounts_cannot_reach_each_other() {
     assert_eq!(b.call("DELETE", &path, Value::Null).status, 404);
     assert_eq!(b.sync()["ciphers"], json!([]));
     assert_eq!(a.get(&path), made);
+
+    let mut sockets = [listen(&s, &a), listen(&s, &b)];
+    s.pass(4);
+    for socket in &mut sockets {
+        assert_eq!(socket.hears(), HELLO);
+    }
+    a.call("POST", "/api/ciphers", cipher("2.d|e|f")).ok();
+    assert_eq!(sockets.map(|mut socket| socket.heard().len()), [1, 0]);
+}
+
+/// Standard says so, and what no app sends may not take memory.
+#[test]
+fn a_socket_ends_with_a_frame_no_app_sends() {
+    let s = Server::start();
+    let app = App::login(&s, &join(&s, "a@example.org"), 1);
+    let masked = |first: u8, size: usize| {
+        let mut frame = vec![first, 0x80 | 126];
+        frame.extend((size as u16).to_be_bytes());
+        frame.extend([0; 4]);
+        frame.resize(frame.len() + size, b' ');
+        frame
+    };
+    for (frame, goes_on) in [
+        (masked(0x82, 4096), true),
+        (masked(0x82, 4097), false),
+        // not masked, and whole again if server took it for masked
+        (vec![0x82, 1, 0, 0, 0, 0, 0], false),
+        // first of several
+        (vec![0x02, 0x81, 0, 0, 0, 0, 0], false),
+        // length in eight bytes
+        (vec![0x82, 0xff, 0, 0, 0, 0, 0, 0, 0, 1], false),
+    ] {
+        let mut socket = listen(&s, &app);
+        socket.stream.write_all(&frame).unwrap();
+        // ping
+        let _ = socket.stream.write_all(b"\x89\x80\0\0\0\0");
+        let pong = std::iter::from_fn(|| socket.frame()).any(|(kind, _)| kind == 10);
+        assert_eq!(pong, goes_on, "{:x?}", &frame[..2]);
+    }
+    let mut socket = listen(&s, &app);
+    socket.stream.write_all(&[0x88, 0x82, 0, 0, 0, 0, 0x03, 0xe8]).unwrap();
+    assert_eq!(std::iter::from_fn(|| socket.frame()).last(), Some((8, vec![0x03, 0xe8])));
 }
 
 #[test]
@@ -636,6 +755,13 @@ fn a_waiting_device_hears_of_its_approval_once_whenever_it_listens() {
     let s = Server::start();
     let key = join(&s, "a@example.org");
     let mut laptop = App::login(&s, &key, 1);
+    // nobody approves this one
+    let knock = json!({"email": "a@example.org", "deviceIdentifier": device_id(3), "publicKey": "k", "accessCode": "c", "type": 0});
+    let ask = Http::new(s.port).call("POST", "/api/auth-requests", &[], knock.to_string().as_bytes()).ok();
+    let mut waiting = connect(&s, &format!("anonymous-hub?Token={}", ask.json()["id"].as_str().unwrap()));
+    greet(&mut waiting);
+    assert_eq!(waiting.hears(), HELLO);
+    let mut others = Vec::new();
     for approved in ["before it connects", "before it greets", "after it greets"] {
         let knock = json!({"email": "a@example.org", "deviceIdentifier": device_id(2), "publicKey": "k", "accessCode": "c", "type": 0});
         let ask =
@@ -655,22 +781,23 @@ fn a_waiting_device_hears_of_its_approval_once_whenever_it_listens() {
         approve("after it greets");
         let heard = phone.heard();
         assert_eq!(heard.len(), 1, "approved {approved}");
+        assert!(waiting.heard().is_empty());
         assert!(heard[0].windows(27).any(|w| w == b"AuthRequestResponseRecieved"));
+        others.push(phone);
     }
+    assert!(others.iter_mut().all(|other| other.heard().is_empty()));
 }
 
 #[test]
 fn a_device_signed_out_is_told_and_only_that_one() {
-    let s = Server::start();
+    let mut s = Server::start();
     let key = join(&s, "a@example.org");
     let (mut a, b, c) = (App::login(&s, &key, 1), App::login(&s, &key, 2), App::login(&s, &key, 3));
     let (mut to_b, mut to_c) = (listen(&s, &b), listen(&s, &c));
     // MessagePack: four letters, then number
     let topic = |frame: &[u8]| frame[frame.windows(4).position(|w| w == b"Type").unwrap() + 4];
-    // Every 5 seconds server closes sockets of devices signed out. Due by now, but only message wakes server.
-    std::thread::sleep(std::time::Duration::from_millis(1200));
-    a.sync();
-    std::thread::sleep(std::time::Duration::from_millis(4800));
+    // in turn that signs it out, server also closes sockets of devices signed out: news first
+    s.jump(20);
     a.call("DELETE", &format!("/api/devices/{}", b.device), Value::Null).ok();
     a.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok();
     assert_eq!((to_b.hears(), to_c.hears()), (HELLO.to_vec(), HELLO.to_vec()));

@@ -189,6 +189,14 @@ fn a_phone_is_registered_told_and_forgotten() {
         Http::new(s.port).call("POST", "/api/auth-requests", &[], knock.to_string().as_bytes()).ok().json();
     let (_, body) = relay.next();
     assert_eq!((&body["type"], &body["payload"]), (&json!(15), &json!({"id": asked["id"], "userId": user})));
+    // Android forgets its address when its user signs out
+    phone.call("PUT", &format!("/api/devices/identifier/{}/clear-token", phone.device), Value::Null).ok();
+    assert_eq!(relay.next(), ("/push/delete".into(), json!({"id": name})));
+    register(&mut phone, "a new address").ok();
+    assert_eq!(relay.next().0, "/push/register");
+    // answer is news for that device alone, which asks for it itself: next call is another one
+    let yes = json!({"key": "4.c2VhbGVk", "requestApproved": true});
+    browser.call("PUT", &format!("/api/auth-requests/{}", asked["id"].as_str().unwrap()), yes).ok();
 
     browser.call("DELETE", &format!("/api/devices/{}", device_id(2)), Value::Null).ok();
     assert_eq!(relay.next(), ("/push/delete".into(), json!({"id": name})));

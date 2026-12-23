@@ -478,6 +478,8 @@ impl Http {
                     126 => (4, usize::from(u16::from_be_bytes([self.buf[2], self.buf[3]]))),
                     n => (2, usize::from(n)),
                 };
+                // server masks nothing, and writes length in fewest bytes
+                assert!(self.buf[1] <= 126 && (head == 2 || self.buf.len() < 4 || len > 125));
                 if self.buf.len() >= head + len {
                     let (kind, body) = (self.buf[0] & 15, self.buf[head..head + len].to_vec());
                     self.buf.drain(..head + len);

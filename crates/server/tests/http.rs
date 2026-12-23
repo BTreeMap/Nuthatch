@@ -68,6 +68,26 @@ fn browsers_keep_the_page() {
     assert!(seen > 5);
 }
 
+/// Old clients, and whoever asks for head only: body sent anyway would look like next answer.
+#[test]
+fn a_connection_ends_when_the_request_says_so() {
+    let s = Server::start();
+    for (request, ends) in [
+        ("GET /api/config HTTP/1.1\r\n\r\n", false),
+        ("GET /api/config HTTP/1.1\r\nConnection: Close\r\n\r\n", true),
+        ("GET /api/config HTTP/1.0\r\n\r\n", true),
+        ("HEAD /api/config HTTP/1.1\r\n\r\n", true),
+    ] {
+        let mut http = Http::new(s.port);
+        http.stream.write_all(request.as_bytes()).unwrap();
+        let answer = http.read().unwrap().ok();
+        assert_eq!(answer.head.contains("\r\nconnection: close\r\n"), ends, "{request}");
+        // second request shows it: end may take a moment
+        http.stream.write_all(b"GET /api/alive HTTP/1.1\r\n\r\n").ok();
+        assert_eq!(http.read().is_err(), ends, "{request}");
+    }
+}
+
 /// Sender waits for this answer before it sends a body, some only for a second, some for good.
 #[test]
 fn a_sender_may_ask_before_it_sends_a_body() {

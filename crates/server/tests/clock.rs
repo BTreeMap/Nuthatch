@@ -95,6 +95,19 @@ fn a_socket_outlives_its_token_and_stays_awake() {
     assert_eq!(socket.heard().len(), 1);
 }
 
+/// App may still be opening what it got: news now would meet it half open.
+#[test]
+fn a_socket_is_answered_three_seconds_after_the_sync() {
+    let (mut s, _, app) = start();
+    s.pass(2);
+    assert_eq!(sync(&s, &app), 200);
+    let mut socket = listen(&s, &app);
+    s.pass(2);
+    assert!(socket.waits());
+    s.pass(2);
+    assert_eq!(socket.hears(), b"{}\x1e");
+}
+
 #[test]
 fn passkey_changes_need_a_touch_in_the_last_two_minutes() {
     let (mut s, key, app) = start();
@@ -231,7 +244,7 @@ fn the_trash_is_emptied_after_30_days() {
 }
 
 #[test]
-fn a_file_that_never_comes_is_dropped_after_a_day() {
+fn a_file_that_never_comes_is_dropped_after_a_day_and_no_other() {
     let (mut s, _, mut app) = start();
     let item = app.call("POST", "/api/ciphers", cipher("2.a|x|y")).ok().json()["id"].clone();
     let item = format!("/api/ciphers/{}", item.as_str().unwrap());
@@ -244,13 +257,20 @@ fn a_file_that_never_comes_is_dropped_after_a_day() {
         let files = sync["ciphers"][0]["attachments"].as_array().cloned().unwrap_or_default();
         files.iter().map(|file| file["id"].clone()).collect()
     };
+    let whole = announce(&mut app);
+    let bearer = format!("Bearer {}", app.token);
+    let form = [("authorization", &*bearer), ("content-type", "multipart/form-data; boundary=x")];
+    let body = b"--x\r\ncontent-disposition: form-data; name=\"data\"\r\n\r\nabcde\r\n--x--\r\n";
+    app.http.call("POST", &format!("{item}/attachment/{}", whole.as_str().unwrap()), &form, body).ok();
     let old = announce(&mut app);
     s.pass(DAY - HOUR);
     wake(&s, &mut app);
     let new = announce(&mut app);
-    assert_eq!(left(&mut app).len(), 2);
+    assert_eq!(left(&mut app), [whole.clone(), old, new.clone()]);
     s.pass(2 * HOUR);
     wake(&s, &mut app);
-    assert_eq!(left(&mut app), [new]);
-    assert_ne!(left(&mut app), [old]);
+    assert_eq!(left(&mut app), [whole.clone(), new]);
+    s.pass(40 * DAY);
+    wake(&s, &mut app);
+    assert_eq!(left(&mut app), [whole]);
 }

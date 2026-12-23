@@ -312,6 +312,8 @@ fn short(out: &mut String, value: &Value, indent: usize) {
 fn update(frame: &[u8]) -> Value {
     let from = frame.iter().position(|b| b & 0x80 == 0).unwrap() + 1;
     let mut rest = &frame[from..];
+    let length = frame[..from].iter().rev().fold(0, |all, b| all << 7 | usize::from(b & 0x7f));
+    assert_eq!(length, rest.len());
     let value = unpack(&mut rest);
     assert!(rest.is_empty());
     value

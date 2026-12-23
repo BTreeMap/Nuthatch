@@ -11,6 +11,10 @@ cross-origin-opener-policy: same-origin
 referrer-policy: no-referrer
 x-content-type-options: nosniff
 
+> nobody POST /
+404
+refused: The server could not find this. Sync and try again.
+
 > nobody GET /api/config
 200
 {
@@ -35,6 +39,9 @@ x-content-type-options: nosniff
 > nobody GET /api/alive
 200
 "a date"
+
+> nobody GET /alive
+200
 
 > nobody GET /api/devices/knowndevice
 200
@@ -78,9 +85,25 @@ refused: The server could not find this. Sync and try again.
 404
 refused: The server could not find this. Sync and try again.
 
-> nobody POST /identity/connect/token grant_type=password&username=a%40example.org&password=hunter2
+> nobody POST /identity/connect/token grant_type=password&username=a%40example.org&password=hunter2&deviceIdentifier=00000000-0000-4000-8000-000000000005
+400
+refused: This server does not use passwords. Log in with a passkey or with another device.
+
+> nobody POST /identity/connect/token grant_type=password&username=a%40example.org&password=x&authRequest=00000000-0000-4000-8000-000000000001&deviceIdentifier=00000000-0000-4000-8000-000000000005
+400
+refused: This sign-in request was not approved. Start again and approve it on another device.
+
+> nobody POST /identity/connect/token grant_type=password
 400
 refused: The server could not read this request. It may not support this version of the app.
+
+> nobody GET /notifications/hub
+400
+refused: The server could not read this request. It may not support this version of the app.
+
+> nobody POST /notifications/hub
+404
+refused: The server could not find this. Sync and try again.
 
 > nobody POST /identity/connect/token grant_type=client_credentials
 400
@@ -802,6 +825,18 @@ refused: The server could not read this request. It may not support this version
 
 # Attachments.
 
+> browser POST /api/ciphers/id-3/attachment/v2 {"key": "2.k|e|y", "fileName": null, "fileSize": 5}
+400
+refused: The server could not read this request. It may not support this version of the app.
+
+> browser POST /api/ciphers/id-4/attachment/v2 {"key": "2.k|e|y", "fileName": "2.f|n|m", "fileSize": 5}
+404
+refused: The server could not find this. Sync and try again.
+
+> browser POST /api/ciphers/id-3/attachment/v2 {"key": "2.k|e|y", "fileName": "2.f|n|m", "fileSize": 200000000}
+400
+refused: This file is too large. An attachment can have up to 100 MB.
+
 > browser POST /api/ciphers/id-3/attachment/v2 {"key": "2.k|e|y", "fileName": "2.f|n|m", "fileSize": 5}
 200
 {
@@ -842,6 +877,10 @@ x-content-type-options: nosniff
 abcde
 
 > nobody GET /files/nothing
+404
+refused: The server could not find this. Sync and try again.
+
+> nobody POST link-1
 404
 refused: The server could not find this. Sync and try again.
 
@@ -913,6 +952,10 @@ refused: The server could not find this. Sync and try again.
 200
 {"id":"id-8","object":"auth-request"}
 
+> browser GET /api/auth-requests/pending
+200
+{"continuationToken":null,"data":[],"object":"list"}
+
 > nobody POST /identity/connect/token grant_type=password&username=a%40example.org&password=secret&authRequest=id-8&deviceIdentifier=00000000-0000-4000-8000-000000000005&deviceType=1&deviceName=iPhone
 200
 {
@@ -965,6 +1008,67 @@ refused: The server could not find this. Sync and try again.
   "unofficialServer": true
 }
 
+> nobody POST /api/auth-requests {"email": "a@example.org", "deviceIdentifier": "00000000-0000-4000-8000-000000000002", "publicKey": "cHVi", "accessCode": "secret", "type": 0}
+200
+{
+  "creationDate": "a date"
+  "id": "id-9"
+  "key": null
+  "masterPasswordHash": null
+  "object": "auth-request"
+  "origin": "https://vault.example.org"
+  "publicKey": "cHVi"
+  "requestApproved": false
+  "requestDeviceIdentifier": "00000000-0000-4000-8000-000000000002"
+  "requestDeviceType": "Unknown Browser"
+  "requestDeviceTypeValue": 14
+  "requestIpAddress": ""
+  "responseDate": null
+}
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":null,"Payload":{"Date":"a date","Id":"id-9","RevisionDate":"a date","UserId":"id-1"},"Type":15,"UserId":"id-1"}]]
+
+> browser GET /api/devices
+200
+{
+  "continuationToken": null
+  "data": [
+    {"id":"00000000-0000-4000-8000-000000000001","object":"device"}
+    {
+      "devicePendingAuthRequest": {"creationDate":"a date","id":"id-9"}
+      "id": "00000000-0000-4000-8000-000000000002"
+      "object": "device"
+    }
+    {"id":"00000000-0000-4000-8000-000000000003","object":"device"}
+    {
+      "creationDate": "a date"
+      "devicePendingAuthRequest": null
+      "encryptedPublicKey": null
+      "encryptedUserKey": null
+      "id": "00000000-0000-4000-8000-000000000005"
+      "identifier": "00000000-0000-4000-8000-000000000005"
+      "isTrusted": false
+      "lastActivityDate": null
+      "name": "iPhone"
+      "object": "device"
+      "type": 1
+      "typeName": "iOS"
+    }
+  ]
+  "object": "list"
+}
+
+> browser PUT /api/auth-requests/id-9 {"key": "", "requestApproved": true}
+400
+refused: The server could not read this request. It may not support this version of the app.
+
+> browser PUT /api/auth-requests/id-9 {"requestApproved": false}
+200
+{"id":"id-9","object":"auth-request"}
+
+> browser GET /api/auth-requests/id-9
+404
+refused: The server could not find this. Sync and try again.
+
 > browser POST /api/devices/00000000-0000-4000-8000-000000000005/deactivate
 200
 
@@ -998,7 +1102,7 @@ refused: This is not the current code. You can find it on the account page.
       "creationDate": "a date"
       "encryptedPublicKey": "2.cHVi|a|b"
       "encryptedUserKey": "4.dXNlcg=="
-      "id": "id-9"
+      "id": "id-10"
       "name": "Key"
       "object": "webauthnCredential"
       "prfStatus": 0
@@ -1031,12 +1135,12 @@ heard by browser, desktop: [1,{},null,"ReceiveMessage",[{"ContextId":null,"Paylo
 {
   "continuationToken": null
   "data": [
-    {"id":"id-9","object":"webauthnCredential"}
+    {"id":"id-10","object":"webauthnCredential"}
     {
       "creationDate": "a date"
       "encryptedPublicKey": "2.cHVi|a|b"
       "encryptedUserKey": "4.dXNlcg=="
-      "id": "id-10"
+      "id": "id-11"
       "name": "Key"
       "object": "webauthnCredential"
       "prfStatus": 0
@@ -1109,12 +1213,12 @@ refused: Sign in with your passkey again, then repeat this within two minutes.
   "unofficialServer": true
 }
 
-> browser DELETE /api/webauthn/id-9
+> browser DELETE /api/webauthn/id-10
 200
 heard by browser, desktop: [1,{},null,"ReceiveMessage",[{"ContextId":null,"Payload":{"Date":"a date","UserId":"id-1"},"Type":11,"UserId":"id-1"}]]
 heard by browser, desktop: the end
 
-> browser DELETE /api/webauthn/id-10
+> browser DELETE /api/webauthn/id-11
 401
 refused: You are signed out. Sign in again.
 
