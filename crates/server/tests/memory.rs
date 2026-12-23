@@ -243,7 +243,6 @@ fn a_full_vault_still_works() {
     s.env.push(("NUTHATCH_MEMORY", megabytes.to_string()));
     s.boot();
     let mut app = App::login(&s, &join(&s, "a@example.org"), 1);
-    app.http.stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
     // nearly a quarter of the vault: with what is around it, an item counts as 12,300 bytes
     let items = (megabytes / 8).min(256) * (1 << 20) / 4 / 12_900;
     let quarter = import(items, 10_000);
@@ -282,7 +281,6 @@ fn a_full_vault_still_works() {
     s.kill();
     s.boot();
     app.reconnect(&s);
-    app.http.stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
     app.call("PUT", "/api/ciphers/delete", json!({"ids": before})).ok();
     eventually(|| first(&s) != old);
     before.sort();
@@ -316,11 +314,7 @@ fn memory_stays_within_its_limit() {
         status => panic!("{status}: {}", answer.message()),
     };
     let apps: Vec<_> = keys.iter().map(|key| App::login(&s, key, 1)).collect();
-    let connect = |s: &Server, user: usize| {
-        let app = apps[user % USERS].again(s);
-        app.http.stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
-        app
-    };
+    let connect = |s: &Server, user: usize| apps[user % USERS].again(s);
     let whole = import(1000, 14_000);
     for user in 0..USERS {
         connect(&s, user).call("POST", "/api/ciphers/import", whole.clone()).ok();
@@ -333,7 +327,7 @@ fn memory_stays_within_its_limit() {
 
     let end = Instant::now() + Duration::from_secs(seconds());
     let added = std::thread::scope(|scope| {
-        let (s, over) = (&s, &over);
+        let (s, all, over) = (&s, Ends(&over), &over);
         let (settled, connect) = (&settled, &connect);
         for n in 0..6 {
             scope.spawn(move || {
@@ -389,7 +383,7 @@ fn memory_stays_within_its_limit() {
             most = most.max(resident(s.pid(), "VmRSS:"));
             std::thread::sleep(Duration::from_millis(20));
         }
-        over.store(true, Ordering::Relaxed);
+        drop(all);
         println!("most {} MB", most / MB);
         writers.into_iter().map(|writer| writer.join().unwrap()).collect::<Vec<usize>>()
     });

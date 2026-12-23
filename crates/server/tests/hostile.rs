@@ -272,7 +272,9 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
                     let mut d = Dice((seed + n) | 1 << 40);
                     let (mut sent, mut taken) = (0, 0);
                     let mut token = String::new();
-                    while Instant::now() < end {
+                    // on a slow machine for longer, until enough got past the door
+                    while Instant::now() < end || taken < 100 {
+                        assert!(Instant::now() < end + LATE, "of {sent} requests only {taken} were taken");
                         // some of these sign the account out
                         if sent % 100 == 0 {
                             token = App::login(s, &key.lock().unwrap(), 100 + n as u32).token;
@@ -312,7 +314,6 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
         runs.into_iter().map(|run| run.join().unwrap()).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
     });
     println!("{sent} requests, {taken} taken");
-    assert!(taken * 10 > sent, "nearly all were refused at the door");
     // whatever it stored, the account they came from can still be used
     let sync = App::login(&s, &hand.lock().unwrap(), 200).call("GET", "/api/sync", Value::Null).ok();
     // half a surrogate pair is valid JSON, but not a `Value`

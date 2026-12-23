@@ -13,7 +13,7 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 #[path = "../../src/pg.rs"]
@@ -21,6 +21,9 @@ pub mod pg;
 
 pub const ORIGIN: &str = "https://vault.example.org";
 pub const SECRET: &str = "a secret for tests only, 32 characters or more";
+
+/// Longer than anything takes on a busy machine: only what never comes takes this long.
+pub const LATE: Duration = Duration::from_secs(60);
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -71,10 +74,19 @@ impl Process {
 /// Waits for something the server does in its own time.
 #[track_caller]
 pub fn eventually(mut done: impl FnMut() -> bool) {
-    let late = Instant::now() + Duration::from_secs(30);
+    let late = Instant::now() + LATE;
     while !done() {
-        assert!(Instant::now() < late, "not after 30 seconds");
+        assert!(Instant::now() < late, "not after {LATE:?}");
         std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Tells threads that the test is over once this is dropped: else they would keep a failed test from ending.
+pub struct Ends<'a>(pub &'a AtomicBool);
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
     }
 }
 
@@ -194,6 +206,18 @@ impl Server {
     /// The next line it says.
     pub fn line(&mut self) -> String {
         self.process.as_mut().unwrap().line()
+    }
+
+    /// Waits until it says this, and returns the line.
+    #[track_caller]
+    pub fn says(&mut self, what: &str) -> String {
+        loop {
+            let line = self.line();
+            assert!(!line.is_empty(), "it ended and never said: {what}");
+            if line.contains(what) {
+                return line;
+            }
+        }
     }
 
     /// Without warning, as a power cut would.
@@ -330,7 +354,7 @@ impl Http {
     pub fn new(port: u16) -> Http {
         let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream.set_nodelay(true).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        stream.set_read_timeout(Some(LATE)).unwrap();
         Http { stream, buf: Vec::new() }
     }
 
@@ -387,29 +411,61 @@ impl Http {
         }
     }
 
-    /// All that comes until nothing has for half a second.
-    pub fn rest(&mut self) -> Vec<u8> {
-        self.stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
-        while self.fill().is_ok() {}
-        std::mem::take(&mut self.buf)
-    }
-
-    /// The next WebSocket frame's contents.
-    pub fn frame(&mut self) -> Vec<u8> {
+    /// The next WebSocket frame: its kind and what it holds. `None` once the server hung up.
+    fn frame(&mut self) -> Option<(u8, Vec<u8>)> {
         loop {
-            if self.buf.len() > 4 {
+            if self.buf.len() >= 2 {
                 let (head, len) = match self.buf[1] {
+                    126 if self.buf.len() < 4 => (4, 0),
                     126 => (4, usize::from(u16::from_be_bytes([self.buf[2], self.buf[3]]))),
                     n => (2, usize::from(n)),
                 };
                 if self.buf.len() >= head + len {
-                    let body = self.buf[head..head + len].to_vec();
+                    let (kind, body) = (self.buf[0] & 15, self.buf[head..head + len].to_vec());
                     self.buf.drain(..head + len);
-                    return body;
+                    return Some((kind, body));
                 }
             }
-            self.fill().unwrap();
+            match self.fill() {
+                Ok(()) => {}
+                Err(e) if matches!(e.kind(), ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset) => {
+                    return None;
+                }
+                Err(e) => panic!("no frame comes: {e}"),
+            }
         }
+    }
+
+    /// The next live update, or the answer to a handshake.
+    #[track_caller]
+    pub fn hears(&mut self) -> Vec<u8> {
+        loop {
+            match self.frame() {
+                // SignalR's own ping comes whenever it likes
+                Some((2, body)) if body != b"\x02\x91\x06" => return body,
+                Some(_) => {}
+                None => panic!("the server hung up"),
+            }
+        }
+    }
+
+    /// All live updates until now, without a guess how long one takes: what the server had to say of an answered
+    /// request comes before its answer to a ping. Two pings, so that the turn that read the first is over.
+    pub fn heard(&mut self) -> Vec<Vec<u8>> {
+        let mut all = Vec::new();
+        for _ in 0..2 {
+            // it may have hung up
+            let _ = self.stream.write_all(b"\x89\x80\0\0\0\0");
+            loop {
+                match self.frame() {
+                    Some((2, body)) if body != b"\x02\x91\x06" => all.push(body),
+                    Some((10, _)) => break,
+                    Some(_) => {}
+                    None => return all,
+                }
+            }
+        }
+        all
     }
 
     pub fn call(&mut self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Answer {

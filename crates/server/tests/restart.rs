@@ -55,7 +55,7 @@ fn everything_answered_survives_a_kill_while_writing() {
                 });
             }
             // however slow the disk is
-            let late = Instant::now() + Duration::from_secs(60);
+            let late = Instant::now() + LATE;
             while answered.lock().unwrap().len() < 100 && Instant::now() < late {
                 std::thread::sleep(Duration::from_millis(1));
             }

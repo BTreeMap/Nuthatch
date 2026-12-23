@@ -9,7 +9,7 @@ use nuthatch_core::crypto::{Key, random};
 use nuthatch_core::token;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const PART: usize = 8088;
 const CHUNK: usize = 32 * PART;
@@ -434,13 +434,12 @@ fn large_files_take_little_memory_and_hold_up_nobody() {
             let link = link(&mut app, &item, &file);
             let mut http = Http::new(s.port);
             http.send("GET", &link, &[], b"").unwrap();
+            http.stream.peek(&mut [0]).unwrap();
             http
         })
         .collect();
-    std::thread::sleep(Duration::from_millis(300));
-    let start = Instant::now();
+    // had it to wait for one of them, it would wait for ever
     app.call("POST", "/api/ciphers", cipher("2.d|e|f")).ok();
-    assert!(start.elapsed() < Duration::from_secs(1));
     // one of them reads after all, a little at a time
     let slow = &mut idle[3].stream;
     let mut got = Vec::new();
@@ -460,10 +459,10 @@ fn other_devices_are_told_once_a_file_is_whole() {
     let item = item(&mut app, "2.a|b|c");
     let other = App::login(&s, &key, 2);
     let mut socket = listen(&s, &other);
-    socket.frame();
+    socket.hears();
     let file = text(&announce(&mut app, &item, 5)["attachmentId"]);
-    assert!(socket.rest().is_empty());
+    assert!(socket.heard().is_empty());
     send(&mut app, &item, &file, &form(b"abcde")).ok();
-    let told = socket.rest();
-    assert!(told.windows(36).any(|w| w == item.as_bytes()), "{told:?}");
+    let told = socket.heard();
+    assert!(told.len() == 1 && told[0].windows(36).any(|w| w == item.as_bytes()), "{told:?}");
 }

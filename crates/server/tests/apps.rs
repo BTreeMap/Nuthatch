@@ -5,6 +5,9 @@ mod common;
 use common::*;
 use serde_json::{Value, json};
 
+/// The answer to SignalR's handshake.
+const HELLO: &[u8] = b"{}\x1e";
+
 #[test]
 fn join_sign_in_and_sync() {
     let s = Server::start();
@@ -576,8 +579,8 @@ fn a_large_vault_reaches_a_slow_reader() {
     for _ in 0..3 {
         app.http.send("GET", "/api/sync", &[("authorization", &bearer)], b"").unwrap();
     }
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    // the server is not stuck on it
+    // it began to answer, and is not stuck on the rest
+    app.http.stream.peek(&mut [0]).unwrap();
     Http::new(s.port).call("GET", "/api/config", &[], b"").ok();
     for _ in 0..3 {
         let sync = app.http.read().unwrap().ok().json();
@@ -606,10 +609,11 @@ fn a_waiting_device_hears_of_its_approval_once_whenever_it_listens() {
         let mut phone = connect(&s, &format!("anonymous-hub?Token={id}"));
         approve("before it greets");
         greet(&mut phone);
-        assert_eq!(phone.frame(), b"{}\x1e");
+        assert_eq!(phone.hears(), HELLO);
         approve("after it greets");
-        let heard = phone.rest().windows(27).filter(|w| w == b"AuthRequestResponseRecieved").count();
-        assert_eq!(heard, 1, "approved {approved}");
+        let heard = phone.heard();
+        assert_eq!(heard.len(), 1, "approved {approved}");
+        assert!(heard[0].windows(27).any(|w| w == b"AuthRequestResponseRecieved"));
     }
 }
 
@@ -628,8 +632,10 @@ fn a_device_signed_out_is_told_and_only_that_one() {
     std::thread::sleep(std::time::Duration::from_millis(4800));
     a.call("DELETE", &format!("/api/devices/{}", b.device), Value::Null).ok();
     a.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok();
-    assert_eq!((to_b.frame(), to_c.frame()), (b"{}\x1e".to_vec(), b"{}\x1e".to_vec()));
-    assert_eq!((topic(&to_b.frame()), topic(&to_c.frame())), (11, 1));
+    assert_eq!((to_b.hears(), to_c.hears()), (HELLO.to_vec(), HELLO.to_vec()));
+    // the server hangs up after it told the first
+    let topics = |all: Vec<Vec<u8>>| all.iter().map(|frame| topic(frame)).collect::<Vec<_>>();
+    assert_eq!((topics(to_b.heard()), topics(to_c.heard())), (vec![11], vec![1]));
 }
 
 #[test]
@@ -640,23 +646,23 @@ fn a_change_is_pushed_with_its_revision() {
     let made = a.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json();
     let id = made["id"].as_str().unwrap().to_owned();
 
-    // while a device signs in, its handshake waits until it has had time to open its vault; later ones do not
+    // while a device signs in, its handshake waits until it has had time to open its vault
+    let start = std::time::Instant::now();
     b.sync();
-    for late in [true, false] {
-        let start = std::time::Instant::now();
-        let mut socket = listen(&s, &b);
-        assert_eq!(socket.frame(), b"{}\x1e");
-        assert_eq!(start.elapsed().as_millis() > 2500, late, "{:?}", start.elapsed());
-    }
     let mut socket = listen(&s, &b);
-    assert_eq!(socket.frame(), b"{}\x1e");
+    assert!(socket.heard().is_empty());
+    assert_eq!(socket.hears(), HELLO);
+    assert!(start.elapsed().as_millis() > 2900, "{:?}", start.elapsed());
+    // later ones do not
+    let mut socket = listen(&s, &b);
+    assert_eq!(socket.heard(), [HELLO]);
 
     // edits this fast push the revision ahead of the clock
     for favorite in [true, false, true] {
         a.call("PUT", &format!("/api/ciphers/{id}/partial"), json!({"folderId": null, "favorite": favorite}))
             .ok();
         let revision = a.get(&format!("/api/ciphers/{id}"))["revisionDate"].as_str().unwrap().to_owned();
-        let frame = socket.frame();
+        let frame = socket.hears();
         let at = frame.windows(36).position(|w| w == id.as_bytes()).expect("names the item");
         // timestamp after "RevisionDate": d7 ff, then nanoseconds and seconds
         let time = &frame[at + 36 + 13 + 2..][..8];
