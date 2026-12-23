@@ -1,10 +1,10 @@
 # syntax=docker/dockerfile:1
 
-FROM node:26-slim AS web
-WORKDIR /app/web
-COPY web/package.json web/package-lock.json ./
+FROM node:26-slim AS frontend
+WORKDIR /app/frontend
+COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
-COPY web ./
+COPY frontend ./
 RUN npm run build
 
 FROM rust:1.100.1-slim-trixie AS server
@@ -16,7 +16,7 @@ COPY rust-toolchain.toml ./
 RUN rustup target add "$(uname -m)-unknown-linux-musl"
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-COPY --from=web /app/web/dist ./web/dist
+COPY --from=frontend /app/frontend/dist ./frontend/dist
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
     target="$(uname -m)-unknown-linux-musl" \

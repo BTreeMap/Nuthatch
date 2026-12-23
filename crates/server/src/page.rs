@@ -1,4 +1,4 @@
-//! `web/` makes files, `build.rs` lists them.
+//! `frontend/` makes files, `build.rs` lists them.
 
 use crate::http::{Method, Reply, Request};
 use crate::text::b64;

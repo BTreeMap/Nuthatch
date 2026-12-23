@@ -137,7 +137,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 
 ## 8. Page: account and break-glass vault
 
-- React, Vite, plain CSS. Look, small controls, loading rules = `web/src/kit/`, same files as in Lynx, Serval and Eider. Read its `README.md` before any screen work. Change there = same change in all four. No Tailwind, no web font, no second icon set.
+- React, Vite, plain CSS. Look, small controls, loading rules = `frontend/src/kit/`, same files as in Lynx, Serval and Eider. Read its `README.md` before any screen work. Change there = same change in all four. No Tailwind, no web font, no second icon set.
 - Every read = `Source` (`sources.ts`, `vault/source.ts`), shown by `useAnswer`. No loading flag, no fetch in component.
 - Break-glass vault = for when app is newer than server, or no app is at hand. Strict read-only: `src/vault/` can import nothing that writes, ESLint refuses. No code there that creates, edits or deletes, ever.
 - `vault/item.ts` decides what item shows. Total: every text of item ends in one place, unknown members too (hidden, under own name). New item type works without change; `RULES` only gives better labels and order. `item.test.ts` checks it on 20,000 random shapes.
@@ -161,7 +161,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 ## Commands
 
 ```bash
-cd web && npm ci && npm run verify      # first: server embeds web/dist. Lint, tests, build
+cd frontend && npm ci && npm run verify      # first: server embeds frontend/dist. Lint, tests, build
 export DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres   # user may create databases
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
@@ -190,11 +190,11 @@ EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concur
 | `crates/server/src/{store,db,reader,parts,pg}.rs` | Session with PostgreSQL; saving users; reading and folding them; attachments' contents; its client |
 | `crates/server/src/{file,form,transfer}.rs` | Attachments: entries; multipart body; one file through one connection |
 | `crates/server/tests` | Real binary over TCP, software passkey |
-| `web/src/{session,keys,passkey,api,sdk}.ts` | Who is signed in and what their keys do; SDK calls; WebAuthn; requests; loading SDK |
-| `web/src/ui`, `web/src/vault` | Account screens; vault, read-only |
-| `web/src/kit` | Look and loading shared with Lynx, Serval and Eider |
+| `frontend/src/{session,keys,passkey,api,sdk}.ts` | Who is signed in and what their keys do; SDK calls; WebAuthn; requests; loading SDK |
+| `frontend/src/ui`, `frontend/src/vault` | Account screens; vault, read-only |
+| `frontend/src/kit` | Look and loading shared with Lynx, Serval and Eider |
 | `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser |
-| `web/icon/mark.svg` | Icon source. `web/scripts/icons.sh` makes `web/public` from it; `face.tsx` repeats its paths |
+| `frontend/icon/mark.svg` | Icon source. `frontend/scripts/icons.sh` makes `frontend/public` from it; `face.tsx` repeats its paths |
 
 ## Commits and releases
 

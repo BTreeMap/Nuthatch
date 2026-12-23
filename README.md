@@ -1,4 +1,4 @@
-<img src="web/public/favicon.svg" width="72" alt="">
+<img src="frontend/public/favicon.svg" width="72" alt="">
 
 # Nuthatch
 

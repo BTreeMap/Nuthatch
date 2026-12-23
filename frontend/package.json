@@ -1,5 +1,5 @@
 {
-    "name": "nuthatch-web",
+    "name": "nuthatch-frontend",
     "private": true,
     "type": "module",
     "license": "MIT",
