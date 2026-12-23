@@ -35,7 +35,7 @@ pub struct Key {
 impl Key {
     pub uninterp spec fn view(&self) -> Seq<u8>;
 
-    /// One key per use, all from one secret. `purpose` is the same for ever, and nothing else in the world uses it.
+    /// `purpose` is permanent, and unique in the world.
     #[verifier::external_body]
     pub fn derive(secret: &[u8], purpose: &str) -> Key {
         Key { key: blake3::derive_key(purpose, secret) }
@@ -55,12 +55,12 @@ impl Key {
         ensures
             ok == (tag@ == tag_of(self@, m@)),
     {
-        // comparing with a `blake3::Hash` takes the same time wherever the two differ
+        // constant time
         <[u8; TAG]>::try_from(tag).is_ok_and(|tag| blake3::keyed_hash(&self.key, m) == tag)
     }
 }
 
-} // verus!
+}
 
 pub fn hash(m: &[u8]) -> Vec<u8> {
     hash2(m, &[])
@@ -70,14 +70,14 @@ pub fn sha256(m: &[u8]) -> [u8; 32] {
     digest::digest(&digest::SHA256, m).as_ref().try_into().expect("SHA-256 is 32 bytes")
 }
 
-/// WebSocket handshake only: RFC 6455 fixes the hash.
+/// WebSocket handshake only: RFC 6455 fixes it.
 pub fn sha1(m: &[u8]) -> [u8; 20] {
     digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, m).as_ref().try_into().expect("SHA-1 is 20 bytes")
 }
 
 pub fn random<const N: usize>() -> [u8; N] {
     let mut b = [0; N];
-    // without randomness no secret is safe to make
+    // without randomness no secret is safe
     rand::fill(&mut b).expect("system randomness");
     b
 }
@@ -88,7 +88,7 @@ pub enum Alg {
     Rs256,
 }
 
-/// Does `sig` over `msg` verify under this public key (point, 32 bytes, or DER)?
+/// `public`: point, 32 bytes or DER.
 pub fn verify(alg: &Alg, public: &[u8], msg: &[u8], sig: &[u8]) -> bool {
     let alg: &dyn signature::VerificationAlgorithm = match alg {
         Alg::Es256 => &signature::ECDSA_P256_SHA256_ASN1,

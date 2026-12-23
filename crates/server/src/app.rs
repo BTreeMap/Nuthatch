@@ -1,5 +1,3 @@
-//! What the loop holds between requests, and how handlers reach the core.
-
 use crate::account;
 use crate::hub::Push;
 use crate::memory::{self, Limits};
@@ -20,82 +18,77 @@ pub struct App {
     engine: Option<Engine>,
     pub keys: Keys,
     pub site: Site,
-    /// address of the server that has pictures of websites
     pub icons: Option<String>,
     pub phones: Option<Phones>,
-    /// milliseconds, read once per turn of the loop
+    /// ms, read once per turn
     pub now: u64,
-    /// there is no session with the database
+    /// no database session
     pub cut_off: bool,
     pub pushes: Vec<Push>,
-    /// owners and files whose contents are to go; without a file, all of the owner's
+    /// contents to delete; no file = all of owner's
     pub erased: Vec<(u128, Option<u128>)>,
-    /// devices that just signed in, and when each was last given something to open its vault with
+    /// devices that just signed in, and when each last got something to open its vault with
     arriving: HashMap<u128, u64>,
 
-    /// everyone the engine knows
     kept: BTreeMap<u128, Kept>,
-    /// addresses of those
     emails: HashMap<String, u128>,
-    /// bytes of memory they take
+    /// bytes
     pub weight: usize,
     pub limits: Limits,
-    /// users whose rows cannot be read
+    /// their rows cannot be read
     broken: HashSet<u128>,
-    /// Looked up in the database just now, and who that is.
+    /// Answers of last lookup, for requests that run again.
     pub looked: HashMap<Who, Option<u128>>,
 
-    /// Whom the request at hand is about. Answers show nothing of other users: that is proved.
+    /// Whom request at hand is about. Answers show nothing of others: proved.
     about: Cell<Option<u128>>,
-    /// what the request at hand needs before it can run
+    /// what request at hand lacks
     need: Cell<Option<Need>>,
-    /// bytes of memory the request at hand may take
+    /// bytes request at hand may take
     pub room: usize,
 
-    /// users with changes for the next save
+    /// have changes for next save
     changed: HashSet<u128>,
-    /// users in the save under way
+    /// in save under way
     saving: HashMap<u128, Saving>,
-    /// users whose last save may have failed, and what it was; without one, it surely has
+    /// last save may have failed; `None`: it surely has
     doubtful: HashMap<u128, Option<Saving>>,
 }
 
-/// A user in memory.
 struct Kept {
     email: Option<String>,
-    /// bytes of memory
+    /// bytes
     size: usize,
     weight: usize,
-    /// milliseconds: when a request last was about the user
+    /// ms
     used: u64,
 }
 
 pub enum Need {
-    /// someone who is not in memory
+    /// not in memory
     Who(Who),
-    /// So many bytes of memory. This user stays: the request is about them.
+    /// Bytes. This user stays: request is about them.
     Room(usize, Option<u128>),
-    /// this user's rows folded
+    /// rows folded first
     Fold(u128),
 }
 
-/// One user's part in a save.
 pub struct Saving {
     pub version: u64,
-    /// how the user's newest row begins if it is saved
+    /// how newest row begins if it is saved
     pub tip: Vec<u8>,
-    /// the user has left
+    /// user has left
     gone: bool,
 }
 
-/// What an answer shows: this user as of this version.
+/// This user as of this version.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Shown {
     pub uid: u128,
     pub version: u64,
 }
 
-/// One key per kind of statement.
+/// One per kind of statement.
 pub struct Keys {
     pub access: Key,
     pub challenge: Key,
@@ -116,7 +109,7 @@ impl Keys {
     }
 }
 
-/// `User::profile` in the core.
+/// `User::profile` in core.
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Profile {
     pub email: String,
@@ -135,7 +128,7 @@ impl Profile {
     }
 }
 
-/// Refused, with the status and the words the app shows.
+/// Status, and words the app shows.
 pub struct Refusal(pub u16, pub &'static str);
 
 pub type Answer<T = ()> = Result<T, Refusal>;
@@ -145,16 +138,16 @@ pub const UNREADABLE: Refusal =
     Refusal(400, "The server could not read this request. It may not support this version of the app.");
 pub const SIGNED_OUT: Refusal = Refusal(401, "You are signed out. Sign in again.");
 pub const STALE: Refusal = Refusal(400, "Another device changed this item. Sync and try again.");
-/// For a request that waited too long for its user.
+/// Waited too long for user, no database.
 const AWAY: Refusal = Refusal(503, "The server cannot reach its database. Try again later.");
-/// The same while there is a database, and for one that waited too long for memory.
+/// Waited too long, for user or memory.
 const BUSY: Refusal = Refusal(503, "The server has too much to do. Try again in a minute.");
 const FULL: Refusal =
     Refusal(400, "This vault is full. Delete items that you no longer need, then try again.");
 const BROKEN: Refusal =
     Refusal(500, "The server cannot read the data of this account. Ask the person who runs it for help.");
 
-/// Milliseconds an app needs to take in its vault.
+/// ms an app needs to take in its vault.
 const ARRIVAL: u64 = 3000;
 
 pub const NEEDS_TOUCH: Refusal =
@@ -192,35 +185,29 @@ impl App {
         self.engine.as_ref().expect("no call is running")
     }
 
-    /// Runs the core. If it could fail halfway the process would end: panics abort.
+    /// Cannot fail halfway: panics abort.
     fn with<T>(&mut self, f: impl FnOnce(Engine) -> (Engine, T)) -> T {
         let (engine, out) = f(self.engine.take().expect("no call is running"));
         self.engine = Some(engine);
         out
     }
 
-    // Who is in memory
-
-    /// A new request.
     pub fn begin(&self) {
         self.about.set(None);
         self.need.set(None);
     }
 
-    /// The answer shows something of this user.
     pub fn concerns(&self, uid: u128) {
         self.about.set(Some(uid));
     }
 
-    /// Ends a request: its user was of use just now.
     pub fn end(&mut self) {
         if let Some(kept) = self.about.get().and_then(|uid| self.kept.get_mut(&uid)) {
             kept.used = self.now;
         }
     }
 
-    /// What the request needs. A handler passes a refusal on before it has done anything, so the loop can run the
-    /// request again once there is what it needs.
+    /// Handler refuses before it has done anything, so loop can run request again.
     pub fn need(&self) -> Option<Need> {
         self.need.take()
     }
@@ -230,7 +217,7 @@ impl App {
         Err(if self.cut_off { AWAY } else { BUSY })
     }
 
-    /// The way to every user, for a request.
+    /// Only way to a user, for requests.
     pub fn here(&self, uid: u128) -> Answer<&State> {
         self.concerns(uid);
         match self.engine().at(uid) {
@@ -240,12 +227,11 @@ impl App {
         }
     }
 
-    /// Whose the address is.
     pub fn owner(&self, email: &str) -> Answer<Option<u128>> {
         self.owner_or(email, || Who::Address(email.to_owned()))
     }
 
-    /// The same for someone who joins as `uid`: if nobody else has the address, that id is in memory too.
+    /// If nobody else has address, id `uid` is in memory too.
     pub fn owner_but(&self, uid: u128, email: &str) -> Answer<Option<u128>> {
         self.owner_or(email, || Who::Seat(uid, email.to_owned()))
     }
@@ -261,7 +247,7 @@ impl App {
         }
     }
 
-    /// Whose vault this request to join is for: its id begins like theirs.
+    /// Its id begins like theirs.
     pub fn asked(&self, rq: u128) -> Answer<Option<u128>> {
         let mut all = self.kept.range(rq >> 64 << 64..=rq | u128::from(u64::MAX)).map(|(uid, _)| *uid);
         if let Some(uid) = all.find(|uid| self.peek(*uid).is_some()) {
@@ -274,12 +260,11 @@ impl App {
         }
     }
 
-    /// An id for a request to join this user's devices, see `asked`. Nobody guesses the rest.
+    /// Leads to user, see `asked`. Rest nobody guesses.
     pub fn ask_id(uid: u128) -> u128 {
         uid >> 64 << 64 | u128::from(u64::from_be_bytes(random()))
     }
 
-    /// Whether the request may take so many bytes of memory.
     pub fn allow(&self, bytes: usize) -> Answer {
         if bytes <= self.room {
             return Ok(());
@@ -287,12 +272,11 @@ impl App {
         self.lacks(Need::Room(bytes, self.about.get()))
     }
 
-    /// Whether the request may change something.
     pub fn may_change(&self, uid: u128) -> Answer {
         if self.is_piled(uid) { self.lacks(Need::Fold(uid)) } else { Ok(()) }
     }
 
-    /// A user, if in memory, for what is not a request.
+    /// For what is not a request.
     pub fn peek(&self, uid: u128) -> Option<&User> {
         self.engine().at(uid)?.user(uid)
     }
@@ -301,13 +285,11 @@ impl App {
         self.engine().at(uid).is_some()
     }
 
-    /// To be read before a request about it can be answered.
     pub fn is_away(&self, uid: u128) -> bool {
         !self.is_here(uid) && !self.broken.contains(&uid)
     }
 
-    /// Takes in a user whom the reader has opened. Whoever is here already may have changes that no row has, and
-    /// stays.
+    /// Whoever is here already may have changes that no row has: stays.
     pub fn adopt(&mut self, uid: u128, other: Engine) {
         if self.is_here(uid) {
             return;
@@ -322,7 +304,6 @@ impl App {
         self.broken.insert(uid);
     }
 
-    /// Finds a user by address from now on.
     pub fn index(&mut self, uid: u128) {
         if let Some(email) = self.peek(uid).map(|u| Profile::of(u).email)
             && let Some(kept) = self.kept.get_mut(&uid)
@@ -351,12 +332,11 @@ impl App {
         }
     }
 
-    /// Nothing of the user is only here.
     fn is_saved(&self, uid: u128) -> bool {
         !self.changed.contains(&uid) && !self.saving.contains_key(&uid)
     }
 
-    /// Whom the server could do without, longest unused first, with their weight.
+    /// Longest unused first. (used, user, weight)
     fn idle(&self) -> Vec<(u64, u128, usize)> {
         let saved = self.kept.iter().filter(|(uid, _)| self.is_saved(**uid));
         let mut idle: Vec<_> = saved.map(|(uid, kept)| (kept.used, *uid, kept.weight)).collect();
@@ -364,8 +344,7 @@ impl App {
         idle
     }
 
-    /// Drops users, longest unused first, until `most` bytes are free. False: not even `least` can be, and nobody is
-    /// dropped.
+    /// Longest unused first, until `most` bytes are free. False: not even `least` can be, nobody is dropped.
     pub fn shed(&mut self, least: usize, most: usize, except: Option<u128>) -> bool {
         let mut idle = self.idle();
         idle.retain(|(_, uid, _)| Some(*uid) != except);
@@ -383,7 +362,7 @@ impl App {
         true
     }
 
-    /// Drops half of those the server could do without. No answer may change.
+    /// For tests: no answer may change.
     #[cfg(debug_assertions)]
     pub fn drop_some(&mut self) {
         assert_eq!(self.weight, self.kept.values().map(|kept| kept.weight).sum::<usize>());
@@ -395,12 +374,12 @@ impl App {
         }
     }
 
-    /// Forgets all users. Those with changes are in doubt.
+    /// Users with changes are in doubt.
     pub fn empty(&mut self) {
         for uid in self.changed.drain() {
             self.doubtful.insert(uid, None);
         }
-        // what was being saved may be: that decides
+        // what was being saved may be saved: that decides
         self.doubtful.extend(self.saving.drain().map(|(uid, saving)| (uid, Some(saving))));
         self.engine = Some(Engine::new());
         self.kept.clear();
@@ -408,8 +387,6 @@ impl App {
         self.weight = 0;
         self.broken.clear();
     }
-
-    // What is saved
 
     pub fn serve(&mut self, r: Req) -> Answer<Resp> {
         let (now, uid) = (self.now, r.subject());
@@ -424,8 +401,7 @@ impl App {
         Ok(resp)
     }
 
-    /// Everything that waits to be saved, and the address of whoever joins. The rows of a user who leaves all go, so
-    /// that waits while they are being folded.
+    /// Leaving user's rows all go: waits while they are being folded.
     pub fn seal(&mut self, folding: Option<u128>) -> Vec<(u128, Sealed, Option<String>)> {
         let mut all = Vec::with_capacity(self.changed.len());
         for uid in std::mem::take(&mut self.changed) {
@@ -445,12 +421,12 @@ impl App {
         all
     }
 
-    /// The save under way is done, but for these users, who are in doubt now. Returns the others.
+    /// Save is done but for these, now in doubt. Returns others.
     pub fn saved(&mut self, but: &[u128]) -> Vec<u128> {
         let (doubtful, saved): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.saving).into_iter().partition(|(uid, _)| but.contains(uid));
         for (uid, _) in saved.iter().filter(|(_, saving)| saving.gone) {
-            // the address is free again
+            // address is free again
             let email = self.kept.get_mut(uid).and_then(|kept| kept.email.take());
             email.map(|email| self.emails.remove(&email));
         }
@@ -461,7 +437,6 @@ impl App {
         saved.into_iter().map(|(uid, _)| uid).collect()
     }
 
-    /// Everyone in the save under way.
     pub fn in_save(&self) -> Vec<u128> {
         self.saving.keys().copied().collect()
     }
@@ -474,46 +449,43 @@ impl App {
         self.doubtful.contains_key(&uid)
     }
 
-    /// The version up to which this user's changes are saved, now that the rows are read again. None: there was no
-    /// doubt.
+    /// Rows are read again: version up to which changes are saved. None: no doubt.
     pub fn settle(&mut self, uid: u128) -> Option<u64> {
         let saving = self.doubtful.remove(&uid)?;
         let saved = saving.filter(|saving| saving.tip == self.engine().tip(uid));
         Some(saved.map_or(0, |saving| saving.version))
     }
 
-    /// The user's rows are worth folding.
     pub fn is_grown(&self, uid: u128) -> bool {
         let (base, grown) = self.stored(uid);
         self.limits.is_grown(base, grown)
     }
 
-    /// The user has so many rows that they have to be folded before there are more.
+    /// Changes wait until rows are folded.
     pub fn is_piled(&self, uid: u128) -> bool {
         self.limits.is_piled(self.stored(uid).1 + self.engine().waiting(uid) as u64)
     }
 
-    /// All of the user's rows are saved.
     pub fn is_quiet(&self, uid: u128) -> bool {
         !self.saving.contains_key(&uid)
     }
 
-    /// Bytes of the user's first row, and of the others.
+    /// Bytes of (first row, others).
     pub fn stored(&self, uid: u128) -> (u64, u64) {
         self.engine().stored(uid)
     }
 
-    /// The version of the user's newest row, and how that begins.
+    /// (version, how newest row begins)
     pub fn newest(&self, uid: u128) -> (u64, Vec<u8>) {
         (self.engine().version(uid), self.engine().tip(uid).to_vec())
     }
 
-    /// One row of `base` bytes took the place of all, but for what was added since.
+    /// Row of `base` bytes replaced all but what was added since.
     pub fn folded(&mut self, uid: u128, base: u64, grown: u64) {
         self.with(|e| (e.folded(uid, base, grown), ()));
     }
 
-    /// Known not to exist: not worth the memory.
+    /// Known not to exist: not worth memory.
     pub fn is_nobody(&self, uid: u128) -> bool {
         self.engine().version(uid) == 0 && self.is_saved(uid)
     }
@@ -522,12 +494,12 @@ impl App {
         !self.changed.is_empty()
     }
 
-    /// What the answer at hand shows, unless all of it is saved.
+    /// None: all of it is saved.
     pub fn shown(&self) -> Option<Shown> {
         self.unsaved(self.about.get()?)
     }
 
-    /// This user's newest version, unless it is saved.
+    /// None: saved.
     pub fn unsaved(&self, uid: u128) -> Option<Shown> {
         let version = if self.changed.contains(&uid) {
             self.engine().version(uid) + 1
@@ -537,7 +509,7 @@ impl App {
         Some(Shown { uid, version })
     }
 
-    /// Not saved yet. All that was saved is, of a user who left memory without doubt.
+    /// User who left memory without doubt has nothing unsaved.
     pub fn waits(&self, shown: Shown) -> bool {
         if !self.is_here(shown.uid) {
             return self.is_doubtful(shown.uid);
@@ -546,9 +518,9 @@ impl App {
         shown.version > newest || shown.version == newest && self.saving.contains_key(&shown.uid)
     }
 
-    /// Claims of an access token this server made. Whether they still hold is for the core to say.
+    /// Made by this server. Whether they still hold, core says.
     pub fn claims(&self, token: &[u8]) -> Answer<Claims> {
-        // apps read the first two parts of the token; the server only the last
+        // apps read first two parts, server only last
         let sealed = token.rsplit(|b| *b == b'.').next().unwrap_or_default();
         text::unb64_exact::<SEALED>(sealed).and_then(|b| open_access(&self.keys.access, &b)).ok_or(SIGNED_OUT)
     }
@@ -561,13 +533,11 @@ impl App {
         }
     }
 
-    /// Whether the vault may grow by so many bytes once so many are gone.
     pub fn may_grow(&self, uid: u128, more: usize, less: usize) -> Answer {
         let size = self.kept.get(&uid).map_or(0, |kept| kept.size);
         if more > less && size + more - less > self.limits.vault { Err(FULL) } else { Ok(()) }
     }
 
-    /// One operation of a signed-in device.
     pub fn act(&mut self, c: &Claims, op: Op) -> Answer<u64> {
         let (more, less) = match &op {
             Op::Put { id, blob, .. } => {
@@ -602,19 +572,17 @@ impl App {
         }
     }
 
-    /// An app that signs in asks for its vault, and asks again once its socket is answered. If the two meet, the
-    /// extension (2026.11) may show no items. If the second is late, it may take back what the user did meanwhile.
+    /// App syncs at sign-in, and again once its socket is answered. If they meet, extension (2026.11) may show no items.
+    /// If second comes late, it may undo what user just did.
     pub fn arrives(&self, dev: u128) -> bool {
         self.arriving.get(&dev).is_some_and(|at| self.now.abs_diff(*at) < ARRIVAL)
     }
 
-    /// Whether this request to join was approved.
     pub fn approved(&self, uid: u128, rq: u128) -> bool {
         self.peek(uid).and_then(|u| u.asks.get(rq)).is_some_and(|ask| ask.key.is_some())
     }
 
-    /// News for the user's devices, once it is saved. Whether a phone is to hear of it shows only now: later the user
-    /// may be out of memory.
+    /// Whether phones hear is decided now: later user may be out of memory.
     pub fn announce(&mut self, mut push: Push) {
         push.phones = self.phones.is_some() && account::concerns_phones(self, &push);
         self.pushes.push(push);

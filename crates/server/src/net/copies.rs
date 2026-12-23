@@ -1,4 +1,4 @@
-//! Who is in memory, and what else is: users come when a request needs them, and leave when room is.
+//! Users come when a request needs them, leave when room is needed.
 
 use super::conn::Conn;
 use super::{Loop, PATIENCE};
@@ -10,22 +10,21 @@ use crate::reader::{Done, Found, Job, Who};
 use anyhow::Result;
 use std::collections::{HashSet, VecDeque};
 
-/// Users looked for at once.
+/// Looked for at once.
 const BATCH: usize = 64;
 
 struct Want {
     who: Who,
-    /// bytes of their rows, once it is known that there are many
+    /// bytes of their rows, zero until known to be many
     size: u64,
     /// seconds
     since: u64,
 }
 
-/// Users to be read, each once.
 #[derive(Default)]
 pub struct Wanted {
     queue: VecDeque<Want>,
-    /// those, and whom the reader is looking for
+    /// those, and whom reader is looking for
     all: HashSet<Who>,
 }
 
@@ -37,7 +36,6 @@ impl Wanted {
         }
     }
 
-    /// Before all others.
     pub fn first(&mut self, who: Who, time: u64) {
         if self.all.insert(who.clone()) {
             self.queue.push_front(Want { who, size: 0, since: time });
@@ -49,24 +47,21 @@ impl Wanted {
     }
 }
 
-/// A fold under way.
 pub struct Folding {
     pub uid: u128,
-    /// bytes of the first row and of the others
+    /// bytes of first row, of others
     base: u64,
     grown: u64,
 }
 
 impl Loop {
-    // Memory
-
-    /// Bytes taken or set aside.
+    /// Taken or set aside.
     pub(super) fn used(&self) -> usize {
         let store = self.store.as_ref().map_or(0, |s| s.log.pg().held() + s.parts.pg().held());
         READING + self.lent + self.charged + self.app.weight + self.spare.capacity() + store
     }
 
-    /// Whether there is room for so many bytes. Users make room, but not the one the room is for.
+    /// Users make room, but not `user`: room is for them.
     pub(super) fn fits(&mut self, bytes: usize, user: Option<u128>) -> bool {
         let lacking = |l: &Self| (l.used() + bytes).saturating_sub(l.app.limits.all);
         if lacking(self) == 0 {
@@ -74,11 +69,10 @@ impl Loop {
         }
         self.spare = Vec::new();
         let lacking = lacking(self);
-        // more than that, or the next one would have to look for users again
+        // more than that, else next one looks for users again
         lacking == 0 || self.app.shed(lacking, lacking + self.app.limits.all / 16, user)
     }
 
-    /// Counts what the connection takes now.
     pub(super) fn charge(&mut self, i: usize) {
         if let Some(conn) = &mut self.conns[i] {
             let size = conn.size();
@@ -87,9 +81,7 @@ impl Loop {
         }
     }
 
-    // Requests that wait
-
-    /// The request stays where it is until there is what it needs.
+    /// Request stays in input until it can run.
     pub(super) fn park(&mut self, i: usize, need: Need) {
         let Some(conn) = &mut self.conns[i] else { return };
         conn.since.get_or_insert(self.time);
@@ -108,10 +100,10 @@ impl Loop {
         }
     }
 
-    /// Goes on with requests that waited for a fold or for room, those one after the other.
+    /// For room one after other.
     pub(super) fn relieve(&mut self) {
         for i in std::mem::take(&mut self.piled) {
-            // the place may be another's by now
+            // place may be another's by now
             if let Some(Conn { parked: Some(Need::Fold(uid)), .. }) = self.conns[i] {
                 if self.app.is_piled(uid) {
                     self.piled.push(i);
@@ -134,9 +126,7 @@ impl Loop {
         }
     }
 
-    // The reader
-
-    /// Gives the reader its next job. To read and to fold take turns, so that neither holds up the other for long.
+    /// Reads and folds take turns: neither holds up other for long.
     pub(super) fn employ(&mut self) {
         if self.store.as_ref().is_none_or(|store| store.reader.busy()) {
             return;
@@ -152,7 +142,7 @@ impl Loop {
         }
     }
 
-    /// Sets memory aside for work on so many bytes of rows.
+    /// For work on so many bytes of rows.
     fn lend(&mut self, rows: u64) -> bool {
         let more = self.app.limits.reading(rows).saturating_sub(READING);
         let fits = more == 0 || self.fits(more, None);
@@ -196,7 +186,7 @@ impl Loop {
         self.folds.retain(|uid| self.app.is_grown(*uid));
         let uid = *self.folds.iter().find(|uid| self.app.is_quiet(**uid))?;
         let ((base, grown), (version, tip)) = (self.app.stored(uid), self.app.newest(uid));
-        // the user may leave memory for it
+        // user may leave memory for it
         if !self.lend(base + grown) {
             return None;
         }
@@ -212,7 +202,7 @@ impl Loop {
             Done::Found(all) => self.found(all),
             Done::Folded(uid, size) => {
                 if let Some(Folding { base, grown, .. }) = self.folding.take() {
-                    // after a failure, not again before there is much more
+                    // after failure not again before there is much more
                     self.app.folded(uid, size.unwrap_or(base + grown), grown);
                 }
             }
@@ -220,7 +210,6 @@ impl Loop {
         Ok(())
     }
 
-    /// Takes these users into memory and runs what waited for them.
     fn found(&mut self, all: Vec<(Who, Found)>) {
         let mut nobody = Vec::new();
         for (who, found) in all {
@@ -240,7 +229,7 @@ impl Loop {
                 }
             };
             self.wanted.all.remove(&who);
-            // whoever wants a seat is not in their own way
+            // who wants a seat is not in own way
             let other = uid.filter(|uid| !matches!(&who, Who::Seat(own, _) if own == uid));
             self.app.looked.insert(who, other);
             let Some(uid) = uid else { continue };
@@ -268,7 +257,7 @@ impl Loop {
         }
         self.release();
         self.app.looked.clear();
-        // a made-up id costs no memory
+        // made-up id costs no memory
         for uid in nobody {
             if self.app.is_nobody(uid) {
                 self.app.drop(uid);
@@ -276,9 +265,9 @@ impl Loop {
         }
     }
 
-    /// Deletes contents of files that this user does not have: a stop between two steps left them.
+    /// Of files this user does not have: stop between two steps left them.
     pub(super) fn clear(&mut self, owner: u128, files: Vec<u128>) {
-        // a change that is not saved may yet come to nothing
+        // unsaved change may yet come to nothing
         if !self.app.is_here(owner) || self.app.unsaved(owner).is_some() {
             self.checked.remove(&owner);
             return;

@@ -1,4 +1,4 @@
-<img src="web/public/favicon.svg" width="72" alt="">
+<img src="frontend/public/favicon.svg" width="72" alt="">
 
 # Nuthatch
 
@@ -28,7 +28,7 @@ Your passwords stay in the Bitwarden apps you may already use, and the apps talk
 You need Docker, a hostname, and a reverse proxy or tunnel with HTTPS that forwards WebSockets, such as Cloudflare Tunnel, Caddy or nginx.
 
 ```bash
-curl -O https://raw.githubusercontent.com/BTreeMap/Nuthatch/main/compose.yml
+curl -O https://raw.githubusercontent.com/BTreeMap/Nuthatch/main/docker-compose.yml
 cat > .env <<EOF
 NUTHATCH_ORIGIN=https://vault.example.org
 NUTHATCH_SERVER_SECRET=$(openssl rand -hex 32)

@@ -1,4 +1,4 @@
-//! How a delta is stored, and that reading it back gives the same delta.
+//! Delta as stored. Proved: reading it back gives same delta.
 //!
 //! record = tag, count of numbers, count of strings, numbers (16 bytes), strings (length, bytes)
 
@@ -34,7 +34,7 @@ pub open spec fn frame(tag: u8, ns: Seq<u128>, ps: Seq<Seq<u8>>) -> Seq<u8> {
     seq![tag, ns.len() as u8, ps.len() as u8] + numbers(ns) + strings(ps)
 }
 
-/// tags and field order are the stored format: add, never change
+/// tags and field order = stored format: add, never change
 pub open spec fn fields(d: model::Delta) -> (u8, Seq<u128>, Seq<Seq<u8>>) {
     match d {
         model::Delta::Open { epoch, rev, profile, keys } => (1, seq![epoch as u128, rev as u128], seq![profile, keys]),
@@ -293,7 +293,7 @@ spec fn texts(ps: Seq<Vec<u8>>) -> Seq<Seq<u8>> {
     ps.map_values(|p: Vec<u8>| p@)
 }
 
-/// If `want` was written at `pos`, reads it back. Any other bytes give none or something else, never a crash.
+/// What was written at `pos` (`want`) is read back. Other bytes give none or something else, never a crash.
 #[verifier::loop_isolation(false)]
 fn get_frame(buf: &[u8], pos: usize, Ghost(want): Ghost<(u8, Seq<u128>, Seq<Seq<u8>>)>, Ghost(rest): Ghost<Seq<u8>>) -> (got:
     Option<Frame>)
@@ -451,7 +451,7 @@ fn get_frame(buf: &[u8], pos: usize, Ghost(want): Ghost<(u8, Seq<u128>, Seq<Seq<
     Some(Frame { tag, ns, ps, next: at })
 }
 
-/// Reads one record and says where the next begins. `want` and `rest` are what was written there, if anything was.
+/// (record, where next begins). `want`, `rest`: what was written there, if anything.
 pub fn get(buf: &[u8], pos: usize, Ghost(want): Ghost<model::Delta>, Ghost(rest): Ghost<Seq<u8>>) -> (got: Option<
     (Delta, usize),
 >)
@@ -543,4 +543,4 @@ pub fn get(buf: &[u8], pos: usize, Ghost(want): Ghost<model::Delta>, Ghost(rest)
     Some((d, next))
 }
 
-} // verus!
+}

@@ -1,5 +1,3 @@
-//! Which path does what.
-
 use crate::account;
 use crate::app::{Answer, App, NOT_FOUND, Refusal, UNREADABLE};
 use crate::file;
@@ -15,23 +13,21 @@ use crate::vault::{self, Mark};
 use nuthatch_core::state::Claims;
 use serde::Deserialize;
 
-/// Apps that run outside a browser extension and need CORS headers: desktop, Safari.
+/// Outside browser extension, so need CORS: desktop, Safari.
 const APP_ORIGINS: [&str; 2] = ["bw-desktop-file://bundle", "file://"];
 
 pub fn cors(origin: &[u8]) -> Option<&'static str> {
     APP_ORIGINS.into_iter().find(|o| o.as_bytes() == origin)
 }
 
-/// Outcome a plain reply cannot express.
 pub enum Next {
     Done,
-    /// the connection becomes a WebSocket
     Socket(Seat),
-    /// a file of this size
+    /// of this size
     File(Name, u64),
 }
 
-/// A form with a file, before its body: whose, on which item, and which.
+/// Before its body: (whose, item, file).
 pub fn upload(app: &mut App, r: &Request) -> Answer<(Claims, u128, u128)> {
     let c = app.claims(r.headers.token)?;
     app.user(&c)?;
@@ -109,7 +105,7 @@ fn socket(app: &mut App, r: &Request, rest: &[&str]) -> Answer<Seat> {
     }
 }
 
-/// Writes into a fresh JSON reply, or refuses with nothing written.
+/// Refuses with nothing written.
 fn json(re: &mut Reply, f: impl FnOnce(&mut Vec<u8>) -> Answer) -> Answer {
     let start = re.out.len();
     let mut result = Ok(());
@@ -164,7 +160,7 @@ struct Partial {
 
 #[derive(Deserialize)]
 struct Created<'a> {
-    /// Android's name for it is the second
+    /// Android's name is second
     #[serde(borrow, alias = "Cipher")]
     cipher: &'a serde_json::value::RawValue,
 }
@@ -186,7 +182,7 @@ fn api(app: &mut App, r: &Request, rest: &[&str], re: &mut Reply) -> Answer {
             });
             return Ok(());
         }
-        // apps offer "Log in with device" only to a known device; here it is the way in
+        // apps offer "Log in with device" only to known device; here it is way in
         (Get, ["devices", "knowndevice"]) => {
             re.json(|out| {
                 out.raw("true");
@@ -216,7 +212,7 @@ fn api(app: &mut App, r: &Request, rest: &[&str], re: &mut Reply) -> Answer {
 
     let c = app.claims(r.headers.token)?;
     let u = app.user(&c)?;
-    // no answer is larger than the vault
+    // no answer is larger than vault
     app.allow(u.bytes as usize + BODY * r.body.len())?;
     if r.method != Get {
         app.may_change(c.uid)?;
@@ -321,7 +317,7 @@ fn api(app: &mut App, r: &Request, rest: &[&str], re: &mut Reply) -> Answer {
             });
             Ok(())
         }
-        // features this server leaves out, as an account without them looks
+        // as account without these features
         (Get, ["collections" | "policies" | "organizations" | "sends" | "tasks" | "plans"])
         | (Get, ["emergency-access", "trusted" | "granted"]) => {
             re.json(|out| {
@@ -329,7 +325,7 @@ fn api(app: &mut App, r: &Request, rest: &[&str], re: &mut Reply) -> Answer {
             });
             Ok(())
         }
-        // apps offer these to everyone, so the refusal has to say why
+        // apps offer it to everyone, so refusal says why
         (_, ["sends", ..]) => Err(Refusal(400, "This server does not support Send.")),
         _ => Err(NOT_FOUND),
     }
@@ -430,7 +426,7 @@ fn ciphers(app: &mut App, c: &Claims, r: &Request, rest: &[&str], re: &mut Reply
     }
 }
 
-/// The contents come and go outside this: `upload`, and `file::follow`.
+/// Contents go through `upload` and `file::follow`.
 fn attachment(app: &mut App, c: &Claims, cipher: u128, r: &Request, rest: &[&str], re: &mut Reply) -> Answer {
     use Method::{Delete, Get, Post};
 
@@ -485,7 +481,7 @@ fn folders(app: &mut App, c: &Claims, r: &Request, rest: &[&str], re: &mut Reply
     json(re, |out| vault::show_folder(app, c, id, out))
 }
 
-/// Version the apps compare features against.
+/// Apps compare features against it.
 const VERSION: &str = "2026.10.1";
 
 fn config(app: &App, out: &mut Vec<u8>) {
@@ -497,7 +493,6 @@ fn config(app: &App, out: &mut Vec<u8>) {
     out.raw(r#","api":"#).text(&format!("{o}/api")).raw(r#","identity":"#).text(&format!("{o}/identity"));
     out.raw(r#","notifications":"#).text(&format!("{o}/notifications")).raw(r#","sso":""}"#);
     out.raw(r#","push":{"pushTechnology":0,"vapidPublicKey":null},"communication":null"#);
-    // the Health tab: weak, reused and leaked passwords, worked out in the app; and the phishing blocker, whose list
-    // the extension gets from Bitwarden
+    // Health tab: app works it out itself. Phishing blocker: extension gets list from Bitwarden.
     out.raw(r#","featureStates":{"pm-35928-premium-user-health-reports":true,"phishing-detection":true}}"#);
 }

@@ -1,4 +1,4 @@
-//! One file on its way through a connection, a chunk at a time: neither side can make the server hold more than two.
+//! One file through one connection, chunk by chunk: neither side makes server hold more than two.
 
 use crate::app::{Refusal, UNREADABLE};
 use crate::form::Form;
@@ -7,7 +7,7 @@ use crate::parts::{CHUNK, Name, PART};
 use bytes::Bytes;
 use nuthatch_core::state::Claims;
 
-/// Bytes of memory a transfer takes: two chunks here, and as many on their way to PostgreSQL or from it.
+/// Two chunks here, two on their way to or from PostgreSQL.
 pub const ROOM: usize = 4 * CHUNK;
 
 pub enum Transfer {
@@ -15,7 +15,6 @@ pub enum Transfer {
     Down(Download),
 }
 
-/// How to answer once the transfer is over.
 #[derive(Clone, Copy)]
 pub struct Manner {
     pub origin: Option<&'static str>,
@@ -25,17 +24,17 @@ pub struct Manner {
 const UNSAVED: Refusal = Refusal(500, "The server could not save this file. Try again.");
 const MISSING: Refusal = Refusal(404, "The server no longer has the contents of this file.");
 
-/// What a form is for, or why it is refused.
+/// Refusal: read all the same, answered at end.
 pub type Purpose = Result<(Claims, u128, Name), Refusal>;
 
-/// A refused form is read to its end all the same: only then does every app listen.
+/// Refused form is read to its end: only then does every app listen.
 pub struct Upload {
     pub purpose: Purpose,
-    /// kept when the purpose is lost
+    /// kept when purpose is lost
     pub name: Option<Name>,
     pub manner: Manner,
     form: Form,
-    /// bytes of the body still to come
+    /// bytes of body still to come
     left: usize,
     pub chunk: Vec<u8>,
     /// bytes handed on to be saved
@@ -44,9 +43,9 @@ pub struct Upload {
 }
 
 pub enum Step {
-    /// for more to come, or for the last chunk to be saved
+    /// for more, or until last chunk is saved
     Wait,
-    /// `chunk` is to be saved, from this part on
+    /// `chunk`, from this part on
     Save(Name, u32),
     Over,
 }
@@ -58,7 +57,6 @@ impl Upload {
         Upload { purpose, name, manner, form, left: length, chunk, size: 0, writing: false }
     }
 
-    /// Takes in as much of `input` as there is room for.
     pub fn step(&mut self, input: &mut Vec<u8>) -> Step {
         let mut n = input.len().min(self.left);
         if self.purpose.is_ok() {
@@ -83,7 +81,7 @@ impl Upload {
         }
     }
 
-    /// No room for more. What is refused needs none.
+    /// What is refused needs no room.
     pub fn full(&self) -> bool {
         self.purpose.is_ok() && self.chunk.len() == CHUNK
     }
@@ -95,7 +93,7 @@ impl Upload {
         }
     }
 
-    /// Bytes saved, or about to be.
+    /// Saved, or about to be.
     pub fn size(&self) -> usize {
         self.size
     }
@@ -105,7 +103,7 @@ pub struct Download {
     pub name: Name,
     pub manner: Manner,
     size: usize,
-    /// bytes given to the connection
+    /// bytes given to connection
     given: usize,
     reading: bool,
 }
@@ -115,15 +113,14 @@ impl Download {
         Download { name, manner, size: size as usize, given: 0, reading: false }
     }
 
-    /// The part to ask for, if it is time. `waiting`: bytes the app has not taken yet.
+    /// Part to ask for, if it is time. `waiting`: bytes app has not taken yet.
     pub fn next(&mut self, waiting: usize) -> Option<u32> {
         let now = !self.reading && waiting < CHUNK;
         self.reading |= now;
         now.then_some((self.given / PART) as u32)
     }
 
-    /// Passes a chunk on. True when that was the last. An error after the first chunk can only be shown by hanging
-    /// up.
+    /// True: last one. Error after first chunk can only be shown by hanging up.
     pub fn give(&mut self, parts: Option<Vec<Bytes>>, out: &mut Vec<u8>) -> Result<bool, ()> {
         self.reading = false;
         let parts = parts.unwrap_or_default();

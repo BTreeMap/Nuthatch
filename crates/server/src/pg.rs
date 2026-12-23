@@ -1,4 +1,4 @@
-//! As much of a PostgreSQL connection as this server needs. It blocks until `detach`; then the loop drives it.
+//! Blocks until `detach`, then loop drives it.
 
 use anyhow::{Context, Result, bail};
 use bytes::{Bytes, BytesMut};
@@ -17,9 +17,8 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-/// Session settings. Whatever the server's defaults, a commit waits for the disk, and a quiet connection stays.
-/// A lost one ends within half a minute, so that a second server can take over. Every statement names its rows by
-/// key, so all are planned once, by index: a small table without statistics would tempt PostgreSQL to read it whole.
+/// Commit waits for disk, quiet connection stays, lost one ends in half a minute so that second server can take over.
+/// Every statement names rows by key: plan once, by index. Small table without statistics would tempt PostgreSQL to read it whole.
 const SETTINGS: [(&str, &str); 15] = [
     ("application_name", "nuthatch"),
     ("synchronous_commit", "on"),
@@ -47,7 +46,7 @@ pub struct Target {
 }
 
 impl Target {
-    /// `postgres://user:password@host:port/database`. For a Unix socket, `?host=` names its directory.
+    /// `postgres://user:password@host:port/database`, `?host=` for directory of Unix socket.
     pub fn parse(url: &str) -> Option<Target> {
         let text = |s: &str| percent_decode_str(s).decode_utf8().ok().map(String::from);
         let rest = url.strip_prefix("postgres://").or_else(|| url.strip_prefix("postgresql://"))?;
@@ -55,14 +54,14 @@ impl Target {
         let (place, database) = rest.split_once('/')?;
         let (user, place) = place.rsplit_once('@').unwrap_or(("", place));
         let (user, password) = user.split_once(':').unwrap_or((user, ""));
-        // an IPv6 address is in brackets, with colons of its own
+        // IPv6 address is in brackets, with colons of its own
         let (host, port) = match place.rsplit_once(':') {
             Some((host, port)) if !port.ends_with(']') => (host, port.parse().ok()?),
             _ => (place, 5432),
         };
         let mut host = text(host.trim_start_matches('[').trim_end_matches(']'))?;
         for option in query.split('&').filter(|o| !o.is_empty()) {
-            // another option could ask for something this client does not do, such as TLS
+            // other option could ask for what this client cannot do, such as TLS
             host = text(option.strip_prefix("host=")?)?;
         }
         let (user, password, database) = (text(user)?, text(password)?, text(database)?);
@@ -82,7 +81,6 @@ impl fmt::Display for Target {
     }
 }
 
-/// PostgreSQL refused.
 #[derive(Debug)]
 pub struct Refused {
     code: String,
@@ -103,7 +101,7 @@ impl Refused {
         e
     }
 
-    /// It is starting, stopping, recovering from a crash, or short of something.
+    /// Starting, stopping, recovering, or short of something.
     fn passes(&self) -> bool {
         matches!(&*self.code, "57P01" | "57P02" | "57P03") || self.code.starts_with("53")
     }
@@ -117,36 +115,35 @@ impl fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-/// Worth another try: PostgreSQL is not there yet.
+/// PostgreSQL is not there yet.
 pub fn passes(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Refused>().map_or(e.is::<std::io::Error>() || e.is::<Errno>(), Refused::passes)
 }
 
-/// The values of a row, in binary. Null is empty.
+/// Binary. Null is empty.
 pub type Row = Vec<Bytes>;
 
-/// What one statement did.
 pub struct Outcome {
     pub rows: Vec<Row>,
-    /// how many rows it returned or changed
+    /// returned or changed
     pub touched: u64,
 }
 
 pub fn touched(done: &CommandCompleteBody) -> Result<u64> {
     let tag = done.tag()?;
-    // some commands count nothing, such as CREATE TABLE
+    // some commands count nothing
     Ok(tag.rsplit(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0))
 }
 
 pub struct Pg {
     fd: OwnedFd,
-    /// what one read brings, then all that is not yet understood
+    /// one read, then all not yet understood
     chunk: Vec<u8>,
     input: BytesMut,
     output: BytesMut,
-    /// bytes of `output` the kernel has taken
+    /// bytes of `output` that kernel has taken
     sent: usize,
-    /// major version
+    /// major
     pub version: u32,
 }
 
@@ -157,7 +154,7 @@ impl Pg {
         } else {
             let s = TcpStream::connect((&*to.host, to.port))?;
             s.set_nodelay(true)?;
-            // notices a server that is gone as soon as it would notice us
+            // notice lost server as soon as it would notice us
             sockopt::set_socket_keepalive(&s, true)?;
             sockopt::set_tcp_keepidle(&s, Duration::from_secs(10))?;
             sockopt::set_tcp_keepintvl(&s, Duration::from_secs(5))?;
@@ -175,7 +172,7 @@ impl Pg {
 
     fn sign_in(&mut self, password: &[u8]) -> Result<()> {
         let mut scram = ScramSha256::new(password, ChannelBinding::unsupported());
-        // a server that knows the password proves it too
+        // server that knows password proves it too
         let mut proved = true;
         loop {
             self.send()?;
@@ -209,7 +206,7 @@ impl Pg {
         }
     }
 
-    /// The next message, however long it takes.
+    /// Blocks.
     fn next(&mut self) -> Result<Message> {
         loop {
             if let Some(message) = Message::parse(&mut self.input)? {
@@ -232,7 +229,6 @@ impl Pg {
         Ok(())
     }
 
-    /// Runs one statement and returns its rows, values in binary.
     pub fn rows(&mut self, sql: &str) -> Result<Vec<Row>> {
         frontend::parse("", sql, [], &mut self.output)?;
         self.bind("", &[])?;
@@ -246,7 +242,7 @@ impl Pg {
         self.finish().map(drop)
     }
 
-    /// Waits for the end of what `sync` sent, and returns what each statement did.
+    /// What each statement did, up to `sync`.
     pub fn finish(&mut self) -> Result<Vec<Outcome>> {
         let (mut all, mut rows) = (Vec::new(), Vec::new());
         loop {
@@ -260,7 +256,7 @@ impl Pg {
                     all.push(Outcome { rows: std::mem::take(&mut rows), touched: touched(&c)? });
                 }
                 Message::ReadyForQuery(_) => {
-                    // or the room for all these rows would stay with it
+                    // else room for all these rows stays with it
                     if self.input.is_empty() {
                         self.input = BytesMut::new();
                     }
@@ -271,7 +267,7 @@ impl Pg {
         }
     }
 
-    /// The same for a transaction that may be refused. Then the connection goes on.
+    /// For transaction that may be refused: connection goes on.
     pub fn attempt(&mut self) -> Result<Result<Vec<Outcome>, Refused>> {
         match self.finish().map_err(|e| e.downcast::<Refused>()) {
             Ok(all) => Ok(Ok(all)),
@@ -283,9 +279,9 @@ impl Pg {
         }
     }
 
-    /// Runs a prepared statement, once `sync` sends it. Each value is given in parts.
+    /// Goes out with `sync`. Each value in parts.
     pub fn bind(&mut self, name: &str, values: &[&[&[u8]]]) -> Result<()> {
-        // at once: to grow it bit by bit would copy a large value again and again
+        // at once: growing bit by bit copies large value again and again
         self.output.reserve(
             values.iter().flat_map(|parts| parts.iter()).map(|part| part.len()).sum::<usize>() + 256,
         );
@@ -300,13 +296,13 @@ impl Pg {
         Ok(())
     }
 
-    /// Ends a transaction of everything bound since the last one, and sends it.
+    /// Ends transaction, sends it.
     pub fn sync(&mut self) -> Result<()> {
         frontend::sync(&mut self.output);
         self.send()
     }
 
-    /// From here on nothing waits for the socket.
+    /// Nothing waits for socket from here on.
     pub fn detach(&self) -> Result<()> {
         Ok(rustix::io::ioctl_fionbio(&self.fd, true)?)
     }
@@ -315,12 +311,10 @@ impl Pg {
         &self.fd
     }
 
-    /// Bytes of memory its buffers take.
     pub fn held(&self) -> usize {
         self.chunk.capacity() + self.input.capacity() + self.output.capacity()
     }
 
-    /// Bytes wait until the socket takes more.
     pub fn blocked(&self) -> bool {
         self.sent < self.output.len()
     }
@@ -342,7 +336,7 @@ impl Pg {
         Ok(())
     }
 
-    /// Goes on when the socket is ready: sends what waits, reads what has come.
+    /// When socket is ready.
     pub fn turn(&mut self) -> Result<()> {
         self.send()?;
         match self.fill() {
@@ -351,7 +345,7 @@ impl Pg {
         }
     }
 
-    /// The next message that has come whole.
+    /// None: no whole one yet.
     pub fn come(&mut self) -> Result<Option<Message>> {
         Ok(Message::parse(&mut self.input)?)
     }

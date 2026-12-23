@@ -1,6 +1,6 @@
-//! What the server does, as mathematics. `state.rs` is proved equal to it.
+//! What server does, as mathematics. `state.rs` is proved equal to it.
 //!
-//! `decide` reads one user and answers; `alter` is the only thing that changes one.
+//! `decide` reads one user and answers, `alter` is only thing that changes one.
 
 use vstd::prelude::*;
 
@@ -8,22 +8,22 @@ verus! {
 
 broadcast use vstd::map::group_map_lemmas;
 
-/// milliseconds
+/// ms
 pub const TOKEN_LIFE: u64 = 3_600_000;
 pub const TOUCH_LIFE: u64 = 120_000;
 pub const ASK_LIFE: u64 = 900_000;
 pub const MAX_ASKS: usize = 16;
-/// clocks, revisions and epochs stay below, so adding to one cannot overflow
+/// clocks, revisions, epochs stay below: adding to one cannot overflow
 pub const LIMIT: u64 = 0x1000_0000_0000_0000;
 
 pub struct Item {
-    /// milliseconds. Apps may send it back cut to seconds, so an item's versions never share a second
+    /// ms. Apps may cut it to seconds, so versions of an item never share a second
     pub rev: u64,
     pub blob: Seq<u8>,
 }
 
 pub struct Passkey {
-    /// issue time of the newest challenge it answered
+    /// issue time of newest challenge it answered
     pub used: u64,
     pub public: Seq<u8>,
     pub info: Seq<u8>,
@@ -37,14 +37,14 @@ pub struct Device {
     pub info: Seq<u8>,
 }
 
-/// a device asking to be let in
+/// Device asks to be let in.
 pub struct Ask {
     pub dev: u128,
     /// hash of its access code
     pub code: Seq<u8>,
     pub until: u64,
     pub info: Seq<u8>,
-    /// vault key sealed to that device by whoever approved
+    /// vault key sealed to that device by who approved
     pub key: Option<Seq<u8>>,
 }
 
@@ -61,7 +61,7 @@ pub struct User {
 
 pub type State = Map<u128, User>;
 
-/// what an access token says. strong: when a passkey opened the session
+/// access token's content. `strong`: when a passkey opened the session
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Claims {
     pub uid: u128,
@@ -71,7 +71,7 @@ pub struct Claims {
     pub strong: Option<u64>,
 }
 
-/// a passkey response whose signature, origin, rp id and user verification checked out
+/// response whose signature, origin, rp id, user verification checked out
 pub struct Asserted {
     pub uid: u128,
     pub cred: u128,
@@ -91,7 +91,7 @@ pub enum Req {
 
 #[allow(inconsistent_fields)]
 pub enum Op {
-    /// base: revision the edit started from, none for a new item
+    /// `base`: revision that edit started from, none for new item
     Put { id: u128, base: Option<u64>, blob: Seq<u8> },
     Cut { id: u128 },
     Profile { profile: Seq<u8> },
@@ -112,7 +112,7 @@ pub enum Resp {
     Rev(u64),
 }
 
-/// one change to one user. The log holds these.
+/// change to one user; log holds these
 #[allow(inconsistent_fields)]
 pub enum Delta {
     Open { epoch: u64, rev: u64, profile: Seq<u8>, keys: Seq<u8> },
@@ -150,12 +150,12 @@ pub open spec fn tick(u: User, now: u64) -> u64 {
     if now > u.rev { now } else { (u.rev + 1) as u64 }
 }
 
-/// the same version of one item
+/// same version of one item
 pub open spec fn same_second(a: u64, b: u64) -> bool {
     a / 1000 == b / 1000
 }
 
-/// `t`, or the first moment of the second after `old`
+/// `t`, or first moment of second after `old`
 pub open spec fn beyond(old: u64, t: u64) -> u64 {
     let next = ((old / 1000 + 1) * 1000) as u64;
     if t > next { t } else { next }
@@ -188,7 +188,7 @@ pub open spec fn swept(asks: Map<u128, Ask>, now: u64) -> Map<u128, Ask> {
     asks.restrict(asks.dom().filter(|k: u128| !dead(asks[k], now)))
 }
 
-/// rotation covers exactly what is stored, at its stored revisions
+/// rotation covers exactly what is stored, at stored revisions
 pub open spec fn complete(u: User, items: Map<u128, (u64, Seq<u8>)>, wrapped: Map<u128, Seq<u8>>) -> bool {
     &&& items.dom() == u.items.dom()
     &&& wrapped.dom() == u.passkeys.dom()
@@ -432,7 +432,6 @@ pub open spec fn step(s: State, r: Req, now: u64) -> (State, Resp) {
     (set(s, x, effect(s.get(x), c)), resp)
 }
 
-/// a user after a run of deltas
 pub open spec fn fold(u: Option<User>, ds: Seq<Delta>) -> Option<User>
     decreases ds.len(),
 {
@@ -443,4 +442,4 @@ pub open spec fn fold(u: Option<User>, ds: Seq<Delta>) -> Option<User>
     }
 }
 
-} // verus!
+}

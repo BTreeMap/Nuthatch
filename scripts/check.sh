@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Proves the core, then removes one rule at a time from the model; each variant must fail.
-#   verus and cargo-verus must be on PATH (version in .github/workflows/quality-gate.yml)
+# Proves core, then takes one rule at a time out of model: each variant must fail.
+# Needs verus, cargo-verus on PATH (version in .github/workflows/quality-gate.yml).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -11,12 +11,12 @@ bad=0
 cargo verus focus -p nuthatch-core --locked -- --triggers-mode silent 2>&1 | tee "$work/log" | grep '^error' || true
 grep -o 'verification results.*, 0 errors' "$work/log" || { tail -40 "$work/log"; exit 1; }
 
-# what the proofs take on trust is in two files
+# what proofs take on trust is in two files
 if grep -nE 'external_body|assume|admit\(' $src/*.rs | grep -vE "^$src/(crypto|stdlib).rs"; then
     echo "FAIL  trusted code outside crypto.rs and stdlib.rs"; bad=1
 fi
 
-# the model and its theorems alone
+# model and theorems alone
 printf 'pub mod model;\nmod theorems;\n' >"$work/lib.rs"
 cp $src/theorems.rs "$work"
 theorems() { verus --crate-type=lib --triggers-mode silent "$work/lib.rs" 2>&1; }
@@ -26,7 +26,7 @@ without() { # name, rule, replacement
     [[ $model == *"$2"* ]] || { echo "STALE $1: rule not in model.rs"; bad=1; return; }
     printf '%s\n' "${model/"$2"/"$3"}" >"$work/model.rs"
     out=$(theorems) || true
-    # a proof must fail; a variant that does not compile shows nothing
+    # variant that does not compile shows nothing
     if grep -qE 'verified, [1-9][0-9]* errors' <<<"$out"; then
         echo "ok    without $1: $(grep -oE 'theorems.rs:[0-9]+' <<<"$out" | sed 's/.*://' | sort -un | while read -r n; do
             head -n "$n" $src/theorems.rs | grep -oE '^proof fn [a-z_]+' | tail -1 | cut -c10-; done | sort -u | paste -sd' ')"
@@ -71,7 +71,7 @@ without "invitation"                   'None => match r {
                 Req::Join { until, profile, keys, cred, passkey, .. } => if true'
 without "limit on asks"                ' || !room(u.asks, now)' ''
 
-# the same for how rows are read back, on a copy of the source
+# same for reading rows back, on copy of source
 cp -r Cargo.toml Cargo.lock crates "$work"
 stored() { # name, rule, replacement
     local engine; engine=$(<$src/engine.rs)

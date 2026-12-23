@@ -23,7 +23,7 @@ import { chromium } from "playwright-core";
 const HOST = "vault.example.org";
 export const ORIGIN = `https://${HOST}`;
 export const SHOP = "https://shop.example.com";
-// The store's public key. With it an unpacked copy gets the official id, which is part of what a passkey signs.
+// Store's public key: unpacked copy gets official id, which passkey signs.
 const STORE_KEY =
   "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmqKbvreshyXRuN2gikeR1idqR6KL0Di89JZcMyD4bjJRZVmQO7aznSGSALIHzSAUGYocUYBNDOP5QAhImxXyQ1qG8+goXs93v9GzrNJETdVuCEhqBggC4/DFabryJZDiKvZ2Jl0DM7MsWdoybZPwrj70V3aJ/nVNOMkf868scNTMliwitCqqjT5baTANsG0DkZWQExD4lSXzSZHH9MEO8q0iZ7RRlNuGRBAkZgNV8FwZRsPKm/rwQ9dy3VpgLcmLp5GiMt+kAEncqKAkuRYnhVXXBsKqIyYTMjHSLkLnpfFySyOPLBdS617i/PGNiP/MT6Xy6z//v5NozUgaAZ4gJQIDAQAB";
 const STORE_ID = "nngceckbapebfimnlniiiahkandclblb";
@@ -31,7 +31,7 @@ const STORE_ID = "nngceckbapebfimnlniiiahkandclblb";
 const binary = resolve(process.env.NUTHATCH ?? "target/release/nuthatch");
 const failed = resolve("e2e/failed");
 
-/** Runs one path. If it fails, prints every request and keeps pictures of the open tabs. */
+/** On failure prints every request, keeps pictures of open tabs. */
 export async function path(t, work) {
   const w = await start();
   try {
@@ -59,7 +59,7 @@ async function start() {
   const manifest = JSON.parse(readFileSync(file("extension/manifest.json")));
   writeFileSync(file("extension/manifest.json"), JSON.stringify({ ...manifest, key: STORE_KEY }));
 
-  // Browsers give passkeys only to https. Chromium is told to accept this one key, so no authority is needed.
+  // Passkeys need https. Chromium is told to accept this one key: no authority needed.
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", file("key.pem"), "-out",
     file("cert.pem"), "-days", "2", "-subj", `/CN=${HOST}`], { stdio: "pipe" });
   const cert = readFileSync(file("cert.pem"));
@@ -74,7 +74,7 @@ async function start() {
     NUTHATCH_ORIGIN: ORIGIN,
     NUTHATCH_SERVER_SECRET: "a secret for tests only, 32 characters or more",
     DATABASE_URL: url(database),
-    // it takes a free port itself and says which
+    // takes free port itself, says which
     NUTHATCH_LISTEN: "127.0.0.1:0",
   };
   let child, port;
@@ -97,7 +97,7 @@ async function start() {
   };
   await boot();
 
-  // Everything else a browser may reach. No name but these resolves, so nothing here depends on the internet.
+  // Only these names resolve: nothing depends on internet.
   const icons = [];
   const sites = {
     "shop.example.com": shop, "shop.example.net": shop, "api.pwnedpasswords.com": leaks, "assets.bitwarden.com": phish,
@@ -110,7 +110,7 @@ async function start() {
   const others = http.createServer((q, r) => sites[q.headers.host](q, r)).listen(0, "127.0.0.1");
   await once(others, "listening");
 
-  /** every answer of the server */
+  /** every answer of server */
   const journal = [];
   const refused = [];
   const t0 = Date.now();
@@ -125,7 +125,7 @@ async function start() {
         if (!status) return;
         const line = `${status} ${asked?.replace(/(token=|code=|files\/).*/i, "$1...")}`;
         journal.push(`${((Date.now() - t0) / 1000).toFixed(1)}s ${line}`);
-        // where a website changes passwords is for the app to guess
+        // app guesses where website changes passwords
         if (status >= 400 && !asked?.includes(" /icons/change-password-uri")) refused.push(line);
       });
     }
@@ -137,12 +137,12 @@ async function start() {
   const names = [HOST, ...Object.keys(sites)].map((n) => `MAP ${n}:443 127.0.0.1:${proxy.address().port}`);
 
   const contexts = [];
-  /** A browser with the extension installed. */
+  /** With extension installed. */
   async function browser() {
     const context = await chromium.launchPersistentContext(mkdtempSync(file("profile-")), {
       executablePath: process.env.CHROME ?? execFileSync("which", ["google-chrome"]).toString().trim(),
       headless: false,
-      // tall enough for every list: rows out of sight are not on the page
+      // rows out of sight are not on page
       viewport: { width: 480, height: 1400 },
       args: [
         "--headless=new",
@@ -152,23 +152,23 @@ async function start() {
         `--ignore-certificate-errors-spki-list=${pin}`,
         `--disable-extensions-except=${file("extension")}`,
         `--load-extension=${file("extension")}`,
-        // the extension takes "HeadlessChrome" for Safari
+        // extension takes "HeadlessChrome" for Safari
         "--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
       ],
     });
     contexts.push(context);
     context.setDefaultTimeout(20_000);
-    // Once installed, the extension opens a welcome tab in front, and Chrome gives no passkey to a page behind another.
+    // Extension opens welcome tab in front, and Chrome gives no passkey to page behind another.
     const [page, welcome = await context.waitForEvent("page")] = context.pages();
     await welcome.close();
-    // locking makes the extension reload itself, which an unpacked one survives only in developer mode
+    // locking reloads extension, unpacked one survives that only in developer mode
     await page.goto("chrome://extensions");
     await page.evaluate(() => chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }));
     return new Browser(page, await page.context().newCDPSession(page), journal);
   }
 
   const apps = [];
-  /** The desktop app. Returns a function that finds its page, a new one after each restart. */
+  /** Returns function that finds its page: new one after each restart. */
   async function desktop() {
     const home = file("desktop");
     mkdirSync(home);
@@ -180,7 +180,7 @@ async function start() {
     return async () => {
       for (const end = Date.now() + 30_000; ; await new Promise((done) => setTimeout(done, 200))) {
         try {
-          // the app writes here which port it took
+          // app writes here which port it took
           const [debug] = readFileSync(join(home, "Bitwarden", "DevToolsActivePort"), "utf8").split("\n");
           const context = (await chromium.connectOverCDP(`http://127.0.0.1:${debug}`)).contexts()[0];
           const page = context.pages().find((p) => p.url().startsWith("file:"));
@@ -198,7 +198,7 @@ async function start() {
   return {
     journal, refused, icons, contexts, file, boot, kill, browser, desktop,
     invite: (email) => execFileSync(binary, ["invite", email], { env }).toString().trim(),
-    /** Refusals that must have come: takes them off the list. */
+    /** Refusals that must have come: taken off list. */
     expect: (line) => {
       const others = refused.filter((r) => !r.startsWith(line));
       assert.notEqual(others.length, refused.length, `no ${line}, only ${refused}`);
@@ -206,7 +206,7 @@ async function start() {
     },
     stop: async () => {
       for (const app of apps) {
-        process.kill(-app.pid, "SIGTERM"); // all it started, so that its display is taken down too
+        process.kill(-app.pid, "SIGTERM"); // all it started, display too
         await once(app, "exit");
       }
       for (const c of contexts) await c.close().catch(() => {});
@@ -219,7 +219,7 @@ async function start() {
   };
 }
 
-/** A website with a login form and passkeys. */
+/** Website with login form and passkeys. */
 function shop(q, r) {
   r.setHeader("content-type", "text/html");
   r.end(q.url === "/login"
@@ -237,18 +237,17 @@ function shop(q, r) {
 }
 
 export const LEAKED = "password123";
-/** The list of leaked passwords, with one in it. */
+/** List of leaked passwords, one in it. */
 function leaks(q, r) {
   const hash = createHash("sha1").update(LEAKED).digest("hex").toUpperCase();
   r.setHeader("access-control-allow-origin", "*");
   r.end(q.url === `/range/${hash.slice(0, 5)}` ? `${hash.slice(5)}:9` : `${"0".repeat(35)}:1`);
 }
 
-/** A picture, one pixel of 1x1. */
 const DOT = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 
 export const PHISH = "https://shop.example.net";
-/** Bitwarden's list of phishing sites, with one in it. */
+/** Bitwarden's list of phishing sites, one in it. */
 function phish(q, r) {
   const list = `${PHISH}/login\n`;
   const sha256 = createHash("sha256").update(list).digest("hex");
@@ -260,7 +259,7 @@ function phish(q, r) {
 
 const exact = (name) => ({ name, exact: typeof name === "string" });
 
-/** One person's browser: a tab, a passkey provider whose user always says yes, and the extension. */
+/** One person: tab, passkey provider whose user always says yes, extension. */
 class Browser {
   constructor(page, cdp, journal) {
     this.page = page;
@@ -268,7 +267,7 @@ class Browser {
     this.journal = journal;
   }
 
-  /** Ends with the tab's debugging session: tabs that hold passkeys must stay open. */
+  /** Ends with tab's debugging session: tabs that hold passkeys must stay open. */
   async provider(options = {}) {
     await this.cdp.send("WebAuthn.enable", { enableUI: false });
     const { authenticatorId } = await this.cdp.send("WebAuthn.addVirtualAuthenticator", {
@@ -284,7 +283,7 @@ class Browser {
     };
   }
 
-  /** Another window of this browser, without the passkeys: those belong to the first tab. */
+  /** Without passkeys: those belong to first tab. */
   async window() {
     const opened = this.page.context().waitForEvent("page");
     await this.cdp.send("Target.createTarget", { url: "about:blank", newWindow: true });
@@ -304,25 +303,24 @@ class Browser {
     await this.rows("Passkeys").first().waitFor();
   }
 
-  /** On account page: rows below heading, and devices waiting to be let in. */
+  /** On account page: rows below heading, devices waiting to be let in. */
   rows = (heading) => this.page.locator("section").filter({ has: this.page.getByRole("heading", exact(heading)) }).locator("li");
   waiting = () => this.page.getByRole("region", { name: "Sign-in request" });
 
   button = (name) => this.page.getByRole("button", exact(name)).first();
   press = (name) => this.button(name).click();
-  /** Waits until the words are there to read. */
   reads = (text) => this.page.getByText(text).first().waitFor();
   fill = (label, text) => this.page.getByLabel(label, { exact: true }).first().fill(text);
 
   // The extension
 
-  /** Opens a screen of the extension afresh. It may be reloading itself. */
+  /** Afresh: it may be reloading itself. */
   async open(screen) {
     const { page } = this;
     const url = `chrome-extension://${STORE_ID}/popup/index.html?uilocation=popout${screen && `#${screen}`}`;
     for (const end = Date.now() + 15_000; ; ) {
       try {
-        // the same address with another # would not load again
+        // same address with another # would not load again
         if (page.url().startsWith("chrome-extension:")) await page.goto("about:blank");
         return await page.goto(url);
       } catch (e) {
@@ -333,9 +331,9 @@ class Browser {
   }
 
   /**
-   * Locking and signing out make the extension restart itself to forget the keys. It closes its own window, and one
-   * opened too early never loads. So `work` is done elsewhere, and the restart waited for. Within its first two seconds
-   * it also syncs. A sign-in that meets this sync may show no items (2026.11), and a person takes longer than that.
+   * Locking and signing out restart extension, which closes its own window; one opened too early never loads.
+   * So `work` runs elsewhere and restart is waited for. It also syncs in its first two seconds: sign-in that meets this
+   * may show no items (2026.11), and person takes longer than that.
    */
   async restarts(work) {
     const restarted = this.page.context().waitForEvent("serviceworker");
@@ -345,7 +343,7 @@ class Browser {
     await this.open("");
   }
 
-  /** Something on the account screen, from another window. */
+  /** On account screen, from other window. */
   async leave(...names) {
     await this.page.goto("about:blank");
     const other = await this.window();
@@ -356,8 +354,8 @@ class Browser {
   }
 
   /**
-   * Goes to the login screen and names the server. "Log in" on the welcome screen is pressed until it works: for a
-   * second after that screen shows, the extension reads an old copy of "welcome screen seen" and shows it again.
+   * Names server on login screen. "Log in" of welcome screen is pressed until it works: for a second
+   * extension reads old copy of "welcome screen seen" and shows it again.
    */
   async chooseServer() {
     await this.open("");
@@ -368,7 +366,7 @@ class Browser {
       await region.or(login).first().waitFor();
       if (await region.isVisible()) break;
       assert.ok(Date.now() < end, "the extension does not leave its welcome screen");
-      // the screen may change under the click
+      // screen may change under click
       await login.click({ timeout: 2000 }).catch(() => {});
     }
     await region.click();
@@ -378,7 +376,7 @@ class Browser {
     await this.reads("self-hosted");
   }
 
-  /** Ends when the extension has asked for news, 3 seconds later. Until then a person has not changed anything yet. */
+  /** Ends once extension has asked for news, 3 s later: person has changed nothing before that. */
   async signIn() {
     const before = this.journal.length;
     await this.press("Log in with passkey");
@@ -391,7 +389,7 @@ class Browser {
 
   dialog = () => this.page.locator(".cdk-overlay-container");
   answer = (name) => this.dialog().getByRole("button", exact(name)).last().click();
-  // by its exact name: rows also show details, such as a key's random fingerprint
+  // exact: rows also show details, such as random fingerprint of key
   row = (name) => this.page.locator("bit-item").filter({ has: this.page.getByText(name, { exact: true }) }).last();
 
   async add(type, name) {
@@ -406,7 +404,7 @@ class Browser {
     await this.reads(says);
   }
 
-  /** Picks from an item's menu, on the vault screen or another. */
+  /** From item's menu, on vault screen or other. */
   async choose(name, action, screen = "/tabs/vault") {
     await this.open(screen);
     await this.row(name).getByRole("button", { name: /More options/ }).click();
@@ -418,7 +416,7 @@ class Browser {
     await this.page.getByRole("button", { name: new RegExp(`View item - ${name}\\b`) }).click();
   }
 
-  /** Waits until a screen lists these items and no others. Favorites show twice. */
+  /** These items and no others. Favorites show twice. */
   async lists(names, screen = "/tabs/vault") {
     await this.open(screen);
     let seen;

@@ -1,10 +1,10 @@
-//! Live updates: WebSocket frames holding SignalR's MessagePack messages.
+//! WebSocket frames with SignalR's MessagePack messages.
 
 use crate::text::{b64_standard, uuid_text};
 use nuthatch_core::crypto::sha1;
 use nuthatch_core::state::Claims;
 
-/// The apps' numbers for what happened.
+/// Apps' numbers.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Topic {
     CipherUpdated = 0,
@@ -19,26 +19,28 @@ pub enum Topic {
     Answered = 16,
 }
 
-/// Who a socket belongs to.
 pub enum Seat {
-    /// a signed-in device
     User(Claims),
-    /// a device waiting for this user to approve this request, until its end
-    Guest { uid: u128, rq: u128, until: u64 },
+    /// waits for this user to approve this request, until then
+    Guest {
+        uid: u128,
+        rq: u128,
+        until: u64,
+    },
 }
 
 pub struct Push {
     pub uid: u128,
-    /// goes to the device waiting on `id` instead of the user's devices
+    /// to device waiting on `id`, not to user's devices
     pub guest: bool,
-    /// goes to this device only
+    /// to this device only
     pub only: Option<u128>,
     pub topic: Topic,
     pub id: u128,
-    /// device that caused it; it skips its own echo
+    /// device that caused it: skips its own echo
     pub by: Option<u128>,
     pub at: u64,
-    /// phones are to hear of it too
+    /// phones hear too
     pub phones: bool,
 }
 
@@ -66,10 +68,10 @@ impl Push {
         }
     }
 
-    /// One WebSocket frame. SignalR invocation: `[1, {}, nil, target, [{ContextId, Type, Payload}]]`.
+    /// SignalR invocation in one frame: `[1, {}, nil, target, [{ContextId, Type, Payload}]]`.
     pub fn frame(&self) -> Vec<u8> {
         let mut m = vec![0x95, 0x01, 0x80, 0xc0];
-        // the app's spelling
+        // app's spelling
         text(&mut m, if self.guest { "AuthRequestResponseRecieved" } else { "ReceiveMessage" });
         m.extend([0x91, 0x84]);
         text(&mut m, "ContextId");
@@ -106,13 +108,13 @@ fn text(m: &mut Vec<u8>, s: &str) {
     m.extend_from_slice(s.as_bytes());
 }
 
-/// MessagePack timestamp, 64-bit form.
+/// 64-bit form.
 fn time(m: &mut Vec<u8>, ms: u64) {
     m.extend([0xd7, 0xff]);
     m.extend((((ms % 1000 * 1_000_000) << 34) | (ms / 1000)).to_be_bytes());
 }
 
-/// SignalR puts a length in front of each binary message, seven bits to a byte.
+/// Length in front of each message, seven bits per byte.
 fn signalr(m: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(m.len() + 2);
     let mut n = m.len();
@@ -141,7 +143,7 @@ fn binary(body: &[u8]) -> Vec<u8> {
     frame(2, body)
 }
 
-/// SignalR's own ping. Without one every half minute the apps hang up.
+/// SignalR's own. Apps hang up after half a minute without.
 pub fn ping() -> Vec<u8> {
     binary(&[0x02, 0x91, 0x06])
 }
@@ -150,19 +152,19 @@ pub fn accept(key: &[u8]) -> String {
     b64_standard(&sha1(&[key, b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"].concat()))
 }
 
-/// Largest message an app has reason to send.
+/// Apps have no reason to send more.
 const MAX_FRAME: usize = 4096;
 
 /// Answer to SignalR's handshake.
 const HELLO: &[u8] = b"\x82\x03{}\x1e";
 
-/// A socket for live updates. The app takes them once its handshake is answered. A signed-in device then syncs, which
-/// brings all from before. A waiting one does not, so it is told if its request is approved already.
+/// App hears once its handshake is answered. Signed-in device then syncs.
+/// Waiting one does not, so it is told if its request is approved already.
 pub struct Socket {
     pub seat: Seat,
     asked: bool,
     answered: bool,
-    /// a waiting device has heard all it waits for
+    /// waiting device has heard all
     done: bool,
 }
 
@@ -171,7 +173,6 @@ impl Socket {
         Socket { seat, asked: false, answered: false, done: false }
     }
 
-    /// The app sent its handshake and has no answer.
     pub fn waits(&self) -> bool {
         self.asked && !self.answered
     }
@@ -184,7 +185,7 @@ impl Socket {
     }
 
     pub fn tell(&mut self, push: &Push, frame: &[u8], out: &mut Vec<u8>) {
-        // nothing to wait for on a device that forgets its vault
+        // device that forgets its vault has nothing to wait for
         if push.topic == Topic::SignedOut {
             self.answer(out);
         }
@@ -195,7 +196,7 @@ impl Socket {
     }
 }
 
-/// Handles what an app sent, from the front of `buf`. Returns bytes used; `Err` closes the socket.
+/// From front of `buf`. Returns bytes used. `Err`: close.
 pub fn receive(socket: &mut Socket, buf: &mut [u8], out: &mut Vec<u8>) -> Result<usize, ()> {
     let mut at = 0;
     loop {

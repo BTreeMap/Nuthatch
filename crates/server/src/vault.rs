@@ -1,7 +1,6 @@
-//! Items: ciphers and folders. Files attached to ciphers are items too, in `file.rs`.
+//! Ciphers and folders. Files are items too, in `file.rs`.
 //!
-//! The core stores each as bytes it never reads. A cipher is a fixed head the server owns, then the
-//! members the app sent, untouched: kinds of cipher this server has never heard of work.
+//! Core stores bytes it never reads. Cipher = head that server owns, then app's members untouched: unknown kinds work.
 
 use crate::app::{Answer, App, NOT_FOUND, Refusal, STALE, UNREADABLE};
 use crate::file::{self, Files};
@@ -13,12 +12,12 @@ use nuthatch_core::state::{Claims, Item, Op, User, cost};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-/// first byte of a stored item: never change
+/// first byte of stored item: never change
 pub const CIPHER: u8 = 1;
 const FOLDER: u8 = 2;
 pub const FILE: u8 = 3;
 
-/// Members apps expect even when absent. Order is the stored bit: add at the end, never change.
+/// Apps expect these even when absent. Order = stored bit: add at end, never change.
 const KNOWN: [&str; 16] = [
     "type",
     "name",
@@ -38,7 +37,7 @@ const KNOWN: [&str; 16] = [
     "data",
 ];
 
-/// Members the server answers for, whatever an app sends.
+/// Server answers for these, whatever app sends.
 const OWNED: [&str; 19] = [
     "id",
     "object",
@@ -61,11 +60,11 @@ const OWNED: [&str; 19] = [
     "organizationUseTotp",
 ];
 
-/// What the server knows about a cipher. Stored little-endian in this order after the kind.
+/// Little-endian in this order after kind: never change.
 #[derive(Clone, Copy, Default)]
 pub struct Head {
     created: u64,
-    /// zero: not in the trash
+    /// zero: not in trash
     deleted: u64,
     archived: u64,
     /// zero: none
@@ -95,7 +94,7 @@ impl Head {
         })
     }
 
-    /// What decides the length and the text of a cipher's front, but for ids and dates of fixed length.
+    /// Decides length and text of cipher's front, but for ids and dates of fixed length.
     fn shape(&self) -> (u64, u64, bool, bool, bool, u32) {
         (self.deleted, self.archived, self.folder == 0, self.favorite, self.files, self.known)
     }
@@ -113,11 +112,10 @@ impl Head {
     }
 }
 
-/// A cipher as an app sent it.
 pub struct Sent {
     head: Head,
     members: Vec<u8>,
-    /// revision the edit started from
+    /// revision that edit started from
     base: Option<u64>,
 }
 
@@ -167,7 +165,7 @@ impl Sent {
     }
 }
 
-/// Most bytes `Front::put` adds to a stored cipher.
+/// Most that `Front::put` adds to stored cipher.
 const AROUND: usize = 768;
 
 /// Where they start in `Front::text`.
@@ -176,11 +174,10 @@ const REVISION: usize = ID + 36 + r#"","revisionDate":""#.len();
 const CREATION: usize = REVISION + 24 + r#"","creationDate":""#.len();
 const FOLDER_ID: usize = CREATION + 24 + r#"","folderId":""#.len();
 
-/// What goes before the members an app sent. Most items of a vault share all of it but ids and dates, so the last
-/// one is kept, and those are written over.
+/// What goes before app's members. Most items share all but ids and dates: last one is kept, those are written over.
 struct Front<'a> {
     user: &'a User,
-    /// gathered for the first item that has some
+    /// gathered for first item that has some
     files: Option<Files<'a>>,
     head: Head,
     text: Vec<u8>,
@@ -237,7 +234,6 @@ impl<'a> Front<'a> {
     }
 }
 
-/// A list of ciphers.
 pub fn put_ciphers<'a>(out: &mut Vec<u8>, u: &User, items: impl IntoIterator<Item = (u128, &'a Item)>) {
     let mut front = Front::new(u);
     out.list(items, |out, (id, item)| front.put(out, id, item));
@@ -262,7 +258,7 @@ pub fn folders(u: &User) -> impl Iterator<Item = (u128, &Item)> {
     of_kind(u, FOLDER)
 }
 
-/// Both lists of a sync, in one pass over the items.
+/// Both lists of a sync in one pass.
 pub fn put_all(u: &User, out: &mut Vec<u8>) {
     let items = u.items.pairs();
     out.reserve(items.iter().map(|(_, item)| item.blob.len() + AROUND).sum());
@@ -282,7 +278,6 @@ pub fn find<'a>(app: &'a App, c: &Claims, id: u128, kind: u8) -> Answer<&'a Item
     app.user(c)?.items.get(id).filter(|i| i.blob.first() == Some(&kind)).ok_or(NOT_FOUND)
 }
 
-/// Rewrites what the server owns about a cipher, on whatever revision it has now.
 pub fn change(app: &mut App, c: &Claims, id: u128, f: impl FnOnce(&mut Head)) -> Answer<u64> {
     let item = find(app, c, id, CIPHER)?;
     let (base, mut blob) = (item.rev, item.blob.clone());
@@ -303,7 +298,7 @@ pub fn show_folder(app: &App, c: &Claims, id: u128, out: &mut Vec<u8>) -> Answer
     Ok(())
 }
 
-/// rev: what the change got. Apps skip news no newer than their own copy.
+/// `rev`: what change got. Apps skip news no newer than their own copy.
 pub fn told(app: &mut App, c: &Claims, topic: Topic, id: u128, rev: u64) {
     app.announce(Push::vault(c, topic, id, rev));
 }
@@ -322,7 +317,7 @@ pub fn update(app: &mut App, c: &Claims, id: u128, raw: &[u8]) -> Answer {
     let old = Head::of(&find(app, c, id, CIPHER)?.blob).ok_or(NOT_FOUND)?;
     sent.head =
         Head { folder: sent.head.folder, favorite: sent.head.favorite, known: sent.head.known, ..old };
-    // an edit that does not say what it started from cannot be checked
+    // edit that does not say what it started from cannot be checked
     let base = Some(sent.base.ok_or(STALE)?);
     let rev = app.act(c, Op::Put { id, base, blob: sent.blob() })?;
     told(app, c, Topic::CipherUpdated, id, rev);
@@ -339,7 +334,7 @@ pub enum Mark {
     Partial(u128, bool),
 }
 
-/// Whether there is room to write all of these again.
+/// To write all of these again.
 fn room_for(app: &App, c: &Claims, ids: &[u128]) -> Answer {
     let u = app.user(c)?;
     let all: usize = ids.iter().filter_map(|id| u.items.get(*id)).map(|item| item.blob.len()).sum();
@@ -382,10 +377,10 @@ pub fn erase(app: &mut App, c: &Claims, ids: &[u128]) -> Answer {
     Ok(())
 }
 
-/// Milliseconds an item stays in the trash: 30 days, as every app tells its user.
+/// ms: 30 days, as every app tells its user.
 const TRASH_LIFE: u64 = 30 * 24 * 60 * 60 * 1000;
 
-/// Deletes what has been in the trash for too long, and files that never came.
+/// Too long in trash, and files that never came.
 pub fn tidy(app: &mut App, c: &Claims) -> Answer {
     let (mut old, mut never) = (Vec::new(), Vec::new());
     for (id, item) in app.user(c)?.items.pairs() {
@@ -457,7 +452,7 @@ struct Link {
     value: usize,
 }
 
-/// Everything is read before anything is stored.
+/// All is read before anything is stored.
 pub fn import(app: &mut App, c: &Claims, raw: &[u8]) -> Answer {
     let sent: Import = serde_json::from_slice(raw).map_err(|_| UNREADABLE)?;
     let folders =

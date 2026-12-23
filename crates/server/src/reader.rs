@@ -1,8 +1,7 @@
-//! Reads users and folds their rows, in a thread with a connection of its own: neither PostgreSQL nor a large vault
-//! holds up the loop.
+//! Thread with own connection: neither PostgreSQL nor large vault holds up loop.
 //!
-//! One job at a time. Nobody writes the rows of a user who is being read, because that user is not in memory. A fold
-//! takes rows up to one that is saved, and those stay as they are. That it changes nothing is proved in `engine.rs`.
+//! One job at a time. User being read is not in memory, so nobody writes their rows. Fold takes rows up to a saved one,
+//! and those stay as they are. That it changes nothing is proved in `engine.rs`.
 
 use crate::db::{number, prepare_snapshot, snapshot};
 use crate::pg::{Pg, Row, Target};
@@ -14,43 +13,41 @@ use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-/// Whom to look for.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Who {
     Id(u128),
-    /// the user with this email address
     Address(String),
-    /// the user whose id begins like this
+    /// whose id begins like this
     Start(u64),
-    /// the user with this email address or else with this id, for one who wants to be both
+    /// who has address, else this id
     Seat(u128, String),
 }
 
 pub enum Found {
-    /// Without rows there is no such user: the engine knows that now.
+    /// Without rows there is no such user: engine knows that now.
     User(u128, Engine),
-    /// the rows cannot be read
+    /// rows cannot be read
     Broken(u128),
     Nobody,
-    /// so many bytes of rows, and no room for them
+    /// bytes of rows, no room for them
     Large(u64),
 }
 
 pub enum Job {
-    /// everyone here, with at most so many bytes of rows together
+    /// with so many bytes of rows together at most
     Find(Vec<Who>, u64),
-    /// the user's rows up to this version, which begins with `tip`
+    /// rows up to this version, which begins with `tip`
     Fold { uid: u128, version: u64, tip: Vec<u8> },
 }
 
 pub enum Done {
     Found(Vec<(Who, Found)>),
-    /// bytes of the row that took the place of all, if one did
+    /// bytes of row that replaced all, if one did
     Folded(u128, Option<u64>),
     Lost(anyhow::Error),
 }
 
-/// The loop's end.
+/// Loop's end.
 pub struct Reader {
     jobs: Sender<Job>,
     done: Receiver<Done>,
@@ -61,7 +58,7 @@ pub struct Reader {
 impl Reader {
     pub fn open(to: &Target) -> Result<Reader> {
         let mut pg = Pg::connect(to)?;
-        // what a crash takes back of a fold are the rows it was made from
+        // crash takes back a fold: rows it was made from are still there
         pg.rows("SET synchronous_commit = off")?;
         let whose = [
             ("id", "$1::uuid"),
@@ -93,7 +90,7 @@ impl Reader {
         Ok(Reader { jobs, done, bell, busy: false })
     }
 
-    /// Readable once a job is done.
+    /// Readable once job is done.
     pub fn bell(&self) -> &OwnedFd {
         &self.bell
     }
@@ -104,7 +101,7 @@ impl Reader {
 
     pub fn give(&mut self, job: Job) {
         self.busy = true;
-        // a thread that is gone has said so
+        // thread that is gone has said so
         let _ = self.jobs.send(job);
     }
 
@@ -116,13 +113,13 @@ impl Reader {
     }
 }
 
-/// The thread's end.
+/// Thread's end.
 struct Worker {
     pg: Pg,
     bell: Arc<OwnedFd>,
 }
 
-/// One user's, oldest first.
+/// Oldest first.
 type Rows = Vec<(u64, bytes::Bytes)>;
 
 impl Worker {
@@ -143,7 +140,7 @@ impl Worker {
         let _ = rustix::io::write(&self.bell, &1u64.to_ne_bytes());
     }
 
-    /// First asks for all who they are and how large, then for the rows of those there is room for.
+    /// First who they are and how large, then rows of those there is room for.
     fn find(&mut self, all: Vec<Who>, room: u64) -> Result<Vec<(Who, Found)>> {
         for who in &all {
             match who {
@@ -188,7 +185,7 @@ impl Worker {
         Ok(all.into_iter().zip(found).collect())
     }
 
-    /// Bytes of the row that now stands for all up to this version. None: the rows stay as they are.
+    /// Bytes of new row. None: rows stay as they are.
     fn fold(&mut self, uid: u128, version: u64, tip: &[u8]) -> Result<Option<u64>> {
         self.ask_rows(uid, version)?;
         self.pg.sync()?;

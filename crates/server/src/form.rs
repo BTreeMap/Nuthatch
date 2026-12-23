@@ -1,32 +1,30 @@
-//! The file in a `multipart/form-data` body, as it arrives.
+//! File in `multipart/form-data` body, as it arrives.
 
 use memchr::memmem::find;
 
-/// Longest line between parts, by RFC 2046, with the line break before it.
+/// RFC 2046: longest line between parts, with line break before it.
 const MARK: usize = 2 + 72;
-/// The apps' only header with something in it is the file's encrypted name.
+/// Its only long header: file's encrypted name.
 const HEAD: usize = 8 << 10;
 
 enum At {
-    /// the first line, which is the mark between parts
+    /// first line = mark between parts
     Start,
     Head,
     Body {
         wanted: bool,
     },
-    /// right behind a mark
     Mark,
     End,
 }
 
 pub struct Form {
     at: At,
-    /// line break, then the first line
+    /// line break, then first line
     mark: Vec<u8>,
     found: bool,
 }
 
-/// Not a form, or one without a file.
 #[derive(Debug, PartialEq)]
 pub struct Malformed;
 
@@ -35,8 +33,8 @@ impl Form {
         Form { at: At::Start, mark: b"\r\n".to_vec(), found: false }
     }
 
-    /// Moves bytes of the file from `input` to `out`, at most `room`. Returns how much of `input` is done with; the
-    /// rest has to come again, with more behind it. `last`: nothing comes behind it.
+    /// Moves file's bytes from `input` to `out`, at most `room`. Returns bytes used: rest must come again with more behind.
+    /// `last`: nothing comes behind.
     pub fn read(
         &mut self,
         input: &[u8],
@@ -52,7 +50,7 @@ impl Form {
                     Some(n) if rest.starts_with(b"--") => {
                         self.mark.extend_from_slice(&rest[..n]);
                         self.at = At::Head;
-                        // an empty head starts with the end of this line
+                        // empty head starts with end of this line
                         used += n;
                     }
                     None if rest.len() < MARK && !last => return Ok(used),
@@ -60,7 +58,7 @@ impl Form {
                 },
                 At::Head => match find(&rest[..rest.len().min(HEAD)], b"\r\n\r\n") {
                     Some(n) => {
-                        // the first field called `data`: every app names it so
+                        // every app names it so
                         let wanted = !self.found && find(&rest[..n], b"name=\"data\"").is_some();
                         self.found |= wanted;
                         self.at = At::Body { wanted };
@@ -72,7 +70,7 @@ impl Form {
                 At::Body { wanted } => {
                     let most = if wanted { room } else { rest.len() };
                     let mark = find(&rest[..rest.len().min(most + self.mark.len())], &self.mark);
-                    // the end of what is there may be the start of the mark
+                    // end of what is there may be start of mark
                     let n = mark.unwrap_or((rest.len() + 1).saturating_sub(self.mark.len()).min(most));
                     if wanted {
                         out.extend_from_slice(&rest[..n]);
@@ -105,7 +103,7 @@ impl Form {
 mod tests {
     use super::*;
 
-    /// Feeds a body in pieces of `step` bytes, as the loop does, and takes the file out in `room`s.
+    /// In pieces of `step` bytes, as loop does.
     fn read(body: &[u8], step: usize, room: usize) -> Result<Vec<u8>, Malformed> {
         let (mut form, mut input, mut all, mut fed) = (Form::new(), Vec::new(), Vec::new(), 0);
         loop {
@@ -147,7 +145,7 @@ mod tests {
 
     #[test]
     fn a_file_comes_out_whole_however_it_arrives() {
-        // almost marks, inside and at the end
+        // almost marks, inside and at end
         let file = b"\r\n----x\r\n----x8\r\n\r\n----\r\n--\r".repeat(9);
         for (parts, end) in [
             (vec![("data", &file[..])], "\r\n"),

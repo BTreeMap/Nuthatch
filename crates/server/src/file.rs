@@ -1,7 +1,6 @@
-//! Attachments: the log's entry for each, and what the apps are told. Their contents are in `parts.rs`.
+//! Attachments: entry in log, and what apps are told. Contents are in `parts.rs`.
 //!
-//! An app first says what it will send, and keeps the answer as its copy of the item. So that is when the item
-//! changes; that the contents have come changes only the file's own entry.
+//! App keeps answer to its announcement as its copy of item, so item changes there. End of upload changes only entry.
 
 use crate::app::{Answer, App, NOT_FOUND, Refusal, UNREADABLE};
 use crate::hub::Topic;
@@ -15,13 +14,13 @@ use nuthatch_core::token::{SEALED, link, open_link};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-/// What the phone apps allow, and what encryption adds.
+/// What phone apps allow, plus encryption.
 pub const LARGEST: usize = (100 << 20) + (64 << 10);
-/// Of one account, as Bitwarden Premium has it.
+/// Per account, as Bitwarden Premium.
 const STORAGE: u64 = 5 << 30;
-/// Milliseconds a link opens a file. Apps follow it at once.
+/// ms. Apps follow link at once.
 const LINK_LIFE: u64 = 5 * 60 * 1000;
-/// Milliseconds after which an upload that did not finish is dropped.
+/// ms
 const UPLOAD_LIFE: u64 = 24 * 60 * 60 * 1000;
 
 pub const TOO_LARGE: Refusal = Refusal(400, "This file is too large. An attachment can have up to 100 MB.");
@@ -34,10 +33,9 @@ const UNFINISHED: Refusal = Refusal(
     "The upload of this file has not finished. If it was interrupted, delete the file and add it again.",
 );
 
-/// Stored little-endian in this order after the kind. `"fileName":…,"key":…` follow.
+/// Little-endian in this order after kind, then `"fileName":…,"key":…`.
 #[derive(Clone, Copy)]
 struct Entry {
-    /// the item it is attached to
     cipher: u128,
     /// announced, then counted
     size: u64,
@@ -84,7 +82,6 @@ fn put(out: &mut Vec<u8>, id: u128, item: &Item, url: &str) {
     out.push(b'}');
 }
 
-/// A user's files, by item.
 pub struct Files<'a>(Vec<(u128, u64, u128, &'a Item)>);
 
 impl<'a> Files<'a> {
@@ -102,14 +99,13 @@ impl<'a> Files<'a> {
 
     pub fn put(&self, out: &mut Vec<u8>, cipher: u128) {
         out.list(self.on(cipher), |out, (_, _, id, item)| {
-            // where apps ask for the link. None follows this one, but Android hides an attachment without
+            // where apps ask for link. None follows this one, but Android hides attachment without
             let url = format!("/api/ciphers/{}/attachment/{}", uuid_text(cipher), uuid_text(*id));
             put(out, *id, item, &url);
         });
     }
 }
 
-/// Whether the contents of this file are to stay.
 pub fn is_whole(u: &User, file: u128) -> bool {
     u.items.get(file).and_then(Entry::of).is_some_and(|entry| entry.whole)
 }
@@ -125,12 +121,12 @@ struct Sent<'a> {
     file_name: &'a RawValue,
     #[serde(borrow)]
     key: Option<&'a RawValue>,
-    /// a number, or on Android one in quotes
+    /// number, on Android in quotes
     #[serde(borrow)]
     file_size: &'a RawValue,
 }
 
-/// Enters a file whose contents are still to come.
+/// Contents are still to come.
 pub fn add(app: &mut App, c: &Claims, cipher: u128, raw: &[u8]) -> Answer<u128> {
     let sent: Sent = serde_json::from_slice(raw).map_err(|_| UNREADABLE)?;
     let size = sent.file_size.get().trim_matches('"').parse().map_err(|_| UNREADABLE)?;
@@ -152,10 +148,9 @@ pub fn add(app: &mut App, c: &Claims, cipher: u128, raw: &[u8]) -> Answer<u128> 
     Ok(id)
 }
 
-/// What an app needs to send the contents.
 pub fn show_new(app: &App, c: &Claims, cipher: u128, file: u128, out: &mut Vec<u8>) -> Answer {
     out.raw(r#"{"object":"attachment-fileUpload","attachmentId":"#).id(file);
-    // straight to this server: the apps then ignore the address
+    // straight to this server: apps then ignore address
     out.raw(r#","fileUploadType":0,"url":"#).text(&app.site.origin);
     out.raw(r#","cipherMiniResponse":null,"cipherResponse":"#);
     vault::show(app, c, cipher, out)?;
@@ -163,12 +158,10 @@ pub fn show_new(app: &App, c: &Claims, cipher: u128, file: u128, out: &mut Vec<u
     Ok(())
 }
 
-/// Whether contents for this file are awaited.
 pub fn awaited(app: &App, c: &Claims, cipher: u128, file: u128) -> Answer {
     if entry(app, c, cipher, file)?.whole { Err(UNREADABLE) } else { Ok(()) }
 }
 
-/// All of it has come.
 pub fn finish(app: &mut App, c: &Claims, cipher: u128, file: u128, size: u64) -> Answer {
     let whole = Entry { size, whole: true, ..entry(app, c, cipher, file)? };
     let item = find(app, c, file, FILE)?;
@@ -189,7 +182,6 @@ pub fn show(app: &App, c: &Claims, cipher: u128, file: u128, out: &mut Vec<u8>) 
     Ok(())
 }
 
-/// The file a link opens, and its size.
 pub fn follow(app: &App, text: &str) -> Answer<(Name, u64)> {
     let (owner, file, _) = unb64_exact::<SEALED>(text.as_bytes())
         .and_then(|bytes| open_link(&app.keys.link, &bytes))
@@ -216,13 +208,12 @@ pub fn remove(app: &mut App, c: &Claims, cipher: u128, file: u128) -> Answer {
     Ok(())
 }
 
-/// Before an item goes.
 pub fn cut_all(app: &mut App, c: &Claims, cipher: u128) -> Answer {
     let files: Vec<u128> = Files::of(app.user(c)?).on(cipher).iter().map(|f| f.2).collect();
     files.into_iter().try_for_each(|file| cut(app, c, file))
 }
 
-/// The item of a file that will not come any more.
+/// Its item, if file will not come any more.
 pub fn abandoned(item: &Item, now: u64) -> Option<u128> {
     Entry::of(item).filter(|e| !e.whole && item.rev + UPLOAD_LIFE < now).map(|e| e.cipher)
 }

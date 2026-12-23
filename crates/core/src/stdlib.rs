@@ -1,4 +1,4 @@
-//! Trusted: what std calls mean, where `vstd` does not say. Each is one line of std and has a test.
+//! Trusted: what std calls mean, where `vstd` does not say. Each is one line of std, with a test.
 
 use std::collections::HashMap;
 use vstd::bytes::*;
@@ -18,7 +18,7 @@ pub assume_specification[ u128::to_le_bytes ](x: u128) -> (b: [u8; 16])
         b@ == spec_u128_to_le_bytes(x),
 ;
 
-/// Every entry once, in no order.
+/// Each once, in no order.
 #[verifier::external_body]
 pub fn entries<V>(m: &HashMap<u128, V>) -> (out: Vec<(u128, &V)>)
     ensures
@@ -29,7 +29,7 @@ pub fn entries<V>(m: &HashMap<u128, V>) -> (out: Vec<(u128, &V)>)
     m.iter().map(|(k, v)| (*k, v)).collect()
 }
 
-/// `p` says for the proofs what `f` computes.
+/// `p` says for proofs what `f` computes.
 #[verifier::external_body]
 pub fn all<V, F: Fn(u128, &V) -> bool>(m: &HashMap<u128, V>, f: F, Ghost(p): Ghost<spec_fn(u128, V) -> bool>) -> (r: bool)
     requires
@@ -58,7 +58,7 @@ pub fn retain<V, F: Fn(&V) -> bool>(mut m: HashMap<u128, V>, f: F, Ghost(p): Gho
     m
 }
 
-// Proved: `==` on bytes, which `vstd` specifies element by element, is equality.
+// Proved: `==` on bytes, which `vstd` specifies by element, is equality.
 
 pub broadcast proof fn same_vec(a: &Vec<u8>, b: &Vec<u8>)
     ensures
@@ -83,7 +83,7 @@ pub broadcast group group_bytes_eq {
     same_slice,
 }
 
-} // verus!
+}
 
 #[cfg(test)]
 mod tests {

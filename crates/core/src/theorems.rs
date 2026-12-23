@@ -1,5 +1,4 @@
-//! What must hold of the model, whatever anyone sends. `scripts/check.sh` removes the rule
-//! behind each one and expects the proof to fail.
+//! What must hold of model, whatever anyone sends. `scripts/check.sh` removes rule behind each and expects proof to fail.
 
 use crate::model::*;
 use vstd::prelude::*;
@@ -199,7 +198,7 @@ proof fn revoked_forever(s: State, c: Claims, rs: Seq<(Req, u64)>, op: Op, now: 
     requires
         s.contains_key(c.uid),
         c.epoch < s[c.uid].epoch,
-        // the account was not deleted and made again
+        // account was not deleted and made again
         forall|i: int| 0 <= i < rs.len() ==> !((#[trigger] rs[i]).0 is Join),
     ensures
         step(run(s, rs), Req::Authed { claims: c, op }, now).1 == Resp::Denied,
@@ -357,4 +356,4 @@ proof fn asks_bounded(u: User, r: Req, now: u64)
     }
 }
 
-} // verus!
+}

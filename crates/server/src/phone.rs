@@ -1,9 +1,6 @@
-//! Live updates for phones. Apple and Google deliver to Bitwarden's apps only what Bitwarden sends, so this goes
-//! through Bitwarden's relay for self-hosted servers. The relay gets ids, times, what kind of thing changed, and from
-//! each phone the address that Apple or Google gave it. It keeps those addresses; this server does not.
-//!
-//! A thread of its own does the talking, and nothing waits for it: whatever becomes of the relay, requests are answered
-//! as if it were not there. A phone that misses something finds it at its next sync.
+//! Apple and Google deliver to Bitwarden's apps only what Bitwarden sends: goes through its relay.
+//! Relay gets ids, times, kind of change, and phones' addresses, which it keeps and this server does not.
+//! Loop never waits for it: thread of its own, work it cannot take is dropped.
 
 use crate::hub::{Push, Topic};
 use crate::json::Put;
@@ -14,17 +11,17 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
-/// Between two calls about one user's vault. What happens meanwhile becomes one.
+/// Between calls about one vault. News meanwhile becomes one.
 const PAUSE: Duration = Duration::from_secs(5);
-/// After a failure, doubled each time.
+/// Doubled after each failure.
 const RETRY: Duration = Duration::from_secs(5);
 const LONGEST: Duration = Duration::from_secs(60 * 60);
-/// How long a request to sign in is worth telling.
+/// Sign-in request older than this is not worth telling.
 const STALE: Duration = Duration::from_secs(5 * 60);
-/// More than ever waits. What does not fit is dropped.
+/// Full: dropped.
 const QUEUE: usize = 1024;
 
-/// What Bitwarden gives to whoever runs a server, at bitwarden.com/host.
+/// From bitwarden.com/host.
 pub struct Account {
     pub id: String,
     pub key: String,
@@ -32,11 +29,11 @@ pub struct Account {
     pub identity: String,
 }
 
-/// What a device is to the relay: one app can hold several accounts of one server.
+/// One app can hold several accounts of one server.
 type Phone = (u128, u128);
 
 enum Job {
-    /// `Device::type`, and the address of the phone
+    /// `Device::type`, phone's address
     Register(Phone, u8, String),
     Forget(Phone),
     Tell(News),
@@ -107,16 +104,16 @@ impl News {
     }
 }
 
-/// The relay's name for a device: the same every time, so nothing has to be kept.
+/// Relay's name for device. Same every time: nothing to keep.
 fn name((uid, dev): Phone) -> String {
     let h = hash(&[&b"phone"[..], &uid.to_be_bytes(), &dev.to_be_bytes()].concat());
     uuid_text(u128::from_be_bytes(*h.first_chunk().expect("a hash is longer")))
 }
 
 enum Fault {
-    /// the relay is away or busy
+    /// relay is away or busy
     Later(String),
-    /// it does not want this
+    /// relay does not want this
     Never(String),
 }
 
@@ -129,19 +126,19 @@ struct Granted {
 struct Relay {
     account: Account,
     agent: ureq::Agent,
-    /// what the relay admits us with, and until when
+    /// until when
     token: Option<(String, Instant)>,
-    /// phones to register with their address, or to forget
+    /// to register with address, or to forget
     phones: HashMap<Phone, Option<(u8, String)>>,
-    /// news about each vault, and when the last was sent
+    /// news about each vault, and when last was sent
     vaults: HashMap<u128, News>,
     sent: HashMap<u128, Instant>,
-    /// news that cannot be merged, and when it came
+    /// cannot be merged; when it came
     alone: Vec<(Instant, News)>,
-    /// after a failure nothing is asked before this moment
+    /// after failure nothing is asked before
     rest: Instant,
     delay: Duration,
-    /// None before the first answer
+    /// None: no answer yet
     works: Option<bool>,
 }
 
@@ -169,7 +166,7 @@ impl Relay {
     }
 
     fn run(mut self, jobs: &Receiver<Job>) {
-        // tells whoever runs the server right away whether id and key are good
+        // operator sees right away whether id and key are good
         let first = self.admission(false).map(drop);
         self.judge(first);
         loop {
@@ -201,7 +198,6 @@ impl Relay {
         }
     }
 
-    /// When there is something to do next.
     fn due(&self) -> Option<Instant> {
         let vault = |uid: &u128| self.sent.get(uid).map_or(self.rest, |sent| *sent + PAUSE);
         let vaults = self.vaults.keys().map(vault).min();
@@ -209,12 +205,11 @@ impl Relay {
         vaults.into_iter().chain(others).min().map(|due| due.max(self.rest))
     }
 
-    /// Makes one call that is due.
     fn step(&mut self) {
         let now = Instant::now();
         self.alone.retain(|(came, _)| now.duration_since(*came) < STALE);
         self.sent.retain(|_, sent| now.duration_since(*sent) < PAUSE);
-        // a phone is registered before it is told anything
+        // phone is registered before it is told anything
         if let Some((phone, address)) = self.phones.iter().next().map(|(k, v)| (*k, v.clone())) {
             let result = match address {
                 Some((kind, address)) => self.call("register", &self.registration(phone, kind, &address)),
@@ -250,7 +245,7 @@ impl Relay {
         out
     }
 
-    /// Says once when the relay stops working, and once when it works again. True: this call is done with.
+    /// Says once when relay fails, once when it works again. True: call is done with.
     fn judge(&mut self, result: Result<(), Fault>) -> bool {
         let (done, fault) = match result {
             Ok(()) => (true, None),
@@ -300,7 +295,6 @@ impl Relay {
         unreachable!("the second answer is returned")
     }
 
-    /// The token calls are made with, a new one if need be.
     fn admission(&mut self, fresh: bool) -> Result<String, Fault> {
         if let Some((token, until)) = &self.token
             && !fresh
@@ -331,7 +325,7 @@ impl Relay {
             .map_err(|e| fault(e.to_string()))?;
         let granted: Granted =
             serde_json::from_slice(&body).map_err(|_| fault(format!("answered {}", answer.status())))?;
-        // well before the end: clocks differ
+        // well before end: clocks differ
         let until = Instant::now() + Duration::from_secs(granted.expires_in.min(86_400) / 2);
         self.token = Some((granted.access_token.clone(), until));
         Ok(granted.access_token)

@@ -1,4 +1,4 @@
-// The account page: invitations, passkeys, deletion.
+// Account page: invitations, passkeys, deletion.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ORIGIN, path } from "./world.mjs";
@@ -18,7 +18,7 @@ test("an account from invitation to deletion", (t) => path(t, async (w) => {
   await note("This invitation link is incomplete or has expired.");
   w.expect("403 POST /api/join/options");
 
-  // a provider that cannot hold a key, and a person who changes their mind, leave the invitation as it was
+  // provider without PRF, and cancelled prompt, leave invitation usable
   const link = w.invite("joe@example.org");
   for (const [options, says] of [
     [{ hasPrf: false }, "does not support the WebAuthn PRF extension"], [{ isUserVerified: false }, "The passkey prompt was closed or timed out."],
@@ -38,12 +38,12 @@ test("an account from invitation to deletion", (t) => path(t, async (w) => {
   await note("There is already an account with this email address.");
   w.expect("403 POST /api/join/options");
 
-  // the login screen of every app offers single sign-on
+  // every app's login screen offers single sign-on
   await page.goto("about:blank");
   await page.goto(`${ORIGIN}/#/sso?clientId=browser`);
   await note("This server does not support single sign-on.");
 
-  // a second passkey, from another provider
+  // from another provider
   await joe.signInToPage();
   await phone.present(false);
   const key = await joe.provider({ transport: "usb" });
@@ -55,7 +55,7 @@ test("an account from invitation to deletion", (t) => path(t, async (w) => {
   await passkeys.nth(1).waitFor();
   assert.match((await passkeys.allInnerTexts()).join(), /First passkey.*Security key/s);
 
-  // either one opens the vault in the extension
+  // either one opens vault
   await joe.chooseServer();
   await joe.signIn();
   await joe.add("Note", "Wifi");
@@ -64,14 +64,14 @@ test("an account from invitation to deletion", (t) => path(t, async (w) => {
   await joe.signIn();
   await joe.lists(["Wifi"]);
 
-  // removing one signs out every device at once; the other still opens everything
+  // signs out every device at once; other passkey still opens everything
   await joe.signInToPage();
   await joe.restarts(async () => {
     await joe.press("Remove First passkey");
     await joe.press("Remove");
     await note("all your devices are signed out.");
   });
-  // a dropped request is sent again
+  // dropped request is sent again
   await page.route("**/api/devices", (r) => r.abort(), { times: 1 });
   await joe.signInToPage();
   assert.equal(await passkeys.count(), 1);
@@ -80,7 +80,7 @@ test("an account from invitation to deletion", (t) => path(t, async (w) => {
   await joe.signIn();
   await joe.lists(["Wifi"]);
 
-  // gone means gone, and the address is free again
+  // address is free again
   await joe.signInToPage();
   await joe.restarts(async () => {
     await joe.press("Delete account");

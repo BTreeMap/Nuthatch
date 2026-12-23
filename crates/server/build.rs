@@ -5,7 +5,7 @@ use std::{env, fs};
 
 fn files(dir: &Path, found: &mut Vec<PathBuf>) {
     let entries = fs::read_dir(dir)
-        .unwrap_or_else(|_| panic!("build the page first: cd web && npm ci && npm run build"));
+        .unwrap_or_else(|_| panic!("build the page first: cd frontend && npm ci && npm run build"));
     for entry in entries {
         let path = entry.expect("a readable directory").path();
         if path.is_dir() { files(&path, found) } else { found.push(path) }
@@ -13,7 +13,7 @@ fn files(dir: &Path, found: &mut Vec<PathBuf>) {
 }
 
 fn main() {
-    let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/dist");
+    let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontend/dist");
     println!("cargo:rerun-if-changed={}", dist.display());
     let mut found = Vec::new();
     files(&dist, &mut found);

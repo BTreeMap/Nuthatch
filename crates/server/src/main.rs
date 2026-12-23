@@ -87,7 +87,7 @@ fn site() -> Result<Site> {
     let origin = var("NUTHATCH_ORIGIN")?;
     let origin = origin.trim_end_matches('/').to_owned();
     let host = origin.split_once("://").filter(|(scheme, rest)| {
-        // browsers offer passkeys on https, and on localhost for trying things out
+        // browsers offer passkeys on https and localhost only
         let local = *rest == "localhost" || rest.starts_with("localhost:");
         (*scheme == "https" || *scheme == "http" && local)
             && !rest.is_empty()
@@ -102,7 +102,6 @@ fn site() -> Result<Site> {
     Ok(Site { origin, rp_id })
 }
 
-/// Megabytes of memory the server may use.
 fn limit() -> Result<usize> {
     let Ok(limit) = var("NUTHATCH_MEMORY") else { return Ok(memory::USUAL) };
     let limit = limit.parse().ok().filter(|mb| (memory::FEWEST..=1 << 20).contains(mb));
@@ -111,7 +110,7 @@ fn limit() -> Result<usize> {
     })
 }
 
-/// None: the apps show a globe for every website.
+/// None: globe for every website.
 fn icons() -> Result<Option<String>> {
     let Ok(service) = var("NUTHATCH_ICONS") else { return Ok(Some(icon::SERVICE.to_owned())) };
     if service == "off" {
@@ -125,7 +124,7 @@ fn icons() -> Result<Option<String>> {
     Ok(Some(service.to_owned()))
 }
 
-/// None: phones look for changes by themselves.
+/// None: phones look for changes themselves.
 fn push() -> Result<Option<phone::Account>> {
     let (id, key) = match (var("NUTHATCH_PUSH_ID"), var("NUTHATCH_PUSH_KEY")) {
         (Err(_), Err(_)) => return Ok(None),
@@ -134,7 +133,7 @@ fn push() -> Result<Option<phone::Account>> {
     if text::parse_uuid(&id).is_none() {
         bail!("NUTHATCH_PUSH_ID must be an installation ID from https://bitwarden.com/host");
     }
-    // the key goes there
+    // key goes there
     let url = |name: &str, default: &str| {
         let url = var(name).unwrap_or_else(|_| default.to_owned()).trim_end_matches('/').to_owned();
         if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1:") {
@@ -163,7 +162,7 @@ fn serve() -> Result<()> {
     let store = store::Store::open(&database)?;
     let listener = match var("NUTHATCH_LISTEN") {
         Ok(listen) => TcpListener::bind(&listen).with_context(|| format!("cannot listen on {listen}"))?,
-        // [::] takes IPv4 too, except on hosts without IPv6
+        // [::] takes IPv4 too, but fails on host without IPv6
         Err(_) => TcpListener::bind(
             &[(Ipv6Addr::UNSPECIFIED, 8080).into(), (Ipv4Addr::UNSPECIFIED, 8080).into()][..],
         )

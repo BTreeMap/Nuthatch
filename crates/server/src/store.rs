@@ -1,7 +1,6 @@
-//! The session with PostgreSQL: three connections, opened together and lost together.
+//! Three connections, opened together and lost together.
 //!
-//! When it is lost, so is the lock, and another server may have written since. So the next session starts from the
-//! rows, as the first did.
+//! Lost session = lost lock: other server may have written since, so next one starts from rows.
 
 use crate::db::Db;
 use crate::parts::Parts;
@@ -14,12 +13,12 @@ pub struct Store {
     pub log: Db,
     pub reader: Reader,
     pub parts: Parts,
-    /// how many there were at the start
+    /// at start
     pub accounts: u64,
 }
 
 impl Store {
-    /// Connects, however long PostgreSQL takes to start.
+    /// However long PostgreSQL takes to start.
     pub fn open(to: &Target) -> Result<Store> {
         let mut said = false;
         loop {
@@ -37,7 +36,7 @@ impl Store {
     }
 
     fn attempt(to: &Target) -> Result<Store> {
-        // first the lock
+        // lock first
         let (log, accounts) = Db::open(to)?;
         Ok(Store { log, reader: Reader::open(to)?, parts: Parts::open(to)?, accounts })
     }
