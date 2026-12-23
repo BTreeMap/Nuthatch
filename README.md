@@ -6,8 +6,8 @@ An unofficial, self-hosted server for the Bitwarden apps. You sign in with a pas
 
 <p>
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/dark.webp">
-  <img src="docs/light.webp" width="820" alt="Two screens of the account page: a vault with favorites and all items, and one item with its password hidden, its one-time code and its notes">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screens-dark.webp">
+  <img src="docs/screens-light.webp" width="820" alt="Two screens of the account page: a vault with favorites and all items, and one item with its password hidden, its one-time code and its notes">
 </picture>
 </p>
 
@@ -80,7 +80,7 @@ If you run the server, also back up its database. It has every account and the a
 docker compose exec -T postgres pg_dump -U nuthatch -Fc nuthatch > nuthatch.dump
 ```
 
-[Running Nuthatch](docs/running.md) shows how to restore it, and covers upgrades, push to phones, website icons and every setting.
+The [operations guide](docs/operations.md) shows how to restore it, and covers upgrades, push to phones, website icons and every setting.
 
 ## What it doesn't do
 
