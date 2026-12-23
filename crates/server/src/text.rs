@@ -1,4 +1,4 @@
-//! Ids, dates and base64 as the apps write them.
+//! As apps write them.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -18,7 +18,7 @@ pub fn unb64(text: &str) -> Option<Vec<u8>> {
     URL_SAFE_NO_PAD.decode(text.trim_end_matches('=')).ok()
 }
 
-/// Decodes into a fixed array; other lengths are refused.
+/// Other length: refused.
 pub fn unb64_exact<const N: usize>(text: &[u8]) -> Option<[u8; N]> {
     let mut b = [0; N];
     (text.len() == (N * 4).div_ceil(3) && URL_SAFE_NO_PAD.decode_slice(text, &mut b).ok()? == N).then_some(b)
@@ -75,7 +75,7 @@ pub fn parse_uuid(text: &str) -> Option<u128> {
 /// `2026-12-21T21:11:00.123Z`
 pub fn date(ms: u64) -> [u8; 24] {
     let (days, rest) = (ms / 86_400_000, ms % 86_400_000);
-    // civil date from days since 1970, by 400-year eras starting in March
+    // civil date from days since 1970, by 400-year eras that start in March
     let z = days + 719_468;
     let (era, doe) = (z / 146_097, z % 146_097);
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
@@ -102,7 +102,7 @@ pub fn date(ms: u64) -> [u8; 24] {
     out
 }
 
-/// RFC 3339 in UTC, any number of fraction digits, cut to milliseconds.
+/// RFC 3339 in UTC, any number of fraction digits, cut to ms.
 pub fn parse_date(text: &str) -> Option<u64> {
     let b = text.as_bytes();
     let num = |at: usize, len: usize| -> Option<u64> {

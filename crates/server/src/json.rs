@@ -1,10 +1,9 @@
-//! JSON without trees: raw members in, bytes out.
+//! No trees: raw members in, bytes out.
 
 use crate::text::{date, uuid};
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
-/// Members of an object in order, values untouched.
 pub struct Members<'a>(pub Vec<(&'a str, &'a RawValue)>);
 
 impl<'de: 'a, 'a> Deserialize<'de> for Members<'a> {
@@ -31,7 +30,7 @@ impl<'de: 'a, 'a> Deserialize<'de> for Members<'a> {
 
 pub trait Put {
     fn raw(&mut self, s: &str) -> &mut Self;
-    /// a string, escaped
+    /// escaped
     fn text(&mut self, s: &str) -> &mut Self;
     fn id(&mut self, id: u128) -> &mut Self;
     fn date(&mut self, ms: u64) -> &mut Self;

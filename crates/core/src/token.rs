@@ -1,6 +1,6 @@
-//! Statements this server signs for itself: access tokens, challenges, invitations, links to files.
+//! What server signs for itself: access tokens, challenges, invitations, links to files.
 //!
-//! One fixed layout, 57 bytes and a 32-byte tag, so checking one is a MAC and no parsing.
+//! Fixed layout, 57 bytes and 32-byte tag: checking is one MAC, no parsing.
 
 #[cfg(verus_keep_ghost)]
 use crate::crypto::tag_of;
@@ -66,7 +66,7 @@ fn seal(key: &Key, f: Fields) -> (out: Vec<u8>)
     out
 }
 
-/// Opens exactly what `seal` made with this key.
+/// Exactly what `seal` made with this key.
 fn open(key: &Key, bytes: &[u8]) -> (r: Option<Fields>)
     ensures
         match r {
@@ -121,7 +121,7 @@ spec fn access_fields(c: Claims) -> Fields {
     }
 }
 
-/// what an access token is made of; nothing else opens as one
+/// nothing else opens as access token
 pub closed spec fn access_bytes(key: Seq<u8>, c: Claims) -> Seq<u8> {
     sealed(key, access_fields(c))
 }
@@ -161,7 +161,7 @@ pub closed spec fn challenge_bytes(key: Seq<u8>, nonce: u128, who: u128, issued:
     sealed(key, Fields { kind: CHALLENGE, a: nonce, b: who, x: issued, y: 0, z: 0 })
 }
 
-/// who: the account a new passkey is for, zero when signing in
+/// `who`: account a new passkey is for, zero for sign-in
 pub fn challenge(key: &Key, nonce: u128, who: u128, issued: u64) -> (out: Vec<u8>)
     ensures
         out@ == challenge_bytes(key@, nonce, who, issued),
@@ -169,7 +169,7 @@ pub fn challenge(key: &Key, nonce: u128, who: u128, issued: u64) -> (out: Vec<u8
     seal(key, Fields { kind: CHALLENGE, a: nonce, b: who, x: issued, y: 0, z: 0 })
 }
 
-/// Issue time of a challenge this server made for `who`.
+/// Issue time, if this server made it for `who`.
 pub fn open_challenge(key: &Key, bytes: &[u8], who: u128) -> (issued: Option<u64>)
     ensures
         issued is Some ==> exists|nonce: u128| bytes@ == #[trigger] challenge_bytes(key@, nonce, who, issued->0),
@@ -192,7 +192,7 @@ pub closed spec fn invitation_bytes(key: Seq<u8>, uid: u128, email: u128, until:
     sealed(key, Fields { kind: INVITATION, a: uid, b: email, x: 0, y: until, z: 0 })
 }
 
-/// email: a hash of the address, which goes along in the clear
+/// `email`: hash of address, which goes along in clear
 pub fn invitation(key: &Key, uid: u128, email: u128, until: u64) -> (out: Vec<u8>)
     ensures
         out@ == invitation_bytes(key@, uid, email, until),
@@ -200,7 +200,7 @@ pub fn invitation(key: &Key, uid: u128, email: u128, until: u64) -> (out: Vec<u8
     seal(key, Fields { kind: INVITATION, a: uid, b: email, x: 0, y: until, z: 0 })
 }
 
-/// The account an invitation makes, for whom, and until when.
+/// (account, hash of address, end)
 pub fn open_invitation(key: &Key, bytes: &[u8]) -> (r: Option<(u128, u128, u64)>)
     ensures
         match r {
@@ -218,7 +218,7 @@ pub closed spec fn link_bytes(key: Seq<u8>, uid: u128, file: u128, until: u64) -
     sealed(key, Fields { kind: LINK, a: uid, b: file, x: 0, y: until, z: 0 })
 }
 
-/// Lets whoever holds it read one file: apps ask for it signed in, and follow it without their token.
+/// For one file: apps ask for it signed in, follow it without token.
 pub fn link(key: &Key, uid: u128, file: u128, until: u64) -> (out: Vec<u8>)
     ensures
         out@ == link_bytes(key@, uid, file, until),
@@ -226,7 +226,7 @@ pub fn link(key: &Key, uid: u128, file: u128, until: u64) -> (out: Vec<u8>)
     seal(key, Fields { kind: LINK, a: uid, b: file, x: 0, y: until, z: 0 })
 }
 
-/// Whose file, which, and until when.
+/// (user, file, end)
 pub fn open_link(key: &Key, bytes: &[u8]) -> (r: Option<(u128, u128, u64)>)
     ensures
         match r {
@@ -240,4 +240,4 @@ pub fn open_link(key: &Key, bytes: &[u8]) -> (r: Option<(u128, u128, u64)>)
     }
 }
 
-} // verus!
+}

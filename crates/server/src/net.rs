@@ -1,13 +1,10 @@
-//! The loop: one thread, every connection, one save at a time.
+//! One thread, every connection, one save at a time.
 //!
-//! A turn reads what the kernel has, runs every whole request and sends the answers. Changes are saved in the
-//! background: what comes in during one save shares the next. An answer that shows a change waits until that is
-//! saved, so none shows what a power cut could undo. Files go through another database connection, a chunk at a time.
+//! Turn reads what kernel has, runs every whole request, sends answers. Changes made during a save share next one.
+//! Answer that shows a change waits until it is saved, so none shows what a power cut could take back.
 //!
-//! PostgreSQL has the truth, and memory holds copies. A request for a user who is not in memory waits in its
-//! connection's input buffer until another thread has read them, and one that needs much memory until there is room.
-//! If a save fails, its users leave memory and are read again. Then the rows say which answers are true; the others
-//! become errors. While there is no database, nobody is in memory: another server may be the one that writes.
+//! Lost session: users leave memory, requests wait, answers to unsaved changes become errors.
+//! Meanwhile other server may be the one that writes.
 
 mod conn;
 mod copies;
@@ -45,26 +42,26 @@ const DATABASE: u64 = u64::MAX - 1;
 const PARTS: u64 = u64::MAX - 2;
 const READER: u64 = u64::MAX - 3;
 const OPENED: u64 = u64::MAX - 4;
-/// Nobody is at the other end any more.
+/// Nobody is at other end.
 const GONE: epoll::EventFlags = epoll::EventFlags::HUP.union(epoll::EventFlags::ERR);
 const MAX_CONNECTIONS: usize = 4096;
-/// An input buffer grown past this by one large request is given back.
+/// Input buffer grown past this is given back.
 const KEEP: usize = 16 << 10;
-/// Bytes of answers after which a connection's other requests wait until those are sent.
+/// Bytes of answers: connection's other requests wait until those are sent.
 const ENOUGH: usize = 64 << 10;
-/// Largest output buffer worth keeping for the next answer.
+/// Largest output buffer worth keeping.
 const SPARE: usize = 8 << 20;
 
 /// seconds
 const SWEEP: u64 = 5;
 const IDLE: u64 = 120;
-/// from the first byte of a request to its last
+/// first byte of request to last
 const REQUEST: u64 = 300;
-/// for a request that lacks something, and for an answer that shows an unsaved change
+/// for request that lacks something, and for answer that shows unsaved change
 const PATIENCE: u64 = 10;
-/// nanoseconds between looks at handshakes that wait for an answer
+/// ns between looks at handshakes that wait
 const GREET: i64 = 250_000_000;
-/// SignalR clients hang up after 30 seconds of silence
+/// SignalR clients hang up after 30 s of silence
 const PING: u64 = 15;
 
 const UNCERTAIN: Refusal = Refusal(
@@ -75,62 +72,60 @@ const UNCERTAIN: Refusal = Refusal(
 pub struct Loop {
     app: App,
     target: Arc<Target>,
-    /// none while the session is lost
+    /// none: session is lost
     store: Option<Store>,
-    /// another session on its way, and what tells of it
+    /// next session, and what tells of it
     opening: Option<(UnixStream, JoinHandle<Result<Store>>)>,
-    /// the sockets of the store are to take more
+    /// sockets have more to take
     writing: [bool; 2],
     poll: OwnedFd,
     listener: TcpListener,
-    /// more connections are welcome
     listening: bool,
-    /// the kernel has no descriptors left
+    /// no descriptors left
     short: bool,
     conns: Vec<Option<Conn>>,
     free: Vec<usize>,
     open: usize,
     accepted: u64,
-    /// connections with something to send
+    /// have something to send
     ready: Vec<usize>,
-    /// connections whose answer waits for a save
+    /// answer waits for a save
     held: Vec<usize>,
-    /// sockets whose handshake waits for an answer
+    /// handshake waits for answer
     asking: Vec<usize>,
-    /// live updates, and what must be saved before each
+    /// with what must be saved before each
     news: Vec<(Option<Shown>, Push)>,
-    /// files that are being uploaded: only one connection at a time may send one
+    /// being uploaded: one connection per file
     coming: HashSet<Name>,
-    /// contents to delete, and what must be saved before each
+    /// contents to delete, with what must be saved before each
     erased: Vec<(Option<Shown>, u128, Option<u128>)>,
 
     wanted: Wanted,
-    /// the reader's last job was to look for users
+    /// reader's last job was to look for users
     looks: bool,
-    /// users whose rows may be worth folding
+    /// rows may be worth folding
     folds: HashSet<u128>,
     folding: Option<Folding>,
-    /// users whose files were compared with what is stored, in this session
+    /// files were compared with what is stored, in this session
     checked: HashSet<u128>,
 
-    /// more than half of the memory is in use, or was and a third still is
+    /// over half of memory in use, or was and a third still is
     scarce: bool,
-    /// what the connections take
+    /// what connections take
     charged: usize,
-    /// what the reader's job takes beyond `READING`
+    /// what reader's job takes beyond `READING`
     lent: usize,
-    /// connections whose request waits for room, and those whose request waits for a fold
+    /// request waits for room, or for fold
     cramped: VecDeque<usize>,
     piled: Vec<usize>,
-    /// One output buffer for whoever answers next. A sync fills hundreds of kilobytes: growing a new
-    /// buffer to that size, page by page, costs more than filling it.
+    /// Output buffer for whoever answers next: growing one to size of a sync costs more than filling it.
     spare: Vec<u8>,
 
     start: Instant,
-    /// seconds since then, read once per turn
+    /// seconds, read once per turn
     time: u64,
     swept: u64,
-    /// drop users at random after every turn, to test that this changes no answer
+    /// for tests: drop users at random after every turn, changes no answer
     #[cfg(debug_assertions)]
     forgetful: bool,
 }
@@ -186,7 +181,7 @@ impl Loop {
     pub fn run(mut self) -> Result<()> {
         let mut events = Vec::with_capacity(256);
         loop {
-            // with nobody connected there is nothing to time out
+            // nobody connected: nothing to time out
             let wait = match self.asking[..] {
                 [] => Timespec { tv_sec: SWEEP as i64, tv_nsec: 0 },
                 _ => Timespec { tv_sec: 0, tv_nsec: GREET },
@@ -227,7 +222,7 @@ impl Loop {
             }
         }
         self.relieve();
-        // after the news, so that a device hears it was signed out before its socket closes
+        // after news: device hears it was signed out before its socket closes
         if self.time >= self.swept + SWEEP {
             self.sweep();
         }
@@ -247,8 +242,6 @@ impl Loop {
         self.watch_database()
     }
 
-    // Connections
-
     fn accept(&mut self) {
         while self.open < MAX_CONNECTIONS && self.fits(EMPTY, None) {
             let fd = match accept_with(&self.listener, SocketFlags::NONBLOCK | SocketFlags::CLOEXEC) {
@@ -257,7 +250,7 @@ impl Loop {
                     self.short = true;
                     return;
                 }
-                // nobody else, or gone before we got to it: the next turn tries again
+                // nobody else, or gone already: next turn tries again
                 Err(_) => return,
             };
             let i = self.free.pop().unwrap_or(self.conns.len());
@@ -279,7 +272,7 @@ impl Loop {
         }
     }
 
-    /// Leaves new connections to the kernel while there is no place for them.
+    /// No place: kernel keeps new connections.
     fn listen(&mut self) -> Result<()> {
         let listening = !self.short && self.open < MAX_CONNECTIONS && self.fits(EMPTY, None);
         if listening != self.listening {
@@ -302,13 +295,13 @@ impl Loop {
         }
     }
 
-    /// `gone`: there is no more than what is left to read.
+    /// `gone`: nothing comes behind what is left to read.
     fn readable(&mut self, i: usize, gone: bool) {
         let Some(conn) = self.conns.get_mut(i).and_then(Option::as_mut) else {
             return;
         };
         let room = if conn.transfer.is_some() { CHUNK } else { READ };
-        // while its requests wait, their sender does too
+        // while its requests wait, sender does too
         if (conn.takes_requests() || conn.transfer.is_some())
             && conn.input.capacity() - conn.input.len() < room / 2
         {
@@ -326,7 +319,6 @@ impl Loop {
         self.work(i);
     }
 
-    /// Runs what is in the input buffer, and sends the answers.
     fn work(&mut self, i: usize) {
         loop {
             self.requests(i);
@@ -407,7 +399,7 @@ impl Loop {
                         break;
                     }
                     let purpose = match sent {
-                        // whoever is not signed in need not send it at all
+                        // not signed in: need not send it at all
                         Err(refusal) if refusal.0 == 401 => {
                             Reply::new(&mut conn.output, None, true).error(refusal.0, refusal.1);
                             conn.last = true;
@@ -488,7 +480,7 @@ impl Loop {
         }
     }
 
-    /// Goes on with an upload. True once it is over and answered.
+    /// True: over and answered.
     fn receive(&mut self, i: usize) -> bool {
         loop {
             let Some(conn) = self.conns.get_mut(i).and_then(Option::as_mut) else {
@@ -540,7 +532,7 @@ impl Loop {
         true
     }
 
-    /// After an upload. What one that came to nothing has saved goes.
+    /// Upload that came to nothing: what it saved goes.
     fn settle(&mut self, up: &Upload, whole: bool) {
         let Some(name) = up.name else { return };
         self.coming.remove(&name);
@@ -552,7 +544,6 @@ impl Loop {
         }
     }
 
-    /// Hands on what PostgreSQL has done for files.
     fn pass(&mut self) -> Result<()> {
         let Some(store) = &mut self.store else { return Ok(()) };
         for done in store.parts.turn()? {
@@ -570,7 +561,7 @@ impl Loop {
             match conn.transfer.as_deref_mut() {
                 Some(Transfer::Up(up)) => up.saved(parts.is_some()),
                 Some(Transfer::Down(down)) => {
-                    // what the kernel has taken goes, or a slow app would have the whole file kept here
+                    // else whole file stays here for slow app
                     conn.output.drain(..conn.sent);
                     conn.sent = 0;
                     conn.seen = self.time;
@@ -593,12 +584,12 @@ impl Loop {
         Ok(())
     }
 
-    /// Contents of files, once it is saved that they are gone.
+    /// Once it is saved that they are gone.
     fn erase(&mut self) {
         for (owner, file) in std::mem::take(&mut self.app.erased) {
             self.erased.push((self.app.unsaved(owner), owner, file));
         }
-        // without a session they stay, and the next one deletes them
+        // without session they stay: next one deletes them
         let Some(store) = &mut self.store else { return };
         for (_, owner, file) in
             self.erased.extract_if(.., |(shown, ..)| !shown.is_some_and(|s| self.app.waits(s)))
@@ -607,7 +598,7 @@ impl Loop {
         }
     }
 
-    /// Sends what may leave. True: it is all sent, and there are requests that waited for that.
+    /// True: all sent, and requests waited for that.
     fn flush(&mut self, i: usize) -> bool {
         let Some(conn) = self.conns.get_mut(i).and_then(Option::as_mut) else {
             return false;
@@ -653,7 +644,7 @@ impl Loop {
         more
     }
 
-    /// Asks the kernel for what this connection waits for next, and PostgreSQL for the next chunk of its file.
+    /// Asks kernel for what connection waits for, and PostgreSQL for next chunk of its file.
     fn attend(&mut self, i: usize) {
         let Some(conn) = &mut self.conns[i] else { return };
         let mut wanted = epoll::EventFlags::IN;
@@ -676,7 +667,7 @@ impl Loop {
             None if full => wanted = epoll::EventFlags::empty(),
             _ => {}
         }
-        // no reading either: whoever does not take answers gets no more questions in
+        // who takes no answers gets no more questions in
         if conn.blocked {
             wanted = epoll::EventFlags::OUT;
         }
@@ -689,11 +680,10 @@ impl Loop {
         self.charge(i);
     }
 
-    /// Answers handshakes, except of apps that are still busy with their sign-in, or while it is not known whether
-    /// what they wait for has happened.
+    /// Not while app is busy with sign-in, nor while it is unknown whether what it waits for has happened.
     fn greet(&mut self) {
         self.asking.retain(|i| {
-            // the place may be another's by now
+            // place may be another's by now
             let Some(Conn { socket: Some(socket), output, .. }) = &mut self.conns[*i] else {
                 return false;
             };
@@ -716,7 +706,7 @@ impl Loop {
         });
     }
 
-    /// Live updates, once the changes they announce are saved.
+    /// Once the changes they announce are saved.
     fn tell(&mut self) {
         for push in std::mem::take(&mut self.app.pushes) {
             self.news.push((self.app.unsaved(push.uid), push));
@@ -751,7 +741,7 @@ impl Loop {
             };
             let gone = match conn.socket.as_ref().map(|socket| &socket.seat) {
                 None => time > conn.seen + IDLE || conn.began.is_some_and(|began| time > began + REQUEST),
-                // a socket outlives its hour-long token, not its device
+                // socket outlives its hour-long token, not its device
                 Some(Seat::User(c)) => {
                     let now = self.app.now;
                     let c = nuthatch_core::state::Claims { exp: now + 1, ..*c };

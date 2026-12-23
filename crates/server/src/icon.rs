@@ -1,15 +1,15 @@
-//! Pictures of websites. The apps ask this server, which sends them on to one that has them.
+//! Redirect: app fetches, server does not.
 
 use crate::app::App;
 use crate::http::Reply;
 use crate::json::Put;
 
-/// Bitwarden's, which its own apps use for accounts there.
+/// Used by its own apps too.
 pub const SERVICE: &str = "https://icons.bitwarden.net";
 
 const GLOBE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#808080" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>"##;
 
-/// Last labels of names that mean something only inside a network.
+/// Last labels that mean something only inside a network.
 const INSIDE: [&str; 12] = [
     "arpa",
     "corp",
@@ -25,8 +25,7 @@ const INSIDE: [&str; 12] = [
     "private",
 ];
 
-/// Whether others may hear of this name. `vault`: this server's own hostname; its neighbours are most likely
-/// services of whoever runs it.
+/// May others hear of this name? `vault` = this server's hostname: its neighbours are likely services of same person.
 fn public(host: &str, vault: &str) -> bool {
     let labels = || host.split('.');
     let plain =
@@ -36,7 +35,7 @@ fn public(host: &str, vault: &str) -> bool {
     host.len() <= 253
         && host.contains('.')
         && labels().all(plain)
-        // the last label of an IPv4 address is a number
+        // last label of IPv4 address is a number
         && !last.bytes().all(|b| b.is_ascii_digit())
         && !INSIDE.contains(&last)
         && host.strip_suffix(home).is_none_or(|rest| !rest.is_empty() && !rest.ends_with('.'))
@@ -47,7 +46,7 @@ pub fn show(app: &App, host: &str, re: &mut Reply) {
     match &app.icons {
         Some(service) if public(&host, &app.site.rp_id) => {
             let to = format!("location: {service}/{host}/icon.png");
-            // a day, so that a change of mind reaches the apps
+            // one day: change of setting reaches apps
             re.write(302, "", &["cache-control: max-age=86400", "referrer-policy: no-referrer", &to], |_| {});
         }
         _ => re.write(200, "image/svg+xml", &["cache-control: max-age=86400"], |out| {
@@ -96,7 +95,7 @@ mod tests {
             assert!(!told(host), "{host}");
         }
         assert!(!told(&format!("{}.com", "a.".repeat(130))));
-        // a vault right under a public ending keeps only its own names
+        // right under public ending: only own names
         assert!(public("github.com", "vault.com") && !public("nas.vault.com", "vault.com"));
         assert!(public("github.com", "localhost"));
     }

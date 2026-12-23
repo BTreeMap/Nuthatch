@@ -1,5 +1,3 @@
-//! Accounts, sign-in, devices, passkeys.
-
 use crate::app::{Answer, App, Keys, NOT_FOUND, Profile, Refusal, SIGNED_OUT, UNREADABLE};
 use crate::hub::{Push, Topic};
 use crate::json::Put;
@@ -18,10 +16,10 @@ use std::borrow::Cow;
 const FAILED: Refusal = Refusal(400, "The server did not accept this passkey. Try again.");
 /// characters, as on Bitwarden's server
 const MAX_NAME: usize = 50;
-/// characters of a public key; one for RSA with 4096 bits has 736
+/// RSA key of 4096 bits has 736 characters
 const MAX_KEY: usize = 4096;
 
-/// `Device::info` in the core.
+/// `Device::info` in core.
 #[derive(Serialize, Deserialize)]
 struct DeviceInfo {
     name: String,
@@ -29,16 +27,15 @@ struct DeviceInfo {
     created: u64,
 }
 
-/// `Passkey::info` in the core.
+/// `Passkey::info` in core.
 #[derive(Serialize, Deserialize)]
 struct PasskeyInfo {
-    /// credential id, base64url
     id: String,
     name: String,
     created: u64,
 }
 
-/// `Passkey::wrapped`: the vault key under a key only this passkey's PRF output opens.
+/// `Passkey::wrapped` in core: vault key under a key that only this passkey's PRF output opens.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Wrapped {
@@ -47,10 +44,10 @@ struct Wrapped {
     encrypted_private_key: String,
 }
 
-/// `Ask::info` in the core.
+/// `Ask::info` in core.
 #[derive(Serialize, Deserialize)]
 struct AskInfo {
-    /// the waiting device's public key; the approver seals the vault key to it
+    /// of waiting device: approver seals vault key to it
     key: String,
     r#type: u8,
     created: u64,
@@ -64,13 +61,11 @@ fn info<'a, T: Deserialize<'a>>(b: &'a [u8]) -> T {
     serde_json::from_slice(b).expect("written by this server")
 }
 
-// Invitations
-
-/// One address, however it is typed. None: nobody can have it, and PostgreSQL, which refuses some text, never sees it.
+/// None: nobody can have it. PostgreSQL refuses some text, so it never sees these.
 fn normal(email: &str) -> Option<String> {
     let email = email.trim().to_lowercase();
     let (name, place) = email.split_once('@')?;
-    // it ends up in tokens and headers
+    // ends up in tokens and headers
     let plain = email.len() <= 254 && !email.contains(|c: char| c.is_whitespace() || c.is_control());
     (plain && !name.is_empty() && !place.is_empty()).then_some(email)
 }
@@ -79,13 +74,12 @@ fn owner(app: &App, email: &str) -> Answer<Option<u128>> {
     normal(email).map_or(Ok(None), |email| app.owner(&email))
 }
 
-/// What an invitation signs of the address.
+/// What invitation signs of address.
 fn digest(email: &str) -> u128 {
     u128::from_be_bytes(*hash(email.as_bytes()).first_chunk().expect("a hash is longer"))
 }
 
-/// A link that makes one account: its id, its email address and an end, signed. Nothing is stored. A used link is one
-/// whose account exists. None: that is no address.
+/// Not stored: used invitation = account exists.
 pub fn invite(origin: &str, keys: &Keys, email: &str, until: u64) -> Option<String> {
     let email = normal(email)?;
     let sealed = invitation(&keys.invitation, App::id(), digest(&email), until);
@@ -96,7 +90,7 @@ const UNINVITED: Refusal =
     Refusal(403, "This invitation link is incomplete or has expired. Ask for a new one.");
 const USED: Refusal = Refusal(403, "There is already an account with this email address. Sign in instead.");
 
-/// The id and the end that an invitation for this address holds.
+/// (account id, end)
 fn invited(app: &App, invite: &str, email: &str) -> Answer<(u128, u64)> {
     let (uid, signed, until) = unb64_exact::<SEALED>(invite.as_bytes())
         .and_then(|sealed| open_invitation(&app.keys.invitation, &sealed))
@@ -113,9 +107,7 @@ fn invited(app: &App, invite: &str, email: &str) -> Answer<(u128, u64)> {
     }
 }
 
-// Passkeys
-
-/// A challenge is a signed time, so none is stored. `who` is zero for signing in.
+/// Signed time, not stored. `who` is zero for sign-in.
 fn fresh_challenge(app: &App, who: u128) -> String {
     b64(&challenge(&app.keys.challenge, App::id(), who, app.now))
 }
@@ -207,8 +199,6 @@ pub fn drop_passkey(app: &mut App, c: &Claims, cred: u128) -> Answer {
     Ok(())
 }
 
-// Joining
-
 #[derive(Deserialize)]
 struct JoinOptions<'a> {
     #[serde(borrow)]
@@ -221,7 +211,7 @@ pub fn join_options(app: &App, body: &[u8], out: &mut Vec<u8>) -> Answer {
     let ask: JoinOptions = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
     let (uid, _) = invited(app, &ask.invite, &ask.email)?;
     creation_options(app, uid, &ask.email, &[], out);
-    // the page binds the account's keys to its id
+    // page binds account's keys to its id
     out.truncate(out.len() - 1);
     out.raw(r#","userId":"#).id(uid).raw("}");
     Ok(())
@@ -256,14 +246,14 @@ pub fn join(app: &mut App, body: &[u8]) -> Answer {
     }
 }
 
-/// `User::keys` in the core, as the account page sent it.
+/// `User::keys` in core, as page sent it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Keyring<'a> {
-    /// names the vault key, so that an app can tell an old one
+    /// name of vault key: app tells old one by it
     #[serde(borrow)]
     user_key_id: Cow<'a, str>,
-    /// key pair, signing keys and signed state, all wrapped by the vault key; returned as sent
+    /// all wrapped by vault key, returned as sent
     #[serde(borrow)]
     account_keys: &'a RawValue,
 }
@@ -279,7 +269,7 @@ impl<'a> Keyring<'a> {
         serde_json::from_slice(&u.keys).expect("checked when stored")
     }
 
-    /// what older response fields repeat
+    /// older response fields repeat it
     fn pair(&self) -> KeyPair<'a> {
         let keys: AccountKeys = serde_json::from_str(self.account_keys.get()).expect("checked when stored");
         keys.public_key_encryption_key_pair
@@ -309,14 +299,12 @@ struct KeyPair<'a> {
     public_key: Cow<'a, str>,
 }
 
-// Signing in
-
 #[derive(Default)]
 struct Grant<'a> {
     kind: Cow<'a, str>,
     refresh: Cow<'a, str>,
     username: Cow<'a, str>,
-    /// access code of a request to join; no password exists
+    /// access code of request to join; no password exists
     code: Cow<'a, str>,
     request: Cow<'a, str>,
     response: Cow<'a, str>,
@@ -351,7 +339,7 @@ impl<'a> Grant<'a> {
     }
 }
 
-/// What a device keeps to get new access tokens: account, device, secret.
+/// Account, device, secret.
 const REFRESH: usize = 16 + 16 + 32;
 
 pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
@@ -395,7 +383,7 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
             let by = Asserted { uid: seen.uid, cred: seen.cred, public, issued: seen.issued };
             (Req::Login { by, dev, device: device() }, Some(seen.cred))
         }
-        // approval by another device travels as a password sign-in
+        // approval by other device comes as password sign-in
         "password" if !g.request.is_empty() => {
             let uid = owner(app, &g.username)?.ok_or(NOT_APPROVED)?;
             let rq = parse_uuid(&g.request).ok_or(UNREADABLE)?;
@@ -423,10 +411,10 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
     put_b64(out, &[&c.uid.to_be_bytes()[..], &c.dev.to_be_bytes(), &secret].concat());
     out.raw(r#"","expires_in":"#).number(TOKEN_LIFE / 1000);
     out.raw(r#","token_type":"Bearer","scope":"api offline_access","unofficialServer":true"#);
-    // apps insist on key-stretching settings even where no password exists
+    // apps insist on these even without password
     out.raw(r#","Kdf":0,"KdfIterations":600000,"KdfMemory":null,"KdfParallelism":null"#);
     out.raw(r#","ForcePasswordReset":false,"ResetMasterPassword":false,"MasterPasswordPolicy":null"#);
-    // Android opens the vault with the approved key, which it has already, only when it finds one here too
+    // Android opens vault with approved key only when it finds one here too
     let android = matches!(&*g.device_type, "0" | "16");
     if let Some(key) = approved.filter(|_| android) {
         out.raw(r#","Key":"#).text(&String::from_utf8_lossy(&key));
@@ -435,8 +423,7 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
     out.raw(r#","AccountKeys":"#).raw(keys.account_keys.get());
     out.raw(r#","UserDecryptionOptions":{"Object":"userDecryptionOptions","HasMasterPassword":false,"UserKeyId":"#);
     out.text(&keys.user_key_id);
-    // Without one of these, apps want the account to choose a password first. Android would ask for approval again
-    // each time a vault with the first is locked.
+    // Without one of these apps ask user to choose a password. Android with the first asks for approval after every lock.
     out.raw(if android {
         r#","KeyConnectorOption":{"KeyConnectorUrl":""}"#
     } else {
@@ -458,7 +445,7 @@ const NO_ACCOUNT: Refusal = Refusal(404, "No account on this server has this ema
 const NOT_APPROVED: Refusal =
     Refusal(400, "This sign-in request was not approved. Start again and approve it on another device.");
 
-/// Three parts, like the token apps expect. They read the first two; this server reads only the third.
+/// Apps read first two parts, server only third.
 fn put_token(app: &App, c: &Claims, client: &str, out: &mut Vec<u8>) {
     #[derive(Serialize)]
     struct Said<'a> {
@@ -498,21 +485,19 @@ fn put_token(app: &App, c: &Claims, client: &str, out: &mut Vec<u8>) {
     put_b64(out, &access(&app.keys.access, c));
 }
 
-// The account
-
-/// Extensions obey the policies of an organization whose invitation the user has accepted, and show it nowhere until
-/// it confirms them. Nothing else a server can send takes away what it does not offer.
+/// Extension obeys policies of accepted organization and shows it nowhere until confirmed.
+/// No other way to hide what server lacks.
 const POLICY_HOLDER: &str = r#"{"object":"profileOrganization","id":"00000000-0000-4000-8000-000000000000","name":"Nuthatch","status":1,"type":2,"enabled":true,"usePolicies":true,"productTierType":0,"permissions":{}}"#;
 
-/// Policies, by the apps' numbers.
+/// Policies, by apps' numbers.
 const NO_SEND: u8 = 6;
 const NO_PIN: u8 = 14;
 
 fn policies(kind: u8) -> &'static [u8] {
     match kind {
-        // Chromium signs in with a passkey; a PIN would be a weaker key to the same vault
+        // Chromium signs in with passkey: PIN would be weaker key to same vault
         2 | 4 | 5 | 19 => &[NO_SEND, NO_PIN],
-        // Firefox, Safari and desktop apps need approval for each sign-in, which a PIN spares
+        // others need approval for each sign-in, PIN spares it
         3 | 20 | 6..=8 => &[NO_SEND],
         _ => &[],
     }
@@ -524,7 +509,7 @@ fn put_policy(out: &mut Vec<u8>, policy: u8) {
     out.raw(r#","data":null,"enabled":true,"canToggleState":false,"revisionDate":"2026-01-01T00:00:00Z"}"#);
 }
 
-/// Which app the device runs, by the apps' numbers.
+/// By apps' numbers.
 fn kind(u: &User, c: &Claims) -> u8 {
     u.devices.get(c.dev).map_or(14, |d| info::<DeviceInfo>(&d.info).r#type)
 }
@@ -536,9 +521,9 @@ fn put_profile(u: &User, c: &Claims, out: &mut Vec<u8>) {
     out.raw(r#","emailVerified":true,"premium":true,"premiumFromOrganization":false,"culture":"en-US","twoFactorEnabled":false,"key":null"#);
     out.raw(r#","privateKey":"#).text(&keys.pair().wrapped_private_key);
     out.raw(r#","accountKeys":"#).raw(keys.account_keys.get());
-    // apps sign out when this changes, and so does the server
+    // apps sign out when it changes, and so does server
     out.raw(r#","securityStamp":"#).id(u128::from(u.epoch) + 1);
-    // apps show setup tips, and ask for the profile again each time they open, until 30 days after creation
+    // younger than 30 days: apps show setup tips, ask for profile at every start
     out.raw(r#","avatarColor":"#)
         .maybe_text(p.color.as_deref())
         .raw(r#","creationDate":"2000-01-01T00:00:00Z""#);
@@ -561,14 +546,14 @@ struct ProfileSent {
     avatar_color: Option<String>,
 }
 
-/// The avatar and the name are set by separate requests, each holding one of the two.
+/// Apps set avatar and name by separate requests.
 pub fn set_profile(app: &mut App, c: &Claims, body: &[u8], avatar: bool, out: &mut Vec<u8>) -> Answer {
     let sent: ProfileSent = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
     let mut p = Profile::of(app.user(c)?);
     if avatar {
         p.color = sent.avatar_color
     } else {
-        // every token holds it, and a request with a long token is refused
+        // in every token, and request with long token is refused
         if sent.name.as_ref().is_some_and(|n| n.chars().count() > MAX_NAME) {
             return Err(Refusal(400, "This name is too long. It can have up to 50 characters."));
         }
@@ -615,11 +600,11 @@ pub fn sync(app: &mut App, c: &Claims, domains: bool, out: &mut Vec<u8>) -> Answ
     Ok(())
 }
 
-/// Milliseconds a code is shown. It works for as long again.
+/// ms a code is shown. Works for as long again.
 const CODE_LIFE: u64 = 300_000;
 
-/// An app asks for a code before it exports the vault, and believes the server emailed it. Here the
-/// account page shows it. The app alone acts on it: nothing on the server opens with this code.
+/// App asks for it before export and believes it was emailed. Account page shows it.
+/// Only app acts on it: opens nothing on server.
 fn code(app: &App, uid: u128, turn: u64) -> String {
     let tag = app.keys.code.tag(&[&uid.to_be_bytes()[..], &turn.to_be_bytes()].concat());
     let n = u64::from_be_bytes(*tag.first_chunk().expect("tags are longer"));
@@ -649,7 +634,7 @@ pub const DOMAINS: &str = r#"{"object":"domains","equivalentDomains":[],"globalE
 
 pub fn leave(app: &mut App, c: &Claims) -> Answer {
     app.act(c, Op::Leave).map_err(|e| match e.0 {
-        // 403 would sign the app out without a word
+        // 403 would sign app out without a word
         403 => Refusal(400, "You can delete your account only on the account page."),
         _ => e,
     })?;
@@ -657,8 +642,6 @@ pub fn leave(app: &mut App, c: &Claims) -> Answer {
     app.announce(Push::account(c.uid, Topic::SignedOut, 0, app.now));
     Ok(())
 }
-
-// Devices
 
 fn put_device(dev: u128, d: &Device, asks: &[(u128, &Ask)], out: &mut Vec<u8>) {
     let i: DeviceInfo = info(&d.info);
@@ -697,15 +680,14 @@ pub fn device(app: &App, c: &Claims, dev: u128, out: &mut Vec<u8>) -> Answer {
     Ok(())
 }
 
-/// Apps on Android and iOS, by the apps' numbers.
+/// By apps' numbers.
 fn is_phone(d: &Device) -> bool {
     info::<DeviceInfo>(&d.info).r#type <= 1
 }
 
-/// Whether a phone other than the one that caused it is to hear of this. After everything was signed out there is no
-/// telling.
+/// Once everything is signed out there is no telling.
 pub fn concerns_phones(app: &App, push: &Push) -> bool {
-    // apps that wait for an approval ask for it themselves, and the relay cannot reach one device alone
+    // waiting apps ask for it themselves, and relay cannot reach one device alone
     if push.guest || push.only.is_some() {
         return false;
     }
@@ -722,8 +704,7 @@ struct Address {
     push_token: String,
 }
 
-/// Where Apple or Google reaches this device. An app that is refused asks again when it starts next: so push works
-/// soon after it is turned on.
+/// Refused app asks again at next start, so push works soon after it is turned on.
 pub fn set_address(app: &App, c: &Claims, body: &[u8]) -> Answer {
     let sent: Address = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
     let device = app.user(c)?.devices.get(c.dev).ok_or(NOT_FOUND)?;
@@ -747,8 +728,6 @@ pub fn drop_device(app: &mut App, c: &Claims, dev: u128) -> Answer {
     app.announce(Push::device(c.uid, dev, Topic::SignedOut, app.now));
     Ok(())
 }
-
-// Requests to join from another device
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -797,7 +776,7 @@ pub fn knock(app: &mut App, device: u8, body: &[u8], out: &mut Vec<u8>) -> Answe
     Ok(())
 }
 
-/// The waiting device looks, with its access code.
+/// Waiting device looks, with its access code.
 pub fn waiting(app: &App, rq: u128, code: &str, out: &mut Vec<u8>) -> Answer {
     let uid = app.asked(rq)?.ok_or(NOT_FOUND)?;
     let ask = app.here(uid)?.ask(uid, rq, &hash(code.as_bytes())).ok_or(NOT_FOUND)?;

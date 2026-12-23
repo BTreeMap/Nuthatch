@@ -1,11 +1,11 @@
-//! Trusted: turns a browser's passkey response into facts the core can use.
+//! Trusted: turns browser's passkey response into facts for core.
 
 use crate::text::unb64;
 use nuthatch_core::crypto::{Alg, Key, hash, sha256, verify};
 use nuthatch_core::token::open_challenge;
 use serde::Deserialize;
 
-/// Where the official browser extension runs: Chrome, its beta, Edge, Opera.
+/// Official extension: Chrome, its beta, Edge, Opera.
 const EXTENSIONS: [&str; 4] = [
     "chrome-extension://nngceckbapebfimnlniiiahkandclblb",
     "chrome-extension://hccnnhgbibccigepcmlgppchkpfdophk",
@@ -17,7 +17,7 @@ const USER_PRESENT: u8 = 1;
 const USER_VERIFIED: u8 = 4;
 const HAS_CREDENTIAL: u8 = 64;
 
-/// first byte of a stored public key: never change
+/// first byte of stored public key: never change
 const ES256: u8 = 1;
 const ED25519: u8 = 2;
 const RS256: u8 = 3;
@@ -25,7 +25,7 @@ const RS256: u8 = 3;
 pub struct Site {
     /// `https://vault.example.org`
     pub origin: String,
-    /// host of `origin`, exactly: the extension derives the same
+    /// host of `origin`, exactly: extension derives same
     pub rp_id: String,
 }
 
@@ -55,7 +55,7 @@ struct AssertionResponse {
     user_handle: Option<String>,
 }
 
-/// As the account page sends it: the browser has already taken the attestation apart.
+/// As page sends it: browser has taken attestation apart.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Registration {
@@ -81,12 +81,12 @@ pub struct Made {
     pub public: Vec<u8>,
 }
 
-/// A passkey's id in the core: the front of its credential id's hash.
+/// Id in core: front of credential id's hash.
 fn cred(id: &[u8]) -> u128 {
     u128::from_be_bytes(hash(id)[..16].try_into().expect("a hash is longer"))
 }
 
-/// Checks everything but the signature: who made the challenge, for what page, and that the user was there.
+/// All but signature: who made challenge, for what page, user was there.
 fn check(site: &Site, key: &Key, kind: &str, who: u128, client: &[u8], auth: &[u8]) -> Option<u64> {
     let data: ClientData = serde_json::from_slice(client).ok()?;
     let origin = data.origin == site.origin || EXTENSIONS.contains(&data.origin.as_str());
@@ -134,12 +134,12 @@ impl Seen {
 }
 
 impl Registration {
-    /// who: the account this passkey is for
+    /// `who`: account this passkey is for
     pub fn read(&self, site: &Site, key: &Key, who: u128) -> Option<(Made, u64)> {
         let client = unb64(&self.client_data)?;
         let auth = unb64(&self.authenticator_data)?;
         let issued = check(site, key, "webauthn.create", who, &client, &auth)?;
-        // after hash, flags, counter and AAGUID: length and credential id
+        // behind hash, flags, counter, AAGUID: length and credential id
         if auth[32] & HAS_CREDENTIAL == 0 {
             return None;
         }

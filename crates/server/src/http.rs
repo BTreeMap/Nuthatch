@@ -1,10 +1,8 @@
-//! HTTP/1.1 requests in, responses out. One buffer each way, no copies between.
-
 use crate::file;
 use httparse::{EMPTY_HEADER, Status};
 
 const MAX_HEAD: usize = 16 << 10;
-/// Without a valid token. Sign-in and join requests are small.
+/// Without valid token.
 pub const MAX_OPEN_BODY: usize = 64 << 10;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -16,17 +14,15 @@ pub enum Method {
     Options,
 }
 
-/// Headers the server reads, borrowed from the read buffer.
 #[derive(Default)]
 pub struct Headers<'a> {
-    /// what follows `Bearer `
+    /// behind `Bearer `
     pub token: &'a [u8],
     pub origin: &'a [u8],
     pub device_type: &'a [u8],
     pub if_none_match: &'a [u8],
-    /// `Sec-WebSocket-Key` of an upgrade
     pub socket_key: &'a [u8],
-    /// a file, in a body too large to wait for
+    /// file, in body too large to wait for
     form: bool,
 }
 
@@ -40,25 +36,25 @@ pub struct Request<'a> {
 }
 
 pub enum Parsed<'a> {
-    /// `total` bytes make this request, zero while unknown
+    /// `total` zero: unknown yet
     Partial {
         total: usize,
         token: &'a [u8],
         expects: bool,
     },
     Whole(Request<'a>, usize),
-    /// A form, once its head is there. The body begins after `head` bytes and has `length`.
+    /// Body begins after `head` bytes.
     Form {
         request: Request<'a>,
         head: usize,
         length: usize,
         expects: bool,
     },
-    /// refused; the connection closes after this status
+    /// connection closes after this status
     Bad(u16),
 }
 
-/// `most`: bytes the body may have, unless it is a form.
+/// `most`: bytes of body, unless form.
 pub fn parse(buf: &[u8], most: usize) -> Parsed<'_> {
     let mut slots = [EMPTY_HEADER; 64];
     let mut raw = httparse::Request::new(&mut slots);
@@ -78,7 +74,7 @@ pub fn parse(buf: &[u8], most: usize) -> Parsed<'_> {
         Some("OPTIONS") => Method::Options,
         _ => return Parsed::Bad(405),
     };
-    // a HEAD answered with a body would put the connection out of step
+    // HEAD answered with body would put connection out of step
     let mut close = raw.version == Some(0) || raw.method == Some("HEAD");
     let mut length: Option<usize> = None;
     let mut expects = false;
@@ -103,7 +99,7 @@ pub fn parse(buf: &[u8], most: usize) -> Parsed<'_> {
             14 if is("content-length") => {
                 let n = std::str::from_utf8(v).ok().filter(|v| v.bytes().all(|b| b.is_ascii_digit()));
                 match n.and_then(|v| v.parse().ok()) {
-                    // two lengths, or an unreadable one: proxies might not agree where the request ends
+                    // two lengths or unreadable one: proxies might not agree where request ends
                     Some(n) if length.is_none() => length = Some(n),
                     _ => return Parsed::Bad(400),
                 }
@@ -114,7 +110,7 @@ pub fn parse(buf: &[u8], most: usize) -> Parsed<'_> {
         }
     }
     let length = length.unwrap_or(0);
-    // a form has a little around its file
+    // form has a little around its file
     if length > if h.form { file::LARGEST + (64 << 10) } else { most } {
         return Parsed::Bad(413);
     }
@@ -151,11 +147,10 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-/// Writes one response into a connection's buffer. The body is written in place, after a length
-/// field wide enough for any body; the digits go in at the end.
+/// Body is written in place, behind length field wide enough for any: digits go in last.
 pub struct Reply<'a> {
     pub out: &'a mut Vec<u8>,
-    /// origin of an app outside a browser extension, answered with CORS headers
+    /// app outside browser extension: gets CORS headers
     pub origin: Option<&'static str>,
     pub close: bool,
 }
@@ -194,7 +189,7 @@ impl<'a> Reply<'a> {
         out.len()
     }
 
-    /// Writes the length of the body, which starts at `body`.
+    /// Body starts at `body`.
     fn length(&mut self, body: usize, mut n: usize) {
         let mut at = body - 5;
         loop {
@@ -213,7 +208,7 @@ impl<'a> Reply<'a> {
         self.length(at, self.out.len() - at);
     }
 
-    /// The head of a file whose `length` bytes follow by and by. A browser must not take it for a page.
+    /// `length` bytes follow by and by. Browser must not take it for page.
     pub fn file(&mut self, length: usize) {
         let extra = ["cache-control: no-store", "x-content-type-options: nosniff"];
         let at = self.head(200, "application/octet-stream", &extra);
@@ -233,7 +228,7 @@ impl<'a> Reply<'a> {
         self.head(status, "", extra);
     }
 
-    /// The error shape every app reads.
+    /// Shape every app reads.
     pub fn error(&mut self, status: u16, message: &str) {
         self.write(status, "application/json; charset=utf-8", &["cache-control: no-store"], |out| {
             let text = serde_json::to_string(message).expect("strings serialize");

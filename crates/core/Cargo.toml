@@ -20,7 +20,7 @@ verify = true
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)"] }
 
-# Verus has no specifications for the shorter forms clippy prefers.
+# Verus has no specifications for shorter forms that clippy prefers.
 [lints.clippy]
 perf = { level = "allow", priority = -1 }
 complexity = { level = "allow", priority = -1 }

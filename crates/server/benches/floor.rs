@@ -1,14 +1,5 @@
-//! Server CPU per request, next to the least this machine allows.
-//!
-//! The floor is a bare `epoll` loop that answers every read with the bytes the server sent, and for a
-//! change first commits as many bytes to the same PostgreSQL. Same system calls, no other work: the gap
-//! is what Nuthatch adds. A shared machine only adds time, so each number is the best of several rounds,
-//! server and floor taking turns. `DATABASE_URL` names the database, as for the tests.
-//!
-//! ```bash
-//! cargo bench                  # all scenarios
-//! cargo bench -- sync 5        # scenarios with "sync" in the name, five rounds
-//! ```
+//! Floor = bare `epoll` loop: answers each read with bytes the server sent, commits as many bytes for a change.
+//! Same system calls, so gap = what Nuthatch adds. Shared machine only adds time: best of interleaved rounds counts.
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -28,13 +19,13 @@ struct Scenario {
     name: &'static str,
     /// one per connection
     requests: Vec<Vec<u8>>,
-    /// bytes one answer adds to the log; zero for reads
+    /// bytes one answer adds to log, zero for reads
     logged: usize,
 }
 
 fn raw(method: &str, path: &str, token: &str, body: &Value) -> Vec<u8> {
     let body = if body.is_null() { String::new() } else { body.to_string() };
-    // what a browser behind a proxy sends
+    // as browser sends behind proxy
     format!(
         "{method} {path} HTTP/1.1\r\nHost: vault.example.org\r\nUser-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36\r\n\
          Accept: application/json\r\nAccept-Encoding: gzip, br\r\nAuthorization: Bearer {token}\r\nBitwarden-Client-Name: browser\r\n\
@@ -46,13 +37,13 @@ fn raw(method: &str, path: &str, token: &str, body: &Value) -> Vec<u8> {
     .into_bytes()
 }
 
-/// Nanoseconds a thread has run.
+/// In ns.
 fn cpu(task: &str) -> u64 {
     let text = std::fs::read_to_string(format!("/proc/{task}/schedstat")).unwrap();
     text.split(' ').next().unwrap().parse().unwrap()
 }
 
-/// Sends, one request in flight per connection, for the given time. Returns answers and their latencies.
+/// One request in flight per connection. (answers, latencies)
 fn drive(port: u16, requests: &[Vec<u8>], time: Duration) -> (u64, Vec<u64>) {
     let stop = Arc::new(AtomicBool::new(false));
     let threads: Vec<_> = requests
@@ -85,7 +76,6 @@ fn drive(port: u16, requests: &[Vec<u8>], time: Duration) -> (u64, Vec<u64>) {
     (all.len() as u64, all)
 }
 
-/// Reads one response and returns its size.
 fn whole(s: &mut TcpStream, buf: &mut [u8]) -> usize {
     let mut n = 0;
     loop {
@@ -200,7 +190,7 @@ fn main() {
     let s = Server::start();
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
-    // 500 logins of about 1 KB, as a large personal vault
+    // 500 logins of 1 KB: large personal vault
     let note = "x".repeat(400);
     let ciphers: Vec<_> = (0..500).map(|i| cipher(&format!("2.{i}|{note}|{note}"))).collect();
     let import = json!({"ciphers": ciphers, "folders": [], "folderRelationships": []});

@@ -1,4 +1,4 @@
-//! Page and Bitwarden's SDK, in binary. `web/` makes files, `build.rs` lists them.
+//! `web/` makes files, `build.rs` lists them.
 
 use crate::http::{Method, Reply, Request};
 use crate::text::b64;
@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 struct File {
     path: &'static str,
     kind: &'static str,
-    /// Brotli: every browser with passkeys reads it
+    /// every browser with passkeys reads Brotli
     bytes: &'static [u8],
     tag: String,
 }
@@ -40,11 +40,11 @@ fn kind(path: &str) -> &'static str {
     }
 }
 
-/// The page holds the vault key while it is open: nothing but its own files may run or be reached.
+/// Page holds vault key: nothing but its own files may run or be reached.
 const POLICY: &str = "content-security-policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
      style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-/// Answers requests for the page. False: not one.
+/// False: not a request for page.
 pub fn serve(r: &Request, re: &mut Reply) -> bool {
     if r.method == Method::Options {
         re.bare(
@@ -69,7 +69,7 @@ pub fn serve(r: &Request, re: &mut Reply) -> bool {
     } else {
         "cache-control: no-cache"
     };
-    // a proxy may have marked the tag as weak
+    // proxy may have marked tag as weak
     if r.headers.if_none_match.strip_prefix(b"W/").unwrap_or(r.headers.if_none_match) == file.tag.as_bytes() {
         re.bare(304, &[&tag, keep]);
         return true;
@@ -91,7 +91,6 @@ pub fn serve(r: &Request, re: &mut Reply) -> bool {
     true
 }
 
-/// Accepts a WebSocket.
 pub fn upgrade(re: &mut Reply, accept: &str) {
     for part in [
         "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: upgrade\r\nsec-websocket-accept: ",

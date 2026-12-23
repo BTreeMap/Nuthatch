@@ -1,4 +1,4 @@
-//! `HashMap` keyed by 128-bit ids, seen by proofs as a `Map`.
+//! `HashMap` by 128-bit id, `Map` to proofs.
 
 use crate::stdlib;
 use std::collections::HashMap;
@@ -56,7 +56,7 @@ impl<V> Table<V> {
         self.replace(k, v).0
     }
 
-    /// Inserts, and gives what was there.
+    /// Gives what was there.
     pub fn replace(self, k: u128, v: V) -> (tv: (Self, Option<V>))
         ensures
             tv.0@ == self@.insert(k, v),
@@ -89,7 +89,7 @@ impl<V> Table<V> {
         self.map.len()
     }
 
-    /// Every entry once, in no order.
+    /// Each once, in no order.
     pub fn pairs(&self) -> (out: Vec<(u128, &V)>)
         ensures
             forall|i: int| 0 <= i < out.len() ==> self@.contains_key((#[trigger] out@[i]).0) && self@[out@[i].0] == *out@[i].1,
@@ -100,7 +100,7 @@ impl<V> Table<V> {
         stdlib::entries(&self.map)
     }
 
-    /// `p` says for the proofs what `f` computes.
+    /// `p` says for proofs what `f` computes.
     pub fn all<F: Fn(u128, &V) -> bool>(&self, f: F, Ghost(p): Ghost<spec_fn(u128, V) -> bool>) -> (r: bool)
         requires
             forall|k: u128, v: &V| #[trigger] f.requires((k, v)),
@@ -126,4 +126,4 @@ impl<V> Table<V> {
     }
 }
 
-} // verus!
+}

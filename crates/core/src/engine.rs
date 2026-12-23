@@ -28,7 +28,7 @@ verus! {
 
 broadcast use {vstd::map::group_map_lemmas, group_bytes_eq};
 
-/// How rows are written. Another number for every change to it.
+/// New number for every change of row layout.
 pub const FORMAT: u8 = 1;
 
 pub const HEAD: usize = 2 + TAG;
@@ -42,14 +42,13 @@ pub open spec fn row(uid: u128, version: u64, first: bool, payload: Seq<u8>) -> 
     start.take(2) + hash_of(start + payload) + payload
 }
 
-/// Nothing is missing between the first row and the last, and each is as it was written, in its place. Assumes that
-/// no two texts have one hash.
+/// Nothing missing between first row and last, each as written, in its place. Assumes no two texts share a hash.
 pub open spec fn intact(uid: u128, rows: Seq<(u64, Seq<u8>)>) -> bool {
     forall|i: int| 0 <= i < rows.len() ==> (#[trigger] rows[i]).0 == rows[0].0 + i && rows[i].1.len() >= HEAD
         && rows[i].1 == row(uid, rows[i].0, i == 0, rows[i].1.skip(HEAD as int))
 }
 
-/// these rows hold these changes, one run in each
+/// each row holds one of these runs of changes
 pub open spec fn written(uid: u128, rows: Seq<(u64, Seq<u8>)>, runs: Seq<Seq<model::Delta>>) -> bool {
     &&& rows.len() == runs.len()
     &&& forall|i: int| 0 <= i < rows.len() ==> (#[trigger] rows[i]).0 == rows[0].0 + i && rows[i].0 > 0 && holds(
@@ -70,7 +69,7 @@ pub open spec fn sound(ds: Seq<model::Delta>) -> bool {
     forall|i: int| 0 <= i < ds.len() ==> wire::fits(#[trigger] ds[i])
 }
 
-/// the user these changes make, from nothing
+/// from nothing
 pub open spec fn replay(runs: Seq<Seq<model::Delta>>) -> Option<model::User>
     decreases runs.len(),
 {
@@ -83,20 +82,20 @@ pub open spec fn replay(runs: Seq<Seq<model::Delta>>) -> Option<model::User>
 
 #[cfg_attr(not(verus_keep_ghost), expect(dead_code, reason = "the proofs read the rest"))]
 struct Log {
-    /// of the newest row; zero without rows
+    /// of newest row, zero without rows
     version: u64,
-    /// how the newest row begins
+    /// how newest row begins
     tip: Vec<u8>,
-    /// bytes of the first row, and of those after it
+    /// bytes of first row, of those behind
     base: u64,
     grown: u64,
-    /// there is a user after the newest row
+    /// user exists after newest row
     there: bool,
-    /// changes for the next row
+    /// changes for next row
     payload: Vec<u8>,
     fresh: Ghost<Seq<model::Delta>>,
     then: Ghost<Option<model::User>>,
-    /// the rows, if this program wrote them, and what they hold
+    /// did this program write the rows, and what they hold
     known: Ghost<bool>,
     rows: Ghost<Seq<(u64, Seq<u8>)>>,
     runs: Ghost<Seq<Seq<model::Delta>>>,
@@ -118,7 +117,7 @@ impl Log {
 
 pub struct Engine {
     state: State,
-    /// one for each user in memory, and for each who is known not to exist
+    /// users in memory, and those known not to exist
     logs: Table<Log>,
 }
 
@@ -134,20 +133,18 @@ impl Row {
     }
 }
 
-/// What is to be saved of one user.
 pub struct Sealed {
     pub row: Row,
-    /// An empty row for a user who left. Takes the place of `row` and of all rows before it.
+    /// Empty row of a user who left: replaces `row` and all before it.
     pub whole: Option<Row>,
-    /// whether there was a user before, and is one after
+    /// user existed before, exists after
     pub before: bool,
     pub after: bool,
 }
 
-/// Why rows cannot be read.
 pub struct Fault {
     pub version: u64,
-    /// a later release wrote it
+    /// later release wrote it
     pub newer: bool,
 }
 
@@ -158,7 +155,6 @@ proof fn fold_push(u: Option<model::User>, ds: Seq<model::Delta>, d: model::Delt
     assert(ds.push(d).drop_last() =~= ds);
 }
 
-/// Appends a record.
 fn note(out: &mut Vec<u8>, log: &mut Ghost<Seq<model::Delta>>, d: &Delta)
     requires
         old(out)@ == encoded_all(old(log)@),
@@ -191,7 +187,7 @@ impl Engine {
         &&& forall|x: u128| #[trigger] self.state@.contains_key(x) ==> self.logs@.contains_key(x)
     }
 
-    /// the users in memory
+    /// users in memory
     pub closed spec fn view(&self) -> model::State {
         self.state@
     }
@@ -201,12 +197,12 @@ impl Engine {
         self.logs@.contains_key(x)
     }
 
-    /// all that is in memory is as in `all`
+    /// what is in memory is as in `all`
     pub open spec fn copies(&self, all: model::State) -> bool {
         forall|x: u128| #[trigger] self.has(x) ==> self@.get(x) == all.get(x)
     }
 
-    /// The database holds these rows once all that was sealed is saved, or a folding of them.
+    /// In database once all that was sealed is saved, or a fold of them.
     pub closed spec fn rows(&self, x: u128) -> Seq<(u64, Seq<u8>)> {
         self.logs@[x].rows@
     }
@@ -215,7 +211,7 @@ impl Engine {
         self.logs@[x].runs@
     }
 
-    /// This program wrote the rows, and `open` makes this user of them.
+    /// This program wrote the rows, `open` makes this user of them.
     pub open spec fn saves(&self, x: u128, u: Option<model::User>) -> bool {
         self.known(x) && written(x, self.rows(x), self.runs(x)) && replay(self.runs(x)) == u
     }
@@ -224,7 +220,7 @@ impl Engine {
         self.logs@[x].known@
     }
 
-    /// everyone but x is as in `old`
+    /// others are as in `old`
     pub open spec fn differs_only_at(&self, old: Engine, x: u128) -> bool {
         forall|y: u128| y != x ==> {
             &&& #[trigger] self.has(y) == old.has(y)
@@ -242,7 +238,7 @@ impl Engine {
         Engine { state: State::new(), logs: Table::new() }
     }
 
-    /// The users, if this one is known. Without an answer, open it first.
+    /// None: open user first.
     pub fn at(&self, uid: u128) -> (s: Option<&State>)
         ensures
             s is Some == self.has(uid),
@@ -251,7 +247,7 @@ impl Engine {
         if self.logs.has(uid) { Some(&self.state) } else { None }
     }
 
-    /// The user a live session belongs to, if in memory.
+    /// Only if in memory.
     pub fn session(&self, c: &Claims, now: u64) -> (u: Option<&User>)
         ensures
             u is Some <==> self@.contains_key(c.uid) && model::live(self@[c.uid], *c, now),
@@ -260,8 +256,7 @@ impl Engine {
         self.state.session(c, now)
     }
 
-    /// One request: exactly `model::step`. No answer if the user is not in memory. With the answer comes whether
-    /// there is something to save.
+    /// Exactly `model::step`. None: user is not in memory. Bool: there is something to save.
     pub fn serve(self, r: Req, now: u64) -> (out: (Engine, Option<(Resp, bool)>))
         ensures
             out.1 is Some == self.has(model::subject(r@)),
@@ -281,7 +276,7 @@ impl Engine {
         if ds.len() == 0 {
             assert(deltas(all) =~= Seq::empty());
             assert(model::set(self@, uid, u) =~= self@);
-            // only then can it be that nothing is known of the user
+            // only then may user be unknown here
             if matches!(resp, Resp::Denied) && !self.logs.has(uid) {
                 return (self, None);
             }
@@ -329,7 +324,7 @@ impl Engine {
         (e, Some((resp, true)))
     }
 
-    /// Of the user's newest row. Zero without any.
+    /// Of newest row, zero without rows.
     pub fn version(&self, uid: u128) -> u64 {
         match self.logs.get(uid) {
             Some(log) => log.version,
@@ -337,7 +332,7 @@ impl Engine {
         }
     }
 
-    /// How the user's newest row begins: no other row begins like it.
+    /// No other row begins like it.
     pub fn tip(&self, uid: u128) -> &[u8] {
         match self.logs.get(uid) {
             Some(log) => log.tip.as_slice(),
@@ -345,7 +340,7 @@ impl Engine {
         }
     }
 
-    /// Takes what waits as the user's next row. The caller saves it, then answers.
+    /// Takes what waits as next row. Caller saves it, then answers.
     pub fn seal(self, uid: u128) -> (out: (Engine, Option<Sealed>))
         ensures
             out.0@ == self@,
@@ -439,10 +434,9 @@ impl Engine {
         (Engine { state: self.state, logs: logs.insert(uid, log) }, Some(Sealed { row, whole, before, after }))
     }
 
-    /// Takes a user into memory from its rows, oldest first; without rows, there is none. The only way in.
+    /// Only way into memory. Rows oldest first, none = no such user.
     ///
-    /// Nothing in between is missing, changed or out of place, or this fails. If this program wrote the rows, it does
-    /// not fail, and the user is the one that was saved.
+    /// Fails if anything is missing, changed or out of place. Never fails on rows this program wrote, and gives the user that was saved.
     #[verifier::loop_isolation(false)]
     pub fn open(self, uid: u128, rows: &Vec<(u64, &[u8])>, Ghost(runs): Ghost<Seq<Seq<model::Delta>>>) -> (out: (
         Engine,
@@ -549,7 +543,7 @@ impl Engine {
         (out, Ok(()))
     }
 
-    /// Takes a user from another engine, which opened it elsewhere.
+    /// Opened elsewhere, by other engine.
     pub fn adopt(self, uid: u128, other: Engine) -> (e: Engine)
         ensures
             e.differs_only_at(self, uid),
@@ -573,7 +567,7 @@ impl Engine {
         }
     }
 
-    /// Bytes in the user's first row, and in those after it.
+    /// (first row, those behind)
     pub fn stored(&self, uid: u128) -> (u64, u64) {
         match self.logs.get(uid) {
             Some(log) => (log.base, log.grown),
@@ -581,7 +575,7 @@ impl Engine {
         }
     }
 
-    /// Bytes of changes that wait for the user's next row.
+    /// Bytes for next row.
     pub fn waiting(&self, uid: u128) -> usize {
         match self.logs.get(uid) {
             Some(log) => log.payload.len(),
@@ -589,7 +583,7 @@ impl Engine {
         }
     }
 
-    /// Takes note that `grown` bytes of rows went into a first one, which now has `base`.
+    /// `grown` bytes of rows went into first one, which now has `base`.
     pub fn folded(self, uid: u128, base: u64, grown: u64) -> (e: Engine)
         ensures
             e@ == self@,
@@ -613,7 +607,7 @@ impl Engine {
         Engine { state: self.state, logs }
     }
 
-    /// Forgets a user. What was not saved is lost.
+    /// What was not saved is lost.
     pub fn drop(self, uid: u128) -> (e: Engine)
         ensures
             !e.has(uid),
@@ -624,7 +618,7 @@ impl Engine {
     }
 }
 
-/// A copy that is missing changes no answer: with all users in memory it would be the same.
+/// Missing copy changes no answer: same as with all users in memory.
 proof fn answers_do_not_depend_on_memory(tracked some: Engine, all: model::State, r: model::Req, now: u64)
     requires
         some.copies(all),
@@ -639,13 +633,12 @@ proof fn answers_do_not_depend_on_memory(tracked some: Engine, all: model::State
     assert(some@.get(x) == all.get(x));
 }
 
-/// this row alone makes the user that these runs make
+/// this row alone makes user that these runs make
 pub open spec fn folds(uid: u128, whole: (u64, Seq<u8>), runs: Seq<Seq<model::Delta>>) -> bool {
     exists|run: Seq<model::Delta>| holds(uid, whole, true, run) && #[trigger] model::fold(None, run) == replay(runs)
 }
 
-/// One row for the place of the newest of these and of all before it. An error if they cannot be read, or if there
-/// are none.
+/// Replaces newest of these and all before it. Error: unreadable, or no rows.
 fn fold_rows(uid: u128, rows: &Vec<(u64, &[u8])>, Ghost(runs): Ghost<Seq<Seq<model::Delta>>>) -> (out: Result<Row, Fault>)
     ensures
         out is Ok ==> rows.len() > 0 && out->Ok_0.version == rows@.last().0 && intact(uid, plain(rows@)),
@@ -670,8 +663,7 @@ fn fold_rows(uid: u128, rows: &Vec<(u64, &[u8])>, Ghost(runs): Ghost<Seq<Seq<mod
     Ok(whole)
 }
 
-/// What `fold_rows` makes of the oldest rows can take their place at any time, whatever was added behind them meanwhile:
-/// `open` finds nothing missing, and the same user.
+/// Fold of oldest rows can replace them at any time, whatever was added behind: `open` finds nothing missing, and same user.
 proof fn folding_changes_nothing(
     uid: u128,
     rows: Seq<(u64, Seq<u8>)>,
@@ -739,7 +731,7 @@ proof fn folded_rows_fit(
     }
 }
 
-/// what follows does the same to the same user, wherever that came from
+/// what follows does same to same user, wherever that came from
 proof fn replay_from(a: Seq<Seq<model::Delta>>, rest: Seq<Seq<model::Delta>>, b: Seq<Seq<model::Delta>>)
     ensures
         replay(a) == replay(b) ==> replay(a + rest) == replay(b + rest),
@@ -759,12 +751,12 @@ pub open spec fn plain(rows: Seq<(u64, &[u8])>) -> Seq<(u64, Seq<u8>)> {
     rows.map_values(|r: (u64, &[u8])| (r.0, r.1@))
 }
 
-/// `open` for callers outside the proofs.
+/// Outside proofs.
 pub fn open(e: Engine, uid: u128, rows: &Vec<(u64, &[u8])>) -> (Engine, Result<(), Fault>) {
     e.open(uid, rows, Ghost(arbitrary()))
 }
 
-/// `fold_rows` for callers outside the proofs.
+/// Outside proofs.
 pub fn fold(uid: u128, rows: &Vec<(u64, &[u8])>) -> Result<Row, Fault> {
     fold_rows(uid, rows, Ghost(arbitrary()))
 }
@@ -803,7 +795,7 @@ fn enclose(uid: u128, version: u64, first: bool, payload: Vec<u8>) -> (r: Row)
     r
 }
 
-/// Whether this is a row of this user, at this place, unchanged. `payload`: what was written, if anything was.
+/// Row of this user, at this place, unchanged? `payload`: what was written, if anything.
 fn authentic(uid: u128, version: u64, first: bool, body: &[u8], Ghost(payload): Ghost<Seq<u8>>) -> (ok: bool)
     ensures
         ok ==> body.len() >= HEAD && body@ == row(uid, version, first, body@.skip(HEAD as int)),
@@ -849,7 +841,7 @@ spec fn makes(out: Seq<u8>, log: Seq<model::Delta>, u: model::User) -> bool {
     out == encoded_all(log) && sound(log) && model::fold(None, log) == Some(u)
 }
 
-/// A user as records that make it from nothing.
+/// Records that make user from nothing.
 fn snapshot(u: Option<&User>) -> (out: (Vec<u8>, Ghost<Seq<model::Delta>>))
     ensures
         out.0@ == encoded_all(out.1@),
@@ -865,7 +857,7 @@ fn snapshot(u: Option<&User>) -> (out: (Vec<u8>, Ghost<Seq<model::Delta>>))
         Some(u) => u,
         None => return (out, log),
     };
-    // more than enough; to grow it would copy a large user again and again
+    // more than enough: growing would copy large user again and again
     out.reserve(u.bytes as usize);
     let d = Delta::Open { epoch: u.epoch, rev: u.rev, profile: u.profile.clone(), keys: u.keys.clone() };
     note(&mut out, &mut log, &d);
@@ -881,7 +873,6 @@ fn snapshot(u: Option<&User>) -> (out: (Vec<u8>, Ghost<Seq<model::Delta>>))
     (out, log)
 }
 
-/// Appends the user's passkeys, to records that make `base`.
 fn put_passkeys(out: &mut Vec<u8>, log: &mut Ghost<Seq<model::Delta>>, u: &User, Ghost(base): Ghost<model::User>)
     requires
         makes(old(out)@, old(log)@, base),
@@ -919,7 +910,6 @@ fn put_passkeys(out: &mut Vec<u8>, log: &mut Ghost<Seq<model::Delta>>, u: &User,
     assert(done =~= want);
 }
 
-/// Appends the user's devices, to records that make `base`.
 fn put_devices(out: &mut Vec<u8>, log: &mut Ghost<Seq<model::Delta>>, u: &User, Ghost(base): Ghost<model::User>)
     requires
         makes(old(out)@, old(log)@, base),
@@ -960,7 +950,6 @@ fn put_devices(out: &mut Vec<u8>, log: &mut Ghost<Seq<model::Delta>>, u: &User, 
     assert(done =~= want);
 }
 
-/// Appends the user's items, to records that make `base`.
 fn put_items(out: &mut Vec<u8>, log: &mut Ghost<Seq<model::Delta>>, u: &User, Ghost(base): Ghost<model::User>)
     requires
         makes(old(out)@, old(log)@, base),
@@ -1000,7 +989,6 @@ fn put_items(out: &mut Vec<u8>, log: &mut Ghost<Seq<model::Delta>>, u: &User, Gh
     assert(done =~= want);
 }
 
-/// Appends the user's asks, to records that make `base`.
 fn put_asks(out: &mut Vec<u8>, log: &mut Ghost<Seq<model::Delta>>, u: &User, Ghost(base): Ghost<model::User>)
     requires
         makes(old(out)@, old(log)@, base),
@@ -1040,7 +1028,7 @@ fn put_asks(out: &mut Vec<u8>, log: &mut Ghost<Seq<model::Delta>>, u: &User, Gho
     assert(done =~= want);
 }
 
-/// Replays the records of one row onto a user. `run`: what was written there, if anything was.
+/// Replays one row onto a user. `run`: what was written there, if anything.
 #[verifier::loop_isolation(false)]
 fn load(payload: &[u8], user: Option<User>, Ghost(run): Ghost<Seq<model::Delta>>) -> (out: Option<Option<User>>)
     ensures
@@ -1102,4 +1090,4 @@ fn load(payload: &[u8], user: Option<User>, Ghost(run): Ghost<Seq<model::Delta>>
     Some(user)
 }
 
-} // verus!
+}

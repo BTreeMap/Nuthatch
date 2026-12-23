@@ -1,5 +1,3 @@
-//! What is saved, and what becomes of answers when a save fails or the session is lost.
-
 use super::conn::Conn;
 use super::{DATABASE, Loop, OPENED, PARTS, READER};
 use crate::app::{Need, Refusal, Shown};
@@ -17,8 +15,7 @@ use std::os::unix::net::UnixStream;
 const UNSAVED: Refusal = Refusal(503, "The server could not save this change. Try again.");
 
 impl Loop {
-    /// Gives PostgreSQL what there is to do, as far as it is free: users to read or fold, changes to save. A fold
-    /// goes first, because it takes only users who are not being saved.
+    /// Fold first: takes only users who are not being saved.
     pub(super) fn proceed(&mut self) -> Result<()> {
         self.employ();
         match self.save() {
@@ -41,9 +38,8 @@ impl Loop {
         if all.is_empty() { Ok(()) } else { store.log.save() }
     }
 
-    /// One of the connections has something to say.
     pub(super) fn database(&mut self, which: u64) -> Result<()> {
-        // or had, before it was given up
+        // may speak after it was given up
         let Some(store) = &mut self.store else { return Ok(()) };
         match which {
             PARTS => self.pass(),
@@ -62,7 +58,7 @@ impl Loop {
         }
     }
 
-    /// The save is done, but for these users: they are read again.
+    /// Except these: read again.
     fn saved(&mut self, but: &[u128]) {
         for uid in self.app.saved(but) {
             if self.app.is_grown(uid) {
@@ -75,7 +71,7 @@ impl Loop {
         self.release();
     }
 
-    /// Of all that waits for a version of this user, only what shows `saved` or older is true.
+    /// Only answers that show `saved` or older are true.
     pub(super) fn judge(&mut self, uid: u128, saved: u64) {
         let fails = |shown: &Shown| shown.uid == uid && shown.version > saved;
         for i in 0..self.held.len() {
@@ -92,19 +88,18 @@ impl Loop {
         self.app.announce(Push::account(uid, Topic::Vault, 0, self.app.now));
     }
 
-    /// Puts an error in place of an answer that waits.
+    /// In place of answer that waits.
     pub(super) fn fail(&mut self, i: usize, Refusal(status, message): Refusal) {
         let Some(conn) = &mut self.conns[i] else { return };
         let Some(hold) = conn.hold.take() else { return };
         conn.output.truncate(hold.from);
-        // what was to follow the answer does not
+        // what was to follow answer does not
         conn.last |= conn.socket.is_some() || conn.transfer.is_some();
         Reply::new(&mut conn.output, hold.manner.origin, conn.last).error(status, message);
         self.ready.push(i);
     }
 
-    /// Lets answers go that waited, and goes on with what came after their requests. They are sent at the end of the
-    /// turn: the next save starts first.
+    /// Sent at end of turn: next save starts first.
     pub(super) fn release(&mut self) {
         for i in std::mem::take(&mut self.held) {
             let Some(conn) = &mut self.conns[i] else { continue };
@@ -134,7 +129,7 @@ impl Loop {
         Ok(())
     }
 
-    /// The session is lost, and with it the lock: nobody stays in memory. Another thread waits for PostgreSQL.
+    /// Lock is lost too, so nobody stays in memory. Thread waits for PostgreSQL.
     pub(super) fn lose(&mut self, e: anyhow::Error) -> Result<()> {
         eprintln!("the connection to {} is lost, and requests wait for it: {e:#}", self.target);
         self.store = None;
@@ -161,7 +156,7 @@ impl Loop {
         epoll::add(&self.poll, &ours, epoll::EventData::new_u64(OPENED), epoll::EventFlags::IN)?;
         let target = self.target.clone();
         let thread = std::thread::Builder::new().name("database".into()).spawn(move || {
-            // closed at the end, which wakes the loop
+            // closed at end: wakes loop
             let _theirs = theirs;
             Store::open(&target)
         })?;
@@ -169,7 +164,7 @@ impl Loop {
         Ok(())
     }
 
-    /// There is another session. Whoever is needed or in doubt is read again.
+    /// Whoever is needed or in doubt is read again.
     pub(super) fn reopen(&mut self) -> Result<()> {
         let Some((_, thread)) = self.opening.take() else { return Ok(()) };
         self.attach(thread.join().map_err(|_| anyhow!("the database thread ended"))??)?;

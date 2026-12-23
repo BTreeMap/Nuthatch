@@ -1,4 +1,4 @@
-//! The state that runs. Every function here is proved equal to its line in `model.rs`.
+//! State that runs. Every function is proved equal to its line in `model.rs`.
 
 use crate::model;
 use crate::model::{ASK_LIFE, LIMIT, MAX_ASKS, TOKEN_LIFE, TOUCH_LIFE};
@@ -50,12 +50,12 @@ pub struct User {
     pub bytes: u64,
 }
 
-/// At most what something of `n` bytes takes, with what is around it: in memory, or in an answer.
+/// At most what something of `n` bytes takes in memory, or in an answer.
 pub fn cost(n: usize) -> u64 {
     (n as u64).saturating_add(n as u64 / 8).saturating_add(768)
 }
 
-/// The users in memory. A user changes through `User::alter` alone.
+/// Users in memory. Only `User::alter` changes one.
 pub struct State {
     users: Table<User>,
 }
@@ -77,7 +77,7 @@ pub enum Req {
 }
 
 impl Req {
-    /// The user it is about: no other changes, and no other shows in the answer.
+    /// No other user changes, and no other shows in answer.
     pub fn subject(&self) -> (uid: u128)
         ensures
             uid == model::subject(self@),
@@ -275,7 +275,7 @@ impl View for Delta {
     }
 }
 
-/// what a request did: deltas in order, one unless keys rotate
+/// in order, one unless keys rotate
 pub open spec fn deltas(ds: Seq<Delta>) -> Seq<model::Delta> {
     ds.map_values(|d: Delta| d@)
 }
@@ -376,7 +376,7 @@ impl User {
             ensures
                 r == self.passkeys@.contains_key(cred),
             { self.passkeys.has(cred) };
-        // as many, and each one known: the same ids
+        // as many, and each one known: same ids
         let b = items.len() == self.items.len() && wrapped.len() == self.passkeys.len() && items.all(
             is_current,
             Ghost(current),
@@ -446,7 +446,7 @@ fn one(d: Delta) -> (v: Vec<Delta>)
     v
 }
 
-/// the deltas say what the change says
+/// deltas say what change says
 pub open spec fn says(u: Option<model::User>, ds: Seq<Delta>, c: model::Change) -> bool {
     model::fold(u, deltas(ds)) == model::effect(u, c)
 }
@@ -657,7 +657,7 @@ impl User {
         out
     }
 
-    /// The only way a user changes, for requests and for stored rows alike.
+    /// Only way a user changes, for requests and stored rows alike.
     pub(crate) fn alter(u: Option<User>, d: Delta) -> (r: Option<User>)
         ensures
             opt(r) == model::alter(opt(u), d@),
@@ -801,7 +801,7 @@ impl State {
         s
     }
 
-    /// What a request would do, and its answer. Changes nothing.
+    /// Changes nothing.
     pub fn decide(&self, r: Req, now: u64) -> (out: (Vec<Delta>, Resp))
         ensures
             ({
@@ -873,7 +873,6 @@ impl State {
         }
     }
 
-    /// Takes a user out.
     pub(crate) fn take(self, uid: u128) -> (out: (State, Option<User>))
         ensures
             out.0@ == self@.remove(uid),
@@ -899,7 +898,7 @@ impl State {
         s
     }
 
-    /// The user a live session belongs to. Handlers get no other view of a vault.
+    /// Handlers get no other view of a vault.
     pub fn session(&self, c: &Claims, now: u64) -> (u: Option<&User>)
         ensures
             u is Some <==> self@.contains_key(c.uid) && model::live(self@[c.uid], *c, now),
@@ -911,7 +910,7 @@ impl State {
         }
     }
 
-    /// Public key a passkey response must verify under.
+    /// Passkey response must verify under it.
     pub fn passkey(&self, uid: u128, cred: u128) -> (p: Option<&Passkey>)
         ensures
             match p {
@@ -926,7 +925,7 @@ impl State {
         }
     }
 
-    /// A request to join, for whoever knows its access code.
+    /// For who knows its access code.
     pub fn ask(&self, uid: u128, rq: u128, code: &Vec<u8>) -> (a: Option<&Ask>)
         ensures
             a is Some ==> self@.contains_key(uid) && self@[uid].asks.contains_key(rq) && self@[uid].asks[rq] == a->0@
@@ -941,7 +940,7 @@ impl State {
         }
     }
 
-    /// A user without a session, for what the server does by itself and for signed links.
+    /// Without session: for what server does itself, and for signed links.
     pub fn user(&self, uid: u128) -> (u: Option<&User>)
         ensures
             u is Some == self@.contains_key(uid),
@@ -951,4 +950,4 @@ impl State {
     }
 }
 
-} // verus!
+}
