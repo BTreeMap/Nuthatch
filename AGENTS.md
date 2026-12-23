@@ -130,6 +130,10 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - Incoming = plain HTTP/1.1. TLS, client certificates = proxy's work, never trust what proxy checked. Proofs hold without it.
 - First check problem exists, then simplest design. Prefer deleting to adding. One implementation per concern. Abstraction only for second real use.
 - Files small, single-purpose.
+- Test waits for event, never for time: slow machine must not fail it. `eventually`, `hears`, `heard`, `says` wait; `LATE` is one limit for all, only hang reaches it. Rule about time = `pass` moves server's clock (file in `NUTHATCH_TEST_CLOCK`, debug builds only), once just before its end, once just after.
+- Server line that no test expects fails that test. Test makes trouble = it names line with `may_say`.
+- `tests/answers/session.txt` = every route, whole answer, what other devices hear. New route or field = new lines there: `ANSWERS=write cargo test --test answers`, then read diff as app would.
+- New assertion: put defect in, see test fail, then keep it.
 - Dependencies latest stable. Official actions pinned to `v{major}`. Other CI downloads pinned by version and SHA-256.
 - Icons = redirect to icon server (`icon.rs`): app fetches, server does not. Private names, and names next to vault's own, never leave: globe.
 - Only outbound requests = phone push to Bitwarden's relay, off unless ID and key are set. Relay gets ids, times, kind of change, phone's address: nothing more, ever. It keeps addresses, server does not. Be polite to it: one call per user and 5 seconds, back off up to an hour. Phone registers once a day (iOS) or a week (Android): refuse address when push is off, or turning it on later does nothing for a week.

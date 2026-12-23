@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const IDLE: &str = "state <> 'active'";
 const WAITING: &str = "wait_event_type = 'Lock'";
@@ -379,28 +379,28 @@ fn requests_wait_for_the_database_and_not_for_ever() {
         holds.join().unwrap().unwrap();
     });
     s.says("is lost, and requests wait for it");
-    let start = Instant::now();
     let mut second = App::from(Http::new(s.port), app.login.clone(), 1);
-    std::thread::scope(|scope| {
-        let get = scope.spawn(|| second.call("GET", "/api/sync", Value::Null));
-        let put = app.call("POST", "/api/ciphers", cipher("2.two|x|y"));
-        for answer in [get.join().unwrap(), put] {
-            assert_eq!((answer.status, answer.message().contains("cannot reach its database")), (503, true));
-        }
-    });
-    assert!((10..30).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
+    second.send("GET", "/api/sync", "");
+    app.send("POST", "/api/ciphers", &cipher("2.two|x|y").to_string());
+    // it has read them
+    s.pass(0);
+    s.pass(2);
+    assert!(second.http.waits() && app.http.waits());
+    s.pass(10);
+    for http in [&mut second.http, &mut app.http] {
+        let answer = http.read().unwrap();
+        assert_eq!((answer.status, answer.message().contains("cannot reach its database")), (503, true));
+    }
     // even if thrown out while it waits its turn
     eventually(|| s.sql(waiting).len() == 1);
     assert_eq!(disconnect(&s, WAITING), 1);
     // needs nobody's data
     assert_eq!(app.http.call("GET", "/alive", &[], b"").status, 200);
-    std::thread::scope(|scope| {
-        let get = scope.spawn(|| second.call("GET", "/api/sync?excludeDomains=true", Value::Null));
-        std::thread::sleep(Duration::from_millis(500));
-        assert!(!get.is_finished());
-        holder.rows(&format!("SELECT pg_advisory_unlock({lock})")).unwrap();
-        assert_eq!(get.join().unwrap().ok().json(), before);
-    });
+    second.send("GET", "/api/sync?excludeDomains=true", "");
+    s.pass(0);
+    assert!(second.http.waits());
+    holder.rows(&format!("SELECT pg_advisory_unlock({lock})")).unwrap();
+    assert_eq!(second.http.read().unwrap().ok().json(), before);
 }
 
 #[test]
@@ -438,24 +438,22 @@ fn an_upload_ends_with_the_connection_and_can_be_repeated() {
 
 #[test]
 fn an_answer_that_waits_too_long_says_that_it_does_not_know() {
-    let s = Server::start();
+    let mut s = Server::start();
     let keys = ["a@example.org", "b@example.org"].map(|email| join(&s, email));
     let [mut a, mut b] = [0, 1].map(|n| App::login(&s, &keys[n], 1));
     let before = b.sync();
     let mut slow = database(&s.database);
     slow.rows("BEGIN").unwrap();
     slow.rows("LOCK TABLE nuthatch_log IN EXCLUSIVE MODE").unwrap();
-    let start = Instant::now();
-    std::thread::scope(|scope| {
-        let put = scope.spawn(|| a.call("POST", "/api/ciphers", cipher("2.slow|x|y")));
-        while !put.is_finished() {
-            assert_eq!(b.sync(), before);
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        let answer = put.join().unwrap();
-        assert_eq!((answer.status, answer.message().contains("cannot tell yet")), (503, true));
-    });
-    assert!((10..30).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
+    a.send("POST", "/api/ciphers", &cipher("2.slow|x|y").to_string());
+    s.pass(0);
+    s.pass(2);
+    assert!(a.http.waits());
+    assert_eq!(b.sync(), before);
+    s.pass(10);
+    let answer = a.http.read().unwrap();
+    assert_eq!((answer.status, answer.message().contains("cannot tell yet")), (503, true));
+    assert_eq!(b.sync(), before);
     slow.rows("COMMIT").unwrap();
     assert_eq!(names(&mut a).get("2.slow|x|y"), Some(&1));
 }

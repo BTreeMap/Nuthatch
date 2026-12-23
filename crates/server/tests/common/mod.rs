@@ -239,12 +239,17 @@ impl Server {
         }
     }
 
-    /// Returns once server has done all that is due by then.
-    pub fn pass(&mut self, seconds: u64) {
+    /// Server sees it when next request wakes it.
+    pub fn jump(&mut self, seconds: u64) {
         self.ahead += seconds;
         let next = self.clock.with_extension("next");
         std::fs::write(&next, self.ahead.to_string()).unwrap();
         std::fs::rename(&next, &self.clock).unwrap();
+    }
+
+    /// Returns once server has done all that is due by then.
+    pub fn pass(&mut self, seconds: u64) {
+        self.jump(seconds);
         // first answer may leave before end of its turn
         let mut http = Http::new(self.port);
         for _ in 0..2 {
@@ -457,6 +462,11 @@ impl Http {
         };
         self.stream.set_nonblocking(false).unwrap();
         why != ErrorKind::WouldBlock
+    }
+
+    /// No answer yet.
+    pub fn waits(&mut self) -> bool {
+        !self.is_over() && self.buf.is_empty()
     }
 
     /// Kind, contents. None: server hung up.
@@ -686,6 +696,11 @@ impl App {
         let body = if body.is_null() { String::new() } else { body.to_string() };
         self.http.send(method, path, &[("authorization", &bearer)], body.as_bytes())?;
         self.http.read()
+    }
+
+    pub fn send(&mut self, method: &str, path: &str, body: &str) {
+        let bearer = format!("Bearer {}", self.token);
+        self.http.send(method, path, &[("authorization", &bearer)], body.as_bytes()).unwrap();
     }
 
     pub fn get(&mut self, path: &str) -> Value {
