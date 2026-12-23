@@ -33,12 +33,6 @@ pub const FORMAT: u8 = 1;
 
 pub const HEAD: usize = 2 + TAG;
 
-/// Bytes of changes worth another copy of the whole user.
-const SLACK: u64 = 1 << 20;
-
-/// A row is one value, and PostgreSQL takes values up to 1 GiB.
-const LARGEST: u64 = 512 << 20;
-
 pub open spec fn start(uid: u128, version: u64, first: bool) -> Seq<u8> {
     seq![FORMAT, if first { 0u8 } else { 1u8 }] + spec_u128_to_le_bytes(uid) + spec_u64_to_le_bytes(version)
 }
@@ -143,7 +137,7 @@ impl Row {
 /// What is to be saved of one user.
 pub struct Sealed {
     pub row: Row,
-    /// The whole user. Takes the place of `row` and of all rows before it.
+    /// An empty row for a user who left. Takes the place of `row` and of all rows before it.
     pub whole: Option<Row>,
     /// whether there was a user before, and is one after
     pub before: bool,
@@ -409,13 +403,11 @@ impl Engine {
                 }
             }
         }
-        let large = grown > base.saturating_add(SLACK) && base.saturating_add(grown) < LARGEST;
-        let (whole, base, grown) = if large || !after {
-            let (payload, run) = snapshot(user);
-            let whole = enclose(uid, version, true, payload);
+        let (whole, base, grown) = if !after {
+            let whole = enclose(uid, version, true, Vec::new());
             proof {
                 now_rows = seq![whole@];
-                now_runs = seq![run@];
+                now_runs = seq![Seq::empty()];
                 reveal_with_fuel(replay, 2);
                 assert(now_runs.drop_last() =~= Seq::empty());
             }

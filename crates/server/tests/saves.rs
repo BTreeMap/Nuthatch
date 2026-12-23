@@ -39,11 +39,6 @@ fn refuse(s: &Server, owner: &str) {
     ));
 }
 
-fn sorted(mut sync: Value) -> Value {
-    sync["ciphers"].as_array_mut().unwrap().sort_by_key(|x| x["id"].as_str().unwrap().to_owned());
-    sync
-}
-
 fn owner(app: &mut App) -> String {
     app.sync()["profile"]["id"].as_str().unwrap().to_owned()
 }
@@ -235,23 +230,17 @@ fn whose_joining_is_not_saved_can_join_again() {
     assert_eq!(s.sql("SELECT FROM nuthatch_address").len(), 0);
     s.sql("DROP TRIGGER refuse ON nuthatch_log");
     join(200);
-    // an address that another server gave away meanwhile
+    // an address is whose the database says, whether this server knows of it or not
     s.sql("INSERT INTO nuthatch_address VALUES ('b@example.org', uuidv4())");
     let (invite, email) = s.invite("b@example.org");
-    let mut http = Http::new(s.port);
     let body = json!({"invite": invite, "email": email}).to_string();
-    let options = http.call("POST", "/api/join/options", &[], body.as_bytes()).ok().json();
-    let body = json!({
-        "invite": invite, "email": email, "keys": keys(),
-        "passkey": new_passkey(&Passkey::new(vec![0; 16]), &options["options"]),
-    });
-    assert_eq!(http.call("POST", "/api/join", &[], body.to_string().as_bytes()).status, 503);
-    assert_eq!(s.sql("SELECT DISTINCT owner FROM nuthatch_log").len(), 1);
+    let taken = Http::new(s.port).call("POST", "/api/join/options", &[], body.as_bytes());
+    assert_eq!((taken.status, taken.message().contains("already an account")), (403, true));
 }
 
 #[test]
 fn an_old_copy_saves_nothing() {
-    let s = Server::start();
+    let s = Server::steady();
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
     for i in 0..3 {
@@ -303,19 +292,19 @@ fn an_old_copy_saves_nothing() {
     for i in 0..5 {
         app.call("POST", "/api/ciphers", cipher(&format!("2.theirs {i}|{big}|y"))).ok();
     }
-    let theirs = sorted(app.sync());
-    other.kill();
+    let theirs = app.sync();
     let version = |s: &Server, which: &str| {
         let row = s.sql(&format!("SELECT {which}(version) FROM nuthatch_log WHERE owner = '{whose}'"));
         i64::from_be_bytes(row[0][0][..].try_into().unwrap())
     };
-    assert!(version(&other, "min") > version(&s, "max") + 1, "it was folded");
+    eventually(|| version(&other, "min") > version(&s, "max") + 1);
+    other.kill();
     s.sql("DELETE FROM nuthatch_log");
     s.sql("DELETE FROM nuthatch_address");
     copy(&mut database(&other.database), &s, "");
     app.reconnect(&s);
     assert_eq!(app.call("POST", "/api/ciphers", cipher("2.late|x|y")).status, 503);
-    assert_eq!(sorted(app.sync()), theirs);
+    assert_eq!(app.sync(), theirs);
     app.call("POST", "/api/ciphers", cipher("2.next|x|y")).ok();
     // six of its own, "next" twice among them, and five of the other's
     assert_eq!(names(&mut app).values().sum::<usize>(), 10);
@@ -323,7 +312,7 @@ fn an_old_copy_saves_nothing() {
 
 #[test]
 fn one_accounts_refused_save_is_nobody_elses() {
-    let s = Server::start();
+    let s = Server::steady();
     let keys = ["a@example.org", "b@example.org"].map(|email| join(&s, email));
     let over = AtomicBool::new(false);
     let mut a = App::login(&s, &keys[0], 1);

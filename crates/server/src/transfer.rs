@@ -7,6 +7,9 @@ use crate::parts::{CHUNK, Name, PART};
 use bytes::Bytes;
 use nuthatch_core::state::Claims;
 
+/// Bytes of memory a transfer takes: two chunks here, and as many on their way to PostgreSQL or from it.
+pub const ROOM: usize = 4 * CHUNK;
+
 pub enum Transfer {
     Up(Upload),
     Down(Download),

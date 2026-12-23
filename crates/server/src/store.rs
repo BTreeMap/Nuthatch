@@ -1,23 +1,26 @@
-//! The session with PostgreSQL: two connections, opened together and lost together.
+//! The session with PostgreSQL: three connections, opened together and lost together.
 //!
 //! When it is lost, so is the lock, and another server may have written since. So the next session starts from the
 //! rows, as the first did.
 
-use crate::db::{Contents, Db};
-use crate::file;
+use crate::db::Db;
 use crate::parts::Parts;
 use crate::pg::{Target, passes};
+use crate::reader::Reader;
 use anyhow::{Context, Result};
 use std::time::Duration;
 
 pub struct Store {
     pub log: Db,
+    pub reader: Reader,
     pub parts: Parts,
+    /// how many there were at the start
+    pub accounts: u64,
 }
 
 impl Store {
     /// Connects, however long PostgreSQL takes to start.
-    pub fn open(to: &Target) -> Result<(Store, Contents)> {
+    pub fn open(to: &Target) -> Result<Store> {
         let mut said = false;
         loop {
             match Store::attempt(to) {
@@ -33,11 +36,10 @@ impl Store {
         }
     }
 
-    fn attempt(to: &Target) -> Result<(Store, Contents)> {
-        let (log, contents) = Db::open(to)?;
-        let known = file::known(&contents.engine, &contents.owners);
-        let parts = Parts::open(to, &known, &contents.broken)?;
-        Ok((Store { log, parts }, contents))
+    fn attempt(to: &Target) -> Result<Store> {
+        // first the lock
+        let (log, accounts) = Db::open(to)?;
+        Ok(Store { log, reader: Reader::open(to)?, parts: Parts::open(to)?, accounts })
     }
 }
 

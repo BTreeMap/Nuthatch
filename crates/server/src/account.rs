@@ -7,7 +7,7 @@ use crate::text::{b64, parse_uuid, put_b64, unb64_exact, uuid_text};
 use crate::vault;
 use crate::webauthn::{Assertion, Registration};
 use nuthatch_core::crypto::{hash, random};
-use nuthatch_core::model::{ASK_LIFE, TOKEN_LIFE, TOUCH_LIFE};
+use nuthatch_core::model::{TOKEN_LIFE, TOUCH_LIFE};
 use nuthatch_core::state::{Ask, Asserted, Claims, Device, Op, Passkey, Req, Resp, User};
 use nuthatch_core::token::{SEALED, access, challenge, invitation, open_invitation};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -18,6 +18,8 @@ use std::borrow::Cow;
 const FAILED: Refusal = Refusal(400, "The server did not accept this passkey. Try again.");
 /// characters, as on Bitwarden's server
 const MAX_NAME: usize = 50;
+/// characters of a public key; one for RSA with 4096 bits has 736
+const MAX_KEY: usize = 4096;
 
 /// `Device::info` in the core.
 #[derive(Serialize, Deserialize)]
@@ -99,9 +101,9 @@ fn invited(app: &App, invite: &str, email: &str) -> Answer<(u128, u64)> {
     if signed != digest(email) || app.now >= until {
         return Err(UNINVITED);
     }
-    match app.emails.get(email) {
+    match app.owner_but(uid, email)? {
         Some(owner) => {
-            app.concerns(*owner);
+            app.concerns(owner);
             Err(USED)
         }
         None => Ok((uid, until)),
@@ -189,7 +191,7 @@ pub fn add_passkey_options(app: &App, c: &Claims, out: &mut Vec<u8>) -> Answer {
 pub fn add_passkey(app: &mut App, c: &Claims, body: &[u8]) -> Answer {
     let (cred, passkey) = new_passkey(app, &serde_json::from_slice(body).map_err(|_| UNREADABLE)?, c.uid)?;
     app.act(c, Op::AddPasskey { cred, passkey })?;
-    app.pushes.push(Push::account(c.uid, Topic::Vault, 0, app.now));
+    app.announce(Push::account(c.uid, Topic::Vault, 0, app.now));
     Ok(())
 }
 
@@ -198,7 +200,7 @@ pub fn drop_passkey(app: &mut App, c: &Claims, cred: u128) -> Answer {
         return Err(Refusal(400, "This is your last passkey. Add another one before you remove it."));
     }
     app.act(c, Op::DropPasskey { cred })?;
-    app.pushes.push(Push::account(c.uid, Topic::SignedOut, 0, app.now));
+    app.announce(Push::account(c.uid, Topic::SignedOut, 0, app.now));
     Ok(())
 }
 
@@ -240,11 +242,11 @@ pub fn join(app: &mut App, body: &[u8]) -> Answer {
     let email = join.email.into_owned();
     Keyring::read(join.keys.get().as_bytes()).ok_or(UNREADABLE)?;
     let (cred, passkey) = new_passkey(app, &join.passkey, uid)?;
-    let profile = Profile { email: email.clone(), name: None, color: None, created: app.now }.bytes();
+    let profile = Profile { email, name: None, color: None, created: app.now }.bytes();
     let keys = join.keys.get().as_bytes().to_vec();
     match app.serve(Req::Join { uid, until, profile, keys, cred, passkey })? {
         Resp::Done => {
-            app.emails.insert(email, uid);
+            app.index(uid);
             Ok(())
         }
         _ => Err(USED),
@@ -392,7 +394,7 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
         }
         // approval by another device travels as a password sign-in
         "password" if !g.request.is_empty() => {
-            let uid = *app.emails.get(&normal(&g.username)).ok_or(NOT_APPROVED)?;
+            let uid = app.owner(&normal(&g.username))?.ok_or(NOT_APPROVED)?;
             let rq = parse_uuid(&g.request).ok_or(UNREADABLE)?;
             let code = hash(g.code.as_bytes());
             approved = app.here(uid)?.ask(uid, rq, &code).and_then(|ask| ask.key.clone());
@@ -444,7 +446,6 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
         out.raw(r#","CredentialId":"#).text(&i.id).raw(r#","Transports":[]}"#);
     }
     out.raw("}}");
-    app.asks.retain(|rq, _| parse_uuid(&g.request) != Some(*rq));
     app.signed_in(c.dev);
     Ok(())
 }
@@ -571,7 +572,7 @@ pub fn set_profile(app: &mut App, c: &Claims, body: &[u8], avatar: bool, out: &m
         p.name = sent.name.filter(|n| !n.is_empty())
     }
     let rev = app.act(c, Op::Profile { profile: p.bytes() })?;
-    app.pushes.push(Push::vault(c, Topic::Vault, 0, rev));
+    app.announce(Push::vault(c, Topic::Vault, 0, rev));
     profile(app, c, out)
 }
 
@@ -650,7 +651,7 @@ pub fn leave(app: &mut App, c: &Claims) -> Answer {
         _ => e,
     })?;
     app.erased.push((c.uid, None));
-    app.pushes.push(Push::account(c.uid, Topic::SignedOut, 0, app.now));
+    app.announce(Push::account(c.uid, Topic::SignedOut, 0, app.now));
     Ok(())
 }
 
@@ -701,6 +702,10 @@ fn is_phone(d: &Device) -> bool {
 /// Whether a phone other than the one that caused it is to hear of this. After everything was signed out there is no
 /// telling.
 pub fn concerns_phones(app: &App, push: &Push) -> bool {
+    // apps that wait for an approval ask for it themselves, and the relay cannot reach one device alone
+    if push.guest || push.only.is_some() {
+        return false;
+    }
     if push.topic == Topic::SignedOut {
         return true;
     }
@@ -736,7 +741,7 @@ pub fn drop_device(app: &mut App, c: &Claims, dev: u128) -> Answer {
     if let Some(phones) = app.phones.as_ref().filter(|_| phone) {
         phones.forget(c.uid, dev);
     }
-    app.pushes.push(Push::device(c.uid, dev, Topic::SignedOut, app.now));
+    app.announce(Push::device(c.uid, dev, Topic::SignedOut, app.now));
     Ok(())
 }
 
@@ -770,9 +775,13 @@ fn put_ask(app: &App, rq: u128, a: &Ask, out: &mut Vec<u8>) {
 
 pub fn knock(app: &mut App, device: u8, body: &[u8], out: &mut Vec<u8>) -> Answer {
     let k: Knock = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
-    let uid = *app.emails.get(&normal(&k.email)).ok_or(NO_ACCOUNT)?;
+    // anyone can send this, and it is stored
+    if k.public_key.len() > MAX_KEY {
+        return Err(UNREADABLE);
+    }
+    let uid = app.owner(&normal(&k.email))?.ok_or(NO_ACCOUNT)?;
     let dev = parse_uuid(&k.device_identifier).ok_or(UNREADABLE)?;
-    let (rq, code) = (App::id(), hash(k.access_code.as_bytes()));
+    let (rq, code) = (App::ask_id(uid), hash(k.access_code.as_bytes()));
     let info = bytes(&AskInfo { key: k.public_key, r#type: device, created: app.now });
     if app.serve(Req::Knock { uid, rq, dev, code: code.clone(), info })? != Resp::Done {
         return Err(Refusal(
@@ -780,17 +789,14 @@ pub fn knock(app: &mut App, device: u8, body: &[u8], out: &mut Vec<u8>) -> Answe
             "Too many sign-in requests are waiting. Answer them, or try again in 15 minutes.",
         ));
     }
-    let now = app.now;
-    app.asks.retain(|_, (_, until)| *until >= now);
-    app.asks.insert(rq, (uid, now + ASK_LIFE));
-    app.pushes.push(Push::account(uid, Topic::Asked, rq, now));
+    app.announce(Push::account(uid, Topic::Asked, rq, app.now));
     put_ask(app, rq, app.here(uid)?.ask(uid, rq, &code).ok_or(NOT_FOUND)?, out);
     Ok(())
 }
 
 /// The waiting device looks, with its access code.
 pub fn waiting(app: &App, rq: u128, code: &str, out: &mut Vec<u8>) -> Answer {
-    let (uid, _) = *app.asks.get(&rq).ok_or(NOT_FOUND)?;
+    let uid = app.asked(rq)?.ok_or(NOT_FOUND)?;
     let ask = app.here(uid)?.ask(uid, rq, &hash(code.as_bytes())).ok_or(NOT_FOUND)?;
     put_ask(app, rq, ask, out);
     Ok(())
@@ -829,7 +835,7 @@ pub fn answer(app: &mut App, c: &Claims, rq: u128, body: &[u8], out: &mut Vec<u8
     if approved {
         out.clear();
         ask(app, c, rq, out)?;
-        app.pushes.push(Push::guest(c.uid, rq, app.now));
+        app.announce(Push::guest(c.uid, rq, app.now));
     }
     Ok(())
 }

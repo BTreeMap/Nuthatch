@@ -14,7 +14,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[path = "../../src/pg.rs"]
 pub mod pg;
@@ -68,6 +68,26 @@ impl Process {
     }
 }
 
+/// Waits for something the server does in its own time.
+#[track_caller]
+pub fn eventually(mut done: impl FnMut() -> bool) {
+    let late = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(Instant::now() < late, "not after 30 seconds");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// An answer with its lists by id. The server gives them in any order.
+pub fn ordered(mut answer: Value) -> Value {
+    if let Value::Object(all) = &mut answer {
+        for list in all.values_mut().filter_map(Value::as_array_mut) {
+            list.sort_by_key(|one| one["id"].as_str().unwrap_or_default().to_owned());
+        }
+    }
+    answer
+}
+
 pub struct Server {
     process: Option<Process>,
     pub database: String,
@@ -83,6 +103,19 @@ impl Server {
         let mut s = Server::new();
         s.boot();
         s
+    }
+
+    /// One that drops nobody from memory by itself, for tests that change rows behind its back.
+    pub fn steady() -> Server {
+        let mut s = Server::new();
+        s.env.push(("NUTHATCH_TEST_FORGETFUL", "0".to_owned()));
+        s.boot();
+        s
+    }
+
+    /// How many parts of files the database holds.
+    pub fn parts(&self) -> usize {
+        self.sql("SELECT FROM nuthatch_file").len()
     }
 
     /// Not started, on a database that exists.
@@ -560,7 +593,13 @@ impl App {
     }
 
     pub fn sync(&mut self) -> Value {
-        self.get("/api/sync?excludeDomains=true")
+        ordered(self.get("/api/sync?excludeDomains=true"))
+    }
+
+    /// The same device over another connection.
+    pub fn again(&self, s: &Server) -> App {
+        let (device, token, refresh) = (self.device.clone(), self.token.clone(), self.refresh.clone());
+        App { http: Http::new(s.port), device, token, refresh, login: Value::Null }
     }
 
     pub fn reconnect(&mut self, s: &Server) {

@@ -7,8 +7,9 @@ use crate::app::{Answer, App, NOT_FOUND, Refusal, STALE, UNREADABLE};
 use crate::file::{self, Files};
 use crate::hub::{Push, Topic};
 use crate::json::{Members, Put};
+use crate::memory::BODY;
 use crate::text::{date, parse_date, parse_uuid, uuid};
-use nuthatch_core::state::{Claims, Item, Op, User};
+use nuthatch_core::state::{Claims, Item, Op, User, cost};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -304,7 +305,7 @@ pub fn show_folder(app: &App, c: &Claims, id: u128, out: &mut Vec<u8>) -> Answer
 
 /// rev: what the change got. Apps skip news no newer than their own copy.
 pub fn told(app: &mut App, c: &Claims, topic: Topic, id: u128, rev: u64) {
-    app.pushes.push(Push::vault(c, topic, id, rev));
+    app.announce(Push::vault(c, topic, id, rev));
 }
 
 pub fn create(app: &mut App, c: &Claims, raw: &[u8]) -> Answer<u128> {
@@ -338,7 +339,15 @@ pub enum Mark {
     Partial(u128, bool),
 }
 
+/// Whether there is room to write all of these again.
+fn room_for(app: &App, c: &Claims, ids: &[u128]) -> Answer {
+    let u = app.user(c)?;
+    let all: usize = ids.iter().filter_map(|id| u.items.get(*id)).map(|item| item.blob.len()).sum();
+    app.allow(u.bytes as usize + BODY * all)
+}
+
 pub fn mark(app: &mut App, c: &Claims, ids: &[u128], mark: Mark) -> Answer {
+    room_for(app, c, ids)?;
     let now = app.now;
     let mut rev = now;
     for id in ids {
@@ -422,6 +431,7 @@ pub fn erase_folder(app: &mut App, c: &Claims, id: u128) -> Answer {
         .filter(|(_, item)| Head::of(&item.blob).is_some_and(|h| h.folder == id))
         .map(|(id, _)| id)
         .collect();
+    room_for(app, c, &inside)?;
     for cipher in inside {
         change(app, c, cipher, |head| head.folder = 0)?;
     }
@@ -462,6 +472,9 @@ pub fn import(app: &mut App, c: &Claims, raw: &[u8]) -> Answer {
         let (cipher, folder) = (ciphers.get_mut(link.key), folders.get(link.value));
         cipher.ok_or(UNREADABLE)?.head.folder = folder.ok_or(UNREADABLE)?.0;
     }
+    let all =
+        folders.iter().map(|(_, blob)| blob.len()).chain(ciphers.iter().map(|c| HEAD + c.members.len()));
+    app.may_grow(c.uid, all.map(|n| cost(n) as usize).sum(), 0)?;
     for (id, blob) in folders {
         app.act(c, Op::Put { id, base: None, blob })?;
     }

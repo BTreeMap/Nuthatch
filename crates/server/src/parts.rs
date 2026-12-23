@@ -2,14 +2,16 @@
 //! not hold up a change.
 //!
 //! What a part belongs to is for the log to say. Parts are written before the log names their file whole, and
-//! deleted after it has dropped it, so a stop in between leaves parts nobody asks for: `open` deletes them. This
-//! connection does not wait for the disk. The log's next commit does, for all that PostgreSQL wrote before it.
+//! deleted after it has dropped it, so a stop in between leaves parts nobody asks for. Those of users who left are
+//! deleted by `open`, those of others when their owner is next in memory. This connection does not wait for the disk.
+//! The log's next commit does, for all that PostgreSQL wrote before it.
 
 use crate::pg::{Pg, Refused, Target};
 use anyhow::{Result, bail};
 use bytes::Bytes;
+use nuthatch_core::engine::HEAD;
 use postgres_protocol::message::backend::Message;
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 
 /// Bytes in a part: with its key, one part fills a page.
 pub const PART: usize = 8088;
@@ -32,21 +34,33 @@ pub struct Name {
     pub file: u128,
 }
 
+/// What an answer is for.
+enum Asked {
+    Transfer(Ticket),
+    /// this owner's files
+    Files(u128),
+    Nothing,
+}
+
 pub struct Parts {
     pg: Pg,
-    /// what was asked, in the order the answers come
-    asked: VecDeque<Option<Ticket>>,
+    /// in the order the answers come
+    asked: VecDeque<Asked>,
     rows: Vec<Bytes>,
     failed: bool,
 }
 
-/// PostgreSQL has finished with a transfer's request: the parts it asked for, none after a write. `None`: refused.
-pub type Done = (Ticket, Option<Vec<Bytes>>);
+/// What PostgreSQL has finished.
+pub enum Done {
+    /// The parts a transfer asked for, none after a write. `None`: refused.
+    Transfer(Ticket, Option<Vec<Bytes>>),
+    /// files of this owner that there are parts of
+    Files(u128, Vec<u128>),
+}
 
 impl Parts {
-    /// Connects, and deletes what no file in `known` consists of, except of owners in `broken`: which files they have
-    /// is not known. To be called only while the log is locked.
-    pub fn open(to: &Target, known: &HashSet<Name>, broken: &[u128]) -> Result<Parts> {
+    /// To be called only while the log is locked.
+    pub fn open(to: &Target) -> Result<Parts> {
         let mut pg = Pg::connect(to)?;
         pg.rows("SET synchronous_commit = off")?;
         pg.rows(
@@ -69,17 +83,17 @@ impl Parts {
         )?;
         pg.prepare("erase", "DELETE FROM nuthatch_file WHERE owner = $1 AND file = $2")?;
         pg.prepare("erase all", "DELETE FROM nuthatch_file WHERE owner = $1")?;
-        let mut parts = Parts { pg, asked: VecDeque::new(), rows: Vec::new(), failed: false };
-        for row in parts.pg.rows("SELECT owner, file FROM nuthatch_file WHERE part = 0")? {
-            let [owner, file] = [0, 1].map(|i| u128::from_be_bytes(row[i][..].try_into().expect("a uuid")));
-            if !known.contains(&Name { owner, file }) && !broken.contains(&owner) {
-                parts.pg.bind("erase", &[&[&owner.to_be_bytes()], &[&file.to_be_bytes()]])?;
-                parts.pg.sync()?;
-                parts.pg.finish()?;
-            }
-        }
-        parts.pg.detach()?;
-        Ok(parts)
+        pg.prepare("files", "SELECT file FROM nuthatch_file WHERE owner = $1 AND part = 0")?;
+        // whoever left has one row, with nothing in it. The search goes from owner to owner, not from part to part
+        pg.rows(&format!(
+            "WITH RECURSIVE o AS ((SELECT owner FROM nuthatch_file ORDER BY owner LIMIT 1) UNION ALL \
+             SELECT n.owner FROM o CROSS JOIN LATERAL \
+             (SELECT owner FROM nuthatch_file f WHERE f.owner > o.owner ORDER BY owner LIMIT 1) n) \
+             DELETE FROM nuthatch_file f USING o WHERE f.owner = o.owner \
+             AND NOT EXISTS (SELECT FROM nuthatch_log l WHERE l.owner = o.owner AND length(l.body) > {HEAD})"
+        ))?;
+        pg.detach()?;
+        Ok(Parts { pg, asked: VecDeque::new(), rows: Vec::new(), failed: false })
     }
 
     pub fn pg(&self) -> &Pg {
@@ -87,28 +101,35 @@ impl Parts {
     }
 
     /// A lost connection shows in `turn`.
-    fn ask(&mut self, what: &str, values: &[&[&[u8]]], ticket: Option<Ticket>) {
+    fn ask(&mut self, what: &str, values: &[&[&[u8]]], asked: Asked) {
         let _ = self.pg.bind(what, values).and_then(|()| self.pg.sync());
-        self.asked.push_back(ticket);
+        self.asked.push_back(asked);
     }
 
     /// `first`: number of the first part in `chunk`.
     pub fn write(&mut self, ticket: Ticket, name: Name, first: u32, chunk: &[u8]) {
         let (owner, file) = (name.owner.to_be_bytes(), name.file.to_be_bytes());
-        self.ask("write", &[&[&owner], &[&file], &[&first.to_be_bytes()], &[chunk]], Some(ticket));
+        self.ask("write", &[&[&owner], &[&file], &[&first.to_be_bytes()], &[chunk]], Asked::Transfer(ticket));
     }
 
     pub fn read(&mut self, ticket: Ticket, name: Name, first: u32) {
         let (owner, file) = (name.owner.to_be_bytes(), name.file.to_be_bytes());
-        self.ask("read", &[&[&owner], &[&file], &[&first.to_be_bytes()]], Some(ticket));
+        self.ask("read", &[&[&owner], &[&file], &[&first.to_be_bytes()]], Asked::Transfer(ticket));
     }
 
     /// One file, or all of the owner's.
     pub fn erase(&mut self, owner: u128, file: Option<u128>) {
         match file {
-            Some(file) => self.ask("erase", &[&[&owner.to_be_bytes()], &[&file.to_be_bytes()]], None),
-            None => self.ask("erase all", &[&[&owner.to_be_bytes()]], None),
+            Some(file) => {
+                self.ask("erase", &[&[&owner.to_be_bytes()], &[&file.to_be_bytes()]], Asked::Nothing)
+            }
+            None => self.ask("erase all", &[&[&owner.to_be_bytes()]], Asked::Nothing),
         }
+    }
+
+    /// Asks which files of this owner there are parts of.
+    pub fn list(&mut self, owner: u128) {
+        self.ask("files", &[&[&owner.to_be_bytes()]], Asked::Files(owner));
     }
 
     /// Goes on when the socket is ready. A lost connection is an error; a refused statement ends one transfer.
@@ -128,12 +149,21 @@ impl Parts {
                     eprintln!("an attachment could not be saved or read. {}", Refused::new(e.fields()));
                 }
                 Message::ReadyForQuery(_) => {
-                    let Some(ticket) = self.asked.pop_front() else {
+                    let Some(asked) = self.asked.pop_front() else {
                         bail!("PostgreSQL answered what it was not asked");
                     };
                     let rows = std::mem::take(&mut self.rows);
                     let failed = std::mem::take(&mut self.failed);
-                    done.extend(ticket.map(|ticket| (ticket, (!failed).then_some(rows))));
+                    match asked {
+                        Asked::Transfer(ticket) => {
+                            done.push(Done::Transfer(ticket, (!failed).then_some(rows)))
+                        }
+                        Asked::Files(owner) => {
+                            let id = |id: Bytes| Ok(u128::from_be_bytes(id[..].try_into()?));
+                            done.push(Done::Files(owner, rows.into_iter().map(id).collect::<Result<_>>()?));
+                        }
+                        Asked::Nothing => {}
+                    }
                 }
                 _ => {}
             }
