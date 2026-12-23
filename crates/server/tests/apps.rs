@@ -129,6 +129,51 @@ fn no_password_ever_signs_in() {
     }
 }
 
+/// More than RFC 5321 allows as a whole, and each part as long as it may be.
+#[test]
+fn a_long_address_is_one() {
+    let s = Server::start();
+    let long = format!("{}@{}", "a".repeat(64), "b".repeat(255));
+    let mut app = App::login(&s, &join(&s, &long), 1);
+    assert_eq!(app.sync()["profile"]["email"], long);
+    assert!(!s.command_line(&["invite", &format!("{long}b")]).status.success());
+}
+
+/// Standard: 16 to 1,023 bytes, base64 without padding. More of either harms nobody.
+#[test]
+fn passkeys_have_ids_of_any_length() {
+    let s = Server::start();
+    let first = join(&s, "a@example.org");
+    let mut app = App::login(&s, &first, 1);
+    for length in [8, 16, 1023, 2000] {
+        let mut key = Passkey::new(first.user.clone());
+        key.id = (0..length).map(|i| (i ^ length) as u8).collect();
+        let options = app.call("POST", "/api/webauthn/options", Value::Null).ok().json();
+        app.call("POST", "/api/webauthn", new_passkey(&key, &options["options"])).ok();
+
+        let mut http = Http::new(s.port);
+        let options = http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json();
+        let mut said = key.assert(&options["options"]);
+        let pad = |text: &Value| {
+            let text = text.as_str().unwrap().to_owned();
+            json!(format!("{text}{}", "=".repeat((4 - text.len() % 4) % 4)))
+        };
+        said["rawId"] = pad(&said["rawId"]);
+        for part in said["response"].as_object_mut().unwrap().values_mut() {
+            *part = pad(part);
+        }
+        let grant = form(&[
+            ("grant_type", "webauthn"),
+            ("deviceType", "2"),
+            ("deviceIdentifier", &device_id(2)),
+            ("token", options["token"].as_str().unwrap()),
+            ("deviceResponse", &said.to_string()),
+        ]);
+        http.call("POST", "/identity/connect/token", &[], &grant).ok();
+    }
+    assert_eq!(app.again(&s).get("/api/webauthn")["data"].as_array().unwrap().len(), 5);
+}
+
 /// PostgreSQL refuses text with NUL, and anyone can send one.
 #[test]
 fn what_is_no_address_belongs_to_nobody() {

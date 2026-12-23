@@ -65,8 +65,8 @@ fn info<'a, T: Deserialize<'a>>(b: &'a [u8]) -> T {
 fn normal(email: &str) -> Option<String> {
     let email = email.trim().to_lowercase();
     let (name, place) = email.split_once('@')?;
-    // ends up in tokens and headers
-    let plain = email.len() <= 254 && !email.contains(|c: char| c.is_whitespace() || c.is_control());
+    // Tokens and headers hold it. RFC 5321: 254 bytes; 64, @ and 255 taken apart.
+    let plain = email.len() <= 320 && !email.contains(|c: char| c.is_whitespace() || c.is_control());
     (plain && !name.is_empty() && !place.is_empty()).then_some(email)
 }
 
