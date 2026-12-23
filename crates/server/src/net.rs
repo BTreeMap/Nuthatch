@@ -690,6 +690,7 @@ impl Loop {
             if socket.waits() {
                 match socket.seat {
                     Seat::User(c) if self.app.arrives(c.dev) => return true,
+                    Seat::User(c) => self.app.arrived(c.dev),
                     Seat::Guest { uid, .. } if self.app.is_away(uid) => {
                         self.wanted.add(&Who::Id(uid), self.time);
                         return true;

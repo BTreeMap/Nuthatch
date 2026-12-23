@@ -653,7 +653,8 @@ fn a_change_is_pushed_with_its_revision() {
     assert!(socket.heard().is_empty());
     assert_eq!(socket.hears(), HELLO);
     assert!(start.elapsed().as_millis() > 2900, "{:?}", start.elapsed());
-    // later ones do not
+    // later ones do not, however fresh the vault is
+    b.sync();
     let mut socket = listen(&s, &b);
     assert_eq!(socket.heard(), [HELLO]);
 

@@ -578,6 +578,11 @@ impl App {
         self.arriving.get(&dev).is_some_and(|at| self.now.abs_diff(*at) < ARRIVAL)
     }
 
+    /// Handshake is answered: later syncs are no sign-in.
+    pub fn arrived(&mut self, dev: u128) {
+        self.arriving.remove(&dev);
+    }
+
     pub fn approved(&self, uid: u128, rq: u128) -> bool {
         self.peek(uid).and_then(|u| u.asks.get(rq)).is_some_and(|ask| ask.key.is_some())
     }
