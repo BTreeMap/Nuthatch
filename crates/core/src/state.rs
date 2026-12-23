@@ -46,6 +46,13 @@ pub struct User {
     pub devices: Table<Device>,
     pub items: Table<Item>,
     pub asks: Table<Ask>,
+    /// what `items` cost
+    pub bytes: u64,
+}
+
+/// At most what something of `n` bytes takes, with what is around it: in memory, or in an answer.
+pub fn cost(n: usize) -> u64 {
+    (n as u64).saturating_add(n as u64 / 8).saturating_add(768)
 }
 
 /// The users in memory. A user changes through `User::alter` alone.
@@ -669,6 +676,7 @@ impl User {
                         devices: Table::new(),
                         items: Table::new(),
                         asks: Table::new(),
+                        bytes: 0,
                     },
                 ),
                 Delta::Join { rev, profile, keys, cred, passkey } => Some(
@@ -681,6 +689,7 @@ impl User {
                         devices: Table::new(),
                         items: Table::new(),
                         asks: Table::new(),
+                        bytes: 0,
                     },
                 ),
                 _ => None,
@@ -691,12 +700,17 @@ impl User {
                 Delta::Profile { rev, profile } => Some(User { rev, profile, ..u }),
                 Delta::Put { rev, id, item } => {
                     u.rev = rev;
-                    u.items = u.items.insert(id, item);
+                    let more = cost(item.blob.len());
+                    let (items, old) = u.items.replace(id, item);
+                    u.items = items;
+                    u.bytes = u.bytes.saturating_add(more).saturating_sub(freed(old));
                     Some(u)
                 },
                 Delta::Cut { rev, id } => {
                     u.rev = rev;
-                    u.items = u.items.remove(id).0;
+                    let (items, old) = u.items.remove(id);
+                    u.items = items;
+                    u.bytes = u.bytes.saturating_sub(freed(old));
                     Some(u)
                 },
                 Delta::Login { dev, device, cred, used } => {
@@ -760,6 +774,13 @@ impl User {
             }
         }
         r
+    }
+}
+
+fn freed(old: Option<Item>) -> u64 {
+    match old {
+        Some(item) => cost(item.blob.len()),
+        None => 0,
     }
 }
 
