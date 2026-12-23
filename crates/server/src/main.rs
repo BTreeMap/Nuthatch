@@ -85,18 +85,21 @@ fn secret() -> Result<String> {
 
 fn site() -> Result<Site> {
     let origin = var("NUTHATCH_ORIGIN")?;
-    let origin = origin.trim_end_matches('/').to_owned();
+    // as browsers write it: lower case, no default port
+    let mut origin = origin.trim().trim_end_matches('/').to_ascii_lowercase();
+    let port = if origin.starts_with("https:") { ":443" } else { ":80" };
+    if let Some(short) = origin.strip_suffix(port) {
+        origin.truncate(short.len());
+    }
     let host = origin.split_once("://").filter(|(scheme, rest)| {
         // browsers offer passkeys on https and localhost only
         let local = *rest == "localhost" || rest.starts_with("localhost:");
         (*scheme == "https" || *scheme == "http" && local)
             && !rest.is_empty()
-            && rest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-.:".contains(&b))
+            && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.:".contains(&b))
     });
     let Some((_, rest)) = host else {
-        bail!(
-            "NUTHATCH_ORIGIN must be a lowercase https URL without a path, such as https://vault.example.org"
-        );
+        bail!("NUTHATCH_ORIGIN must be an https URL without a path, such as https://vault.example.org");
     };
     let rp_id = rest.split(':').next().unwrap_or(rest).to_owned();
     Ok(Site { origin, rp_id })
