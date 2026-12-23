@@ -14,7 +14,6 @@ import { Page } from "./Page.tsx";
 import { Passkeys } from "./Passkeys.tsx";
 import { Requests } from "./Requests.tsx";
 import { useAction } from "./useAction.ts";
-import { useUser } from "./useSession.ts";
 
 export function Home() {
     return (
@@ -41,12 +40,11 @@ export function Home() {
 }
 
 function Account() {
-    const { email } = useUser();
     const { busy, error, run } = useAction();
     const [question, confirm] = useConfirm();
     const [coding, setCoding] = useState(false);
     const remove = async () => {
-        const ask = { tile: <Tile icon={Trash2} large />, title: "Delete your account?", body: `Everything in the vault of ${email} is gone from this server for good.`, action: "Delete", danger: true };
+        const ask = { tile: <Tile icon={Trash2} large />, title: "Delete your account?", body: "Deletes the account and all items on this server. This cannot be undone.", action: "Delete", danger: true };
         if (await confirm(ask)) void run(deleteAccount);
     };
     return (
