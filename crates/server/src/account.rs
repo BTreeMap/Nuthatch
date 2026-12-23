@@ -66,9 +66,17 @@ fn info<'a, T: Deserialize<'a>>(b: &'a [u8]) -> T {
 
 // Invitations
 
-/// One address, however it is typed.
-pub fn normal(email: &str) -> String {
-    email.trim().to_lowercase()
+/// One address, however it is typed. None: nobody can have it, and PostgreSQL, which refuses some text, never sees it.
+fn normal(email: &str) -> Option<String> {
+    let email = email.trim().to_lowercase();
+    let (name, place) = email.split_once('@')?;
+    // it ends up in tokens and headers
+    let plain = email.len() <= 254 && !email.contains(|c: char| c.is_whitespace() || c.is_control());
+    (plain && !name.is_empty() && !place.is_empty()).then_some(email)
+}
+
+fn owner(app: &App, email: &str) -> Answer<Option<u128>> {
+    normal(email).map_or(Ok(None), |email| app.owner(&email))
 }
 
 /// What an invitation signs of the address.
@@ -79,14 +87,9 @@ fn digest(email: &str) -> u128 {
 /// A link that makes one account: its id, its email address and an end, signed. Nothing is stored. A used link is one
 /// whose account exists. None: that is no address.
 pub fn invite(origin: &str, keys: &Keys, email: &str, until: u64) -> Option<String> {
-    let email = normal(email);
-    let (name, place) = email.split_once('@')?;
-    // it ends up in tokens and headers
-    let plain = email.len() <= 254 && !email.contains(|c: char| c.is_whitespace() || c.is_control());
-    (plain && !name.is_empty() && !place.is_empty()).then(|| {
-        let sealed = invitation(&keys.invitation, App::id(), digest(&email), until);
-        format!("{origin}/#invite={}&email={}", b64(&sealed), utf8_percent_encode(&email, NON_ALPHANUMERIC))
-    })
+    let email = normal(email)?;
+    let sealed = invitation(&keys.invitation, App::id(), digest(&email), until);
+    Some(format!("{origin}/#invite={}&email={}", b64(&sealed), utf8_percent_encode(&email, NON_ALPHANUMERIC)))
 }
 
 const UNINVITED: Refusal =
@@ -394,7 +397,7 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
         }
         // approval by another device travels as a password sign-in
         "password" if !g.request.is_empty() => {
-            let uid = app.owner(&normal(&g.username))?.ok_or(NOT_APPROVED)?;
+            let uid = owner(app, &g.username)?.ok_or(NOT_APPROVED)?;
             let rq = parse_uuid(&g.request).ok_or(UNREADABLE)?;
             let code = hash(g.code.as_bytes());
             approved = app.here(uid)?.ask(uid, rq, &code).and_then(|ask| ask.key.clone());
@@ -779,7 +782,7 @@ pub fn knock(app: &mut App, device: u8, body: &[u8], out: &mut Vec<u8>) -> Answe
     if k.public_key.len() > MAX_KEY {
         return Err(UNREADABLE);
     }
-    let uid = app.owner(&normal(&k.email))?.ok_or(NO_ACCOUNT)?;
+    let uid = owner(app, &k.email)?.ok_or(NO_ACCOUNT)?;
     let dev = parse_uuid(&k.device_identifier).ok_or(UNREADABLE)?;
     let (rq, code) = (App::ask_id(uid), hash(k.access_code.as_bytes()));
     let info = bytes(&AskInfo { key: k.public_key, r#type: device, created: app.now });
