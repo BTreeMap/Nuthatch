@@ -27,7 +27,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 ## 1. Server never holds key that opens vault
 
 - Vault items, wrapped keys, passkey key sets = opaque bytes. Server never decrypts them; reads only JSON member names of item to separate its own from app's.
-- PRF output never leaves browser. `vault.js` builds JSON sent to server field by field.
+- PRF output never leaves browser. `passkey.ts` builds JSON sent to server field by field. Vault key never leaves `session.ts`: screens get functions, not key.
 - SDK makes account keys only through call that posts them. Page answers that call itself (`makeAccount`); only wrapped keys go on to `/api/join`.
 - Page policy: `default-src 'none'`, own files only. No third-party script, font, analytics.
 - No recovery code, no escrow, no operator bypass. Page asks for second passkey right after first.
@@ -120,12 +120,20 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - `unsafe` forbidden in server crate.
 - Incoming = plain HTTP/1.1. TLS, client certificates = proxy's work, never trust what proxy checked. Proofs hold without it.
 - First check problem exists, then simplest design. Prefer deleting to adding. One implementation per concern. Abstraction only for second real use.
-- Comments rare: only what code cannot say. Files small, single-purpose.
+- Comments rare, caveman, one line if possible: only what code cannot say. Files small, single-purpose.
 - Dependencies latest stable. Official actions pinned to `v{major}`. Other CI downloads pinned by version and SHA-256.
 - Icons = redirect to icon server (`icon.rs`): app fetches, server does not. Private names, and names next to vault's own, never leave: globe.
 - Only outbound requests = phone push to Bitwarden's relay, off unless ID and key are set. Relay gets ids, times, kind of change, phone's address: nothing more, ever. It keeps addresses, server does not. Be polite to it: one call per user and 5 seconds, back off up to an hour. Phone registers once a day (iOS) or a week (Android): refuse address when push is off, or turning it on later does nothing for a week.
 - No organizations, Send, emergency access, SSO, admin web page. Operator work = CLI on host.
-- Account page = plain HTML, CSS, two modules. No framework, no bundler. Bitwarden's `sdk-internal` unmodified, only there: server crates never depend on it.
+- Bitwarden's `sdk-internal` unmodified, only on page: both files served as published (`sdk.ts` loads them by address, bundler never touches them), server crates never depend on it.
+
+## 8. Account page
+
+- React, Vite, plain CSS. Look, small controls, loading rules = `web/src/kit/`, same files as in Lynx, Serval and Eider. Read its `README.md` before any screen work. Change there = same change in all four. No Tailwind, no web font, no second icon set.
+- Every read = `Source` (`sources.ts`), shown by `useAnswer`. No loading flag, no fetch in component.
+- Address after `#` = place, never sent to server.
+- No idle timer: keys go when tab closes, signs out or reloads. `pagehide` signs page out.
+- Token lasts an hour, page renews it (`api.ts`). Passkey touch for removal or deletion asks for passkey that signed in, and refuses another account's.
 
 ## Licence
 
@@ -134,7 +142,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 ## Commands
 
 ```bash
-cd web && npm ci && npm run build       # first: server embeds web/dist
+cd web && npm ci && npm run verify      # first: server embeds web/dist. Lint, tests, build
 export DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres   # user may create databases
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
@@ -158,14 +166,16 @@ EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concur
 | `crates/server/src/net/{conn,saves,copies}.rs` | One connection; saves and lost sessions; who is in memory, room |
 | `crates/server/src/memory.rs` | What things take in memory, limits |
 | `crates/server/src/{http,hub,json,text}.rs` | HTTP, WebSocket and SignalR, JSON, ids and dates |
-| `crates/server/src/{api,account,vault,page}.rs` | Routes; accounts, sign-in, devices; items; page files |
+| `crates/server/src/{api,account,vault,page}.rs` | Routes; accounts, sign-in, devices; items; page files, listed by `build.rs` |
 | `crates/server/src/{app,icon,phone,webauthn}.rs` | What handlers share; website icons; phone push; passkey responses |
 | `crates/server/src/{store,db,reader,parts,pg}.rs` | Session with PostgreSQL; saving users; reading and folding them; attachments' contents; its client |
 | `crates/server/src/{file,form,transfer}.rs` | Attachments: entries; multipart body; one file through one connection |
 | `crates/server/tests` | Real binary over TCP, software passkey |
-| `web/src` | Account page; `vault.js` = keys, `page.js` = screens |
+| `web/src/{session,keys,passkey,api,sdk}.ts` | Who is signed in and what their keys do; SDK calls; WebAuthn; requests; loading SDK |
+| `web/src/ui` | Screens |
+| `web/src/kit` | Look and loading shared with Lynx, Serval and Eider |
 | `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser |
-| `icon/mark.svg` | Icon source; `favicon.svg` = mark on tile |
+| `web/icon/mark.svg` | Icon source. `web/scripts/icons.sh` makes `web/public` from it; `face.tsx` repeats its paths |
 
 ## Commits and releases
 

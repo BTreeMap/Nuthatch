@@ -22,7 +22,7 @@ test("several devices and people", (t) => path(t, async (w) => {
   const phrase = async () => (await laptop.page.getByText(/^\s*\w+(-\w+){4,}\s*$/).first().innerText()).trim();
   const refused = await phrase();
   await joe.signInToPage();
-  const ask = joe.page.locator("#asks li");
+  const ask = joe.waiting();
   await ask.filter({ hasText: refused }).getByRole("button", { name: "Deny" }).click();
   await ask.waitFor({ state: "detached" });
 
@@ -33,7 +33,7 @@ test("several devices and people", (t) => path(t, async (w) => {
   await laptop.page.waitForURL(/#\/tabs\/vault/);
   await laptop.reads("Wifi");
   // the page that let it in lists it by itself
-  await joe.page.waitForFunction(() => document.querySelectorAll("#devices li").length === 2);
+  await joe.rows("Devices").nth(1).waitFor();
 
   // a change on one device shows on the other by itself
   await laptop.add("Note", "Door code");
@@ -55,13 +55,12 @@ test("several devices and people", (t) => path(t, async (w) => {
 
   // signed out from the account page, the device loses the vault
   await joe.signInToPage();
-  await joe.page.locator("#devices li").filter({ hasText: /chrome/i }).last().waitFor();
-  const before = await joe.page.locator("#devices li").count();
-  assert.equal(before, 2);
+  await joe.rows("Devices").nth(1).waitFor();
+  assert.equal(await joe.rows("Devices").count(), 2);
   await laptop.page.goto("about:blank");
   await laptop.restarts(async () => {
-    await joe.page.locator("#devices li").last().getByText("Sign out").click();
-    await joe.page.waitForFunction(() => document.querySelectorAll("#devices li").length === 1);
+    await joe.rows("Devices").last().getByRole("button", { name: /Sign out/ }).click();
+    await joe.rows("Devices").nth(1).waitFor({ state: "detached" });
   });
   await laptop.button("Log in with passkey").waitFor();
 

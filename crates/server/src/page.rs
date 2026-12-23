@@ -1,4 +1,4 @@
-//! The account page and Bitwarden's SDK, built into the binary. `web/build.mjs` makes the files.
+//! Page and Bitwarden's SDK, in binary. `web/` makes files, `build.rs` lists them.
 
 use crate::http::{Method, Reply, Request};
 use crate::text::b64;
@@ -13,28 +13,36 @@ struct File {
     tag: String,
 }
 
+const BUILT: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/page.rs"));
+
 static FILES: LazyLock<Vec<File>> = LazyLock::new(|| {
-    macro_rules! file {
-        ($path:literal, $name:literal, $kind:literal) => {{
-            let bytes = include_bytes!(concat!("../../../web/dist/", $name, ".br"));
-            File { path: $path, kind: $kind, bytes, tag: format!("\"{}\"", b64(&hash(bytes)[..12])) }
-        }};
-    }
-    vec![
-        file!("/", "index.html", "text/html; charset=utf-8"),
-        file!("/page.css", "page.css", "text/css; charset=utf-8"),
-        file!("/page.js", "page.js", "text/javascript; charset=utf-8"),
-        file!("/vault.js", "vault.js", "text/javascript; charset=utf-8"),
-        file!("/words.txt", "words.txt", "text/plain; charset=utf-8"),
-        file!("/favicon.svg", "favicon.svg", "image/svg+xml"),
-        file!("/sdk.js", "sdk.js", "text/javascript; charset=utf-8"),
-        file!("/sdk.wasm", "sdk.wasm", "application/wasm"),
-    ]
+    let file = |(path, bytes): &(&'static str, &'static [u8])| File {
+        path: if *path == "/index.html" { "/" } else { path },
+        kind: kind(path),
+        bytes,
+        tag: format!("\"{}\"", b64(&hash(bytes)[..12])),
+    };
+    BUILT.iter().map(file).collect()
 });
+
+fn kind(path: &str) -> &'static str {
+    match path.rsplit('.').next() {
+        Some("html") => "text/html; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("js") => "text/javascript; charset=utf-8",
+        Some("txt") => "text/plain; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("ico") => "image/x-icon",
+        Some("webmanifest") => "application/manifest+json",
+        _ => "application/octet-stream",
+    }
+}
 
 /// The page holds the vault key while it is open: nothing but its own files may run or be reached.
 const POLICY: &str = "content-security-policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
-     style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+     style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /// Answers requests for the page. False: not one.
 pub fn serve(r: &Request, re: &mut Reply) -> bool {
@@ -55,8 +63,8 @@ pub fn serve(r: &Request, re: &mut Reply) -> bool {
     }
     let Some(file) = FILES.iter().find(|f| f.path == r.path) else { return false };
     let tag = format!("etag: {}", file.tag);
-    // the page links to its files by version
-    let keep = if file.path != "/" && r.query.starts_with("v=") {
+    // name holds hash of contents
+    let keep = if file.path.starts_with("/assets/") {
         "cache-control: public, max-age=31536000, immutable"
     } else {
         "cache-control: no-cache"

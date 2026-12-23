@@ -22,7 +22,7 @@ test("the desktop app", (t) => path(t, async (w) => {
     await press("Continue");
     await press("Log in with device");
     const phrase = await desk.getByText(/^\s*\w+(-\w+){4,}\s*$/).first().innerText();
-    const ask = joe.page.locator("#asks li");
+    const ask = joe.waiting();
     await ask.waitFor();
     assert.ok((await ask.innerText()).includes(phrase.trim()), "both show the same phrase");
     await ask.getByRole("button", { name: "Approve" }).click();
@@ -67,7 +67,7 @@ test("the desktop app", (t) => path(t, async (w) => {
 
   // signed out from the account page, it forgets the vault at once, by ending its own window
   const gone = desk.waitForEvent("crash");
-  await joe.page.locator("#devices li").filter({ hasText: "Linux" }).getByText("Sign out").click();
+  await joe.press("Sign out Linux");
   await gone;
   desk = await app();
   await signIn();

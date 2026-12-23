@@ -1,0 +1,6 @@
+/* Only Nuthatch needs this. Rest: kit/kit.css. */
+
+.gate > p { max-width: 320px; }
+
+button.row { width: 100%; text-align: left; }
+.code { margin: 0 0 14px 54px; }

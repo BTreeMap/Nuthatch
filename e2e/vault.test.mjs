@@ -156,9 +156,8 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   await app.press("Export");
   await app.reads("Code sent");
   await joe.signInToPage();
-  await page.getByText("Verification code for exports").click();
-  await page.waitForFunction(() => /^\d{6}$/.test(document.getElementById("code").textContent));
-  await app.dialog().locator("input").fill(await page.locator("#code").innerText());
+  await joe.press("Code for exports");
+  await app.dialog().locator("input").fill(await joe.button(/Copy code \d{6}/).innerText());
   const file = app.page.waitForEvent("download");
   await app.answer("Continue");
   const out = JSON.parse(readFileSync(await (await file).path()));

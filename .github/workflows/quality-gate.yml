@@ -64,8 +64,8 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 26
-      - name: Build the account page
-        run: npm ci && npm run build
+      - name: Check and build the page
+        run: npm ci && npm run verify
         working-directory: web
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
