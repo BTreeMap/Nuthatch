@@ -117,6 +117,9 @@ pub struct Server {
     pub said: String,
     /// What it may say. Any other line, a panic too, fails the test.
     known: Vec<&'static str>,
+    /// how far its clock is ahead, and file that says so
+    ahead: u64,
+    clock: std::path::PathBuf,
 }
 
 impl Server {
@@ -147,7 +150,17 @@ impl Server {
 
     /// Not started, on a database that exists.
     pub fn on(database: String) -> Server {
-        Server { process: None, database, port: 0, env: Vec::new(), said: String::new(), known: Vec::new() }
+        let clock = std::env::temp_dir().join(format!("{database}.clock"));
+        Server {
+            process: None,
+            database,
+            port: 0,
+            env: Vec::new(),
+            said: String::new(),
+            known: Vec::new(),
+            ahead: 0,
+            clock,
+        }
     }
 
     /// Not started, on an empty database.
@@ -174,6 +187,7 @@ impl Server {
             .arg("serve")
             // it takes a free port itself and says which
             .env("NUTHATCH_LISTEN", "127.0.0.1:0")
+            .env("NUTHATCH_TEST_CLOCK", &self.clock)
             .envs(self.env.iter().cloned())
             .env_remove("HTTPS_PROXY")
             .env_remove("https_proxy")
@@ -236,6 +250,19 @@ impl Server {
         }
     }
 
+    /// Moves server's clock on, and returns once it has done all that is due by then.
+    pub fn pass(&mut self, seconds: u64) {
+        self.ahead += seconds;
+        let next = self.clock.with_extension("next");
+        std::fs::write(&next, self.ahead.to_string()).unwrap();
+        std::fs::rename(&next, &self.clock).unwrap();
+        // first answer may leave before end of its turn, second one shows that turn is over
+        let mut http = Http::new(self.port);
+        for _ in 0..2 {
+            http.call("GET", "/api/alive", &[], b"").ok();
+        }
+    }
+
     #[track_caller]
     fn accept(&self, line: &str) {
         let known = self.known.iter().any(|known| line.contains(known));
@@ -274,6 +301,7 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.kill();
+        let _ = std::fs::remove_file(&self.clock);
         let _ = database("postgres").rows(&format!("DROP DATABASE {} WITH (FORCE)", self.database));
     }
 }
@@ -435,8 +463,20 @@ impl Http {
         }
     }
 
+    /// Whether server has hung up.
+    pub fn is_over(&mut self) -> bool {
+        self.stream.set_nonblocking(true).unwrap();
+        let why = loop {
+            if let Err(e) = self.fill() {
+                break e.kind();
+            }
+        };
+        self.stream.set_nonblocking(false).unwrap();
+        why != ErrorKind::WouldBlock
+    }
+
     /// The next WebSocket frame: its kind and what it holds. `None` once the server hung up.
-    fn frame(&mut self) -> Option<(u8, Vec<u8>)> {
+    pub fn frame(&mut self) -> Option<(u8, Vec<u8>)> {
         loop {
             if self.buf.len() >= 2 {
                 let (head, len) = match self.buf[1] {

@@ -128,6 +128,9 @@ pub struct Loop {
     /// for tests: drop users at random after every turn, changes no answer
     #[cfg(debug_assertions)]
     forgetful: bool,
+    /// for tests of time limits: file that says how many seconds clock is ahead
+    #[cfg(debug_assertions)]
+    ahead: Option<std::path::PathBuf>,
 }
 
 impl Loop {
@@ -173,6 +176,8 @@ impl Loop {
             swept: 0,
             #[cfg(debug_assertions)]
             forgetful: std::env::var("NUTHATCH_TEST_FORGETFUL").is_ok_and(|v| v == "1"),
+            #[cfg(debug_assertions)]
+            ahead: std::env::var_os("NUTHATCH_TEST_CLOCK").map(Into::into),
         };
         l.attach(store)?;
         Ok(l)
@@ -198,6 +203,12 @@ impl Loop {
     fn turn(&mut self, events: &[epoll::Event]) -> Result<()> {
         self.app.now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         self.time = self.start.elapsed().as_secs();
+        #[cfg(debug_assertions)]
+        if let Some(ahead) = self.ahead.as_ref().and_then(|file| std::fs::read_to_string(file).ok()) {
+            let ahead: u64 = ahead.parse()?;
+            self.app.now += ahead * 1000;
+            self.time += ahead;
+        }
         for event in events {
             let (data, flags) = (event.data.u64(), event.flags);
             match data {
