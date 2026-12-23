@@ -29,6 +29,8 @@ fn connections(s: &Server) -> Vec<Vec<bytes::Bytes>> {
     )
 }
 
+const STALE: &str = "was not saved: its data is not as this server left it";
+
 /// How often each name is in the vault.
 fn names(app: &mut App) -> HashMap<String, usize> {
     let mut all = HashMap::new();
@@ -53,8 +55,8 @@ fn owner(app: &mut App) -> String {
 
 /// Eight devices of two accounts save as fast as they can while `trouble` goes on. It can ask how many changes were
 /// saved and refused so far. Then every answer must be true.
-fn answers_are_true(trouble: impl Fn(&Server, &dyn Fn() -> [usize; 2])) {
-    let mut s = Server::start();
+fn answers_are_true(says: &[&'static str], trouble: impl Fn(&Server, &dyn Fn() -> [usize; 2])) {
+    let mut s = Server::start().may_say(says);
     let keys = ["a@example.org", "b@example.org"].map(|email| join(&s, email));
     let pid = s.pid();
     let (saved, refused, over) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()), AtomicBool::new(false));
@@ -111,7 +113,7 @@ fn more(count: impl Fn() -> usize, by: usize) {
 
 #[test]
 fn every_answer_is_true_while_connections_are_lost() {
-    answers_are_true(|s, saved| {
+    answers_are_true(&LOST, |s, saved| {
         // a dozen times, and until it hit a save
         for round in 0.. {
             if round >= 12 && saved()[1] > 0 {
@@ -133,7 +135,7 @@ fn every_answer_is_true_while_connections_are_lost() {
 
 #[test]
 fn every_answer_is_true_while_saves_are_refused() {
-    answers_are_true(|s, saved| {
+    answers_are_true(&["the disk is full"], |s, saved| {
         s.sql(
             "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS \
              'BEGIN IF random() < 0.2 THEN RAISE EXCEPTION ''the disk is full''; END IF; RETURN NEW; END'",
@@ -148,7 +150,7 @@ fn every_answer_is_true_while_saves_are_refused() {
 
 #[test]
 fn a_save_of_unknown_outcome_is_looked_up() {
-    let mut s = Server::new();
+    let mut s = Server::new().may_say(&LOST);
     let relay = Relay::to(&s.database);
     s.env.push(("DATABASE_URL", relay.url.clone()));
     s.boot();
@@ -189,7 +191,7 @@ fn a_save_of_unknown_outcome_is_looked_up() {
 
 #[test]
 fn a_refused_save_undoes_itself_and_shuts_nobody_out() {
-    let mut s = Server::start();
+    let mut s = Server::start().may_say(&["the disk is full"]);
     let keys = ["a@example.org", "b@example.org"].map(|email| join(&s, email));
     let [mut a, mut b] = [0, 1].map(|n| App::login(&s, &keys[n], 1));
     let made = a.call("POST", "/api/ciphers", cipher("2.one|x|y")).ok().json();
@@ -227,7 +229,7 @@ fn a_refused_save_undoes_itself_and_shuts_nobody_out() {
 
 #[test]
 fn whose_joining_is_not_saved_can_join_again() {
-    let s = Server::start();
+    let s = Server::start().may_say(&["changes could not be saved. PostgreSQL: no"]);
     s.sql("CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''no''; END'");
     s.sql("CREATE TRIGGER refuse BEFORE INSERT ON nuthatch_log EXECUTE FUNCTION refuse()");
     let (invite, email) = s.invite("a@example.org");
@@ -256,7 +258,7 @@ fn whose_joining_is_not_saved_can_join_again() {
 
 #[test]
 fn an_old_copy_saves_nothing() {
-    let s = Server::steady();
+    let s = Server::steady().may_say(&LOST).may_say(&[STALE, "is damaged at version"]);
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
     for i in 0..3 {
@@ -325,7 +327,7 @@ fn an_old_copy_saves_nothing() {
 
 #[test]
 fn one_accounts_refused_save_is_nobody_elses() {
-    let s = Server::steady();
+    let s = Server::steady().may_say(&[STALE]);
     let keys = ["a@example.org", "b@example.org"].map(|email| join(&s, email));
     let over = AtomicBool::new(false);
     let mut a = App::login(&s, &keys[0], 1);
@@ -364,7 +366,7 @@ fn one_accounts_refused_save_is_nobody_elses() {
 
 #[test]
 fn requests_wait_for_the_database_and_not_for_ever() {
-    let mut s = Server::new();
+    let mut s = Server::new().may_say(&LOST).may_say(&["another server is using", "waiting for"]);
     let relay = Relay::to(&s.database);
     s.env.push(("DATABASE_URL", relay.url.clone()));
     s.boot();
@@ -410,7 +412,7 @@ fn requests_wait_for_the_database_and_not_for_ever() {
 
 #[test]
 fn an_upload_ends_with_the_connection_and_can_be_repeated() {
-    let s = Server::start();
+    let s = Server::start().may_say(&LOST);
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
     let item =

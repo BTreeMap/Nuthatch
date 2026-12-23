@@ -81,6 +81,13 @@ pub fn eventually(mut done: impl FnMut() -> bool) {
     }
 }
 
+/// What it says of a lost session, attachments and all.
+pub const LOST: [&str; 3] = [
+    "is lost, and requests wait for it",
+    "an attachment could not be saved or read. PostgreSQL: terminating connection",
+    "connected to",
+];
+
 /// Tells threads that the test is over once this is dropped: else they would keep a failed test from ending.
 pub struct Ends<'a>(pub &'a AtomicBool);
 
@@ -108,6 +115,8 @@ pub struct Server {
     pub env: Vec<(&'static str, String)>,
     /// what it said before it served
     pub said: String,
+    /// What it may say. Any other line, a panic too, fails the test.
+    known: Vec<&'static str>,
 }
 
 impl Server {
@@ -125,6 +134,12 @@ impl Server {
         s
     }
 
+    /// For a test that makes trouble: it may complain about that.
+    pub fn may_say(mut self, what: &[&'static str]) -> Server {
+        self.known.extend(what);
+        self
+    }
+
     /// How many parts of files the database holds.
     pub fn parts(&self) -> usize {
         self.sql("SELECT FROM nuthatch_file").len()
@@ -132,7 +147,7 @@ impl Server {
 
     /// Not started, on a database that exists.
     pub fn on(database: String) -> Server {
-        Server { process: None, database, port: 0, env: Vec::new(), said: String::new() }
+        Server { process: None, database, port: 0, env: Vec::new(), said: String::new(), known: Vec::new() }
     }
 
     /// Not started, on an empty database.
@@ -217,14 +232,23 @@ impl Server {
             if line.contains(what) {
                 return line;
             }
+            self.accept(&line);
         }
     }
 
+    #[track_caller]
+    fn accept(&self, line: &str) {
+        let known = self.known.iter().any(|known| line.contains(known));
+        assert!(known || std::thread::panicking(), "the server said: {line}");
+    }
+
     /// Without warning, as a power cut would.
+    #[track_caller]
     pub fn kill(&mut self) {
-        if let Some(Process { mut child, .. }) = self.process.take() {
+        if let Some(Process { mut child, said }) = self.process.take() {
             child.kill().unwrap();
             child.wait().unwrap();
+            said.lines().for_each(|line| self.accept(&line.unwrap()));
         }
     }
 

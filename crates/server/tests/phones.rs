@@ -119,7 +119,7 @@ impl Relay {
 
 fn start(mood: Mood) -> (Relay, Server, Passkey) {
     let relay = Relay::start(mood);
-    let mut s = Server::start();
+    let mut s = Server::start().may_say(&["phone push works"]);
     s.kill();
     let url = format!("http://127.0.0.1:{}/", relay.port);
     s.env = vec![
@@ -246,6 +246,7 @@ fn a_burst_becomes_two_calls() {
 fn a_relay_that_is_away_costs_nothing_and_loses_nothing_that_matters() {
     for mood in [Mood::Hangs, Mood::Refuses(503)] {
         let (relay, s, key) = start(mood);
+        let s = s.may_say(&["phone push does not work now"]);
         let mut browser = App::login(&s, &key, 1);
         let mut phone = App::login_as(&s, &key, 2, "0");
         register(&mut phone, "google's address").ok();
@@ -271,6 +272,7 @@ fn a_relay_that_is_away_costs_nothing_and_loses_nothing_that_matters() {
 #[test]
 fn a_token_that_no_longer_counts_is_replaced() {
     let (relay, s, key) = start(Mood::Fine);
+    let s = s.may_say(&["phone push does not work now"]);
     relay.asked_for_a_token();
     let mut phone = App::login_as(&s, &key, 2, "0");
     relay.becomes(Mood::Refuses(401));

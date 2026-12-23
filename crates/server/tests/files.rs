@@ -386,6 +386,7 @@ fn requests_behind_a_file_are_answered_in_order() {
 #[test]
 fn a_database_that_refuses_a_file_ends_only_that_upload() {
     let (s, _, mut app) = start();
+    let s = s.may_say(&["an attachment could not be saved or read. PostgreSQL: no space"]);
     let item = item(&mut app, "2.a|b|c");
     let body = form(&noise(4 * CHUNK));
     s.sql("CREATE FUNCTION full_disk() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE 'no space' USING ERRCODE = '53100'; END $$");

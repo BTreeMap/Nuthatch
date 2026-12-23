@@ -142,7 +142,7 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
     let seconds = std::env::var("HOSTILE_SECONDS").map_or(5, |s| s.parse().unwrap());
     let seed: u64 = std::env::var("HOSTILE_SEED").map_or(std::process::id().into(), |s| s.parse().unwrap());
     println!("HOSTILE_SEED={seed}");
-    let mut s = Server::start();
+    let mut s = Server::start().may_say(&["phone push does not work now"]);
     // with phones to tell, through a relay that is never there
     s.kill();
     s.env = vec![
