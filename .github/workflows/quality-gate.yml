@@ -113,12 +113,14 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
-      - name: Build and start it as compose.yml does
-        env:
-          NUTHATCH_ORIGIN: https://vault.example.org
-          NUTHATCH_SERVER_SECRET: a secret for this check only, not for use
+      - name: Build and start it as README does
         run: |
-          docker compose up -d --build
+          docker build -t ghcr.io/btreemap/nuthatch:latest .
+          cat > .env <<EOF
+          NUTHATCH_ORIGIN=https://vault.example.org
+          NUTHATCH_SERVER_SECRET=$(openssl rand -hex 32)
+          EOF
+          docker compose up -d
           curl -fsS --retry 10 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/api/config
           docker compose exec nuthatch /nuthatch invite
           docker compose exec -T postgres pg_dump -U nuthatch -Fc nuthatch > nuthatch.dump

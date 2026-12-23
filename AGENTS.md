@@ -14,6 +14,8 @@ State: server, page (account, read-only vault) work. Tests run official Chromium
 - Comment = reason code cannot show: outside behavior, order, hazard, stored format, unit, measured cost. Every reader pays for it, and it goes stale unseen: try better name first. Caveman, one line, about ten words. Never restates name, type or next line. No banners. Same for doc comments, unless tool prints them (clap help).
 - Docs and comments state current truth only. No history: no "was", "previously", "no longer", no decision dates, no story of how code got here. Git keeps history.
 - Line stays only while next change needs it. Settled or stale = delete. Change = edit line in place, never append correction.
+- Setup = `docker-compose.yml` and `.env`, same shape in Lynx, Serval, Eider and Nuthatch. Compose file needs no edit for a setting: it sets `DATABASE_URL`, stops with a reason when required variable is missing, passes all of `.env`. README shows one finished `.env`: secret, address, sign-in, each group with one line of comment above, never beside: `docker run --env-file` takes that for value. No `.env.example`: second copy goes stale.
+- New or changed environment variable: update `crates/server/src/main.rs` and table in `docs/operations.md` together. Into README only if every deployment needs it.
 - Names: passkey, account, vault, item, attachment, device, sign in. Refusals show inside apps: two short sentences at most.
 - README and `docs/operations.md` never claim proof beyond what `scripts/check.sh` checks, nor app support beyond what ran.
 

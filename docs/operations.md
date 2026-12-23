@@ -6,7 +6,7 @@ This document covers deployment, the database, recovery, connections to other se
 
 ## Deployment model
 
-The server speaks HTTP/1.1 without TLS. The reverse proxy or tunnel in front of it terminates TLS and must forward WebSockets, through which the browser extension and the desktop app learn of changes.
+The server speaks HTTP/1.1 without TLS. The reverse proxy or tunnel in front of it terminates TLS and must forward WebSockets, through which the browser extension and the desktop app learn of changes. The compose file publishes the port on `127.0.0.1` only, for a proxy on the same host.
 
 `NUTHATCH_ORIGIN` is permanent. Its hostname is the WebAuthn relying party ID to which every passkey is bound, so under another hostname no passkey opens its vault.
 
@@ -65,7 +65,7 @@ No stored data depends on `NUTHATCH_SERVER_SECRET`. With another secret, open in
 
 ## Upgrades
 
-Take a backup, then run `docker compose pull nuthatch` and `docker compose up -d`.
+Take a backup first. `docker compose pull` and `docker compose up -d` then install the newest image of the main branch, or the release named by `NUTHATCH_IMAGE_TAG`.
 
 ## Push to phones
 
@@ -116,6 +116,8 @@ The following table compares the CPU time per request with a baseline that makes
 On the same machine, a change is on disk after 0.14 ms. Without a network in between, an attachment of 100 MiB is saved in 0.5 s and fetched in 0.3 s. `cargo bench --target x86_64-unknown-linux-musl` repeats these measurements, with `DATABASE_URL` set.
 
 ## Configuration
+
+The compose file sets `DATABASE_URL` and passes every other variable in `.env` to Nuthatch. `docker compose up -d` applies a change.
 
 | Variable | Default | Meaning |
 |---|---|---|

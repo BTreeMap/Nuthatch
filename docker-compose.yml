@@ -1,0 +1,35 @@
+services:
+  nuthatch:
+    image: ghcr.io/btreemap/nuthatch:${NUTHATCH_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://nuthatch:nuthatch@postgres:5432/nuthatch
+      NUTHATCH_SERVER_SECRET: ${NUTHATCH_SERVER_SECRET:?set it in .env to the output of openssl rand -hex 32}
+      NUTHATCH_ORIGIN: ${NUTHATCH_ORIGIN:?set it in .env to the public URL, such as https://vault.example.org}
+    ports:
+      - 127.0.0.1:8080:8080
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: nuthatch
+      POSTGRES_PASSWORD: nuthatch
+      POSTGRES_DB: nuthatch
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      # -h: socket answers while database is still being set up
+      test: pg_isready -h localhost -U nuthatch
+      interval: 5s
+      start_period: 1m
+
+volumes:
+  pgdata:
