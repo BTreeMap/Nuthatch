@@ -4,15 +4,17 @@ Nuthatch = self-hosted Bitwarden server. Passkey only, personal vaults only. Rus
 
 State: server, page (account, read-only vault) work. Tests run official Chromium extension and Linux desktop app. Tried by hand: Android. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too). Not tried: iOS, Firefox, Safari, desktop on macOS and Windows.
 
-## Docs
+## Writing
 
-- README = front page for users and operators, humanized prose: what app is, pictures, first start, what user cannot undo, limits. No implementation detail. This file: what next code change needs, caveman.
+- README = front page for users and operators, short humanized prose: one sentence that defines app, pictures, first start, features, then what user cannot undo and limits. No implementation detail. This file: what next code change needs, caveman.
 - `docs/` = for experienced operator or engineer, register of systems paper: exact terms, each mechanism with its cost and consequence, each number with its conditions, sentences that connect cause and effect. No hype, no history. Same section names in all four apps, in this order, where app has subject: Deployment model, Authentication, Authorization, Storage, Backup and recovery, Upgrades, Limits, Configuration.
 - File names in `docs/` = one vocabulary for Lynx, Serval, Eider and Nuthatch. Lower case, hyphens, noun for subject, then variant: `operations.md` (deploy, access, recovery, configuration), `api.md` (endpoints), `performance.md` (design for speed), `measurement.md` (method), `benchmarks/<date>-<subject>.md` (one record), `screens-light.webp`, `screens-dark.webp` (README pictures). Title = app, then subject. New purpose = one new noun of same kind, added here in all four. Capitals only for names that tools look for: `README.md`, `AGENTS.md`, `LICENSE`.
 - README pictures = two phone screens (390x660 at 2x) side by side, rounded, transparent around, WebP quality 80. Example data only, and names from outside services in their real shape. Shown screen changes = both pictures change, same PR.
+- Text on screen, in CLI, log and errors = least that works: delete what screen already says, then word the rest. Standard term; no hype, no homely words ("bound to its hostname", not "belongs to it forever"). Heading, label = noun. Button = verb. Labels of one set = one shape. Full sentence only for note, question, error, log line. Error = what failed, then what to do. One name per thing. No dash, no "(s)", no "optional".
+- Comment = reason code cannot show: outside behavior, order, hazard, stored format, unit, measured cost. Every reader pays for it, and it goes stale unseen: try better name first. Caveman, one line, about ten words. Never restates name, type or next line. No banners. Same for doc comments, unless tool prints them (clap help).
 - Docs and comments state current truth only. No history: no "was", "previously", "no longer", no decision dates, no story of how code got here. Git keeps history.
 - Line stays only while next change needs it. Settled or stale = delete. Change = edit line in place, never append correction.
-- Text a person sees (page, refusals, CLI, log, README) = whole plain sentences, as said aloud to colleague: who does what, then what to do next. Name actor (server, app, provider, you). No clipped fragments except buttons, headings, field labels. No comfort, no picture, no praise, no dash. One name per thing: passkey, account, vault, item, attachment, device, sign in. Refusals show inside apps: two short sentences at most.
+- Names: passkey, account, vault, item, attachment, device, sign in. Refusals show inside apps: two short sentences at most.
 - README and `docs/operations.md` never claim proof beyond what `scripts/check.sh` checks, nor app support beyond what ran.
 
 ## Principles
@@ -124,7 +126,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - `unsafe` forbidden in server crate.
 - Incoming = plain HTTP/1.1. TLS, client certificates = proxy's work, never trust what proxy checked. Proofs hold without it.
 - First check problem exists, then simplest design. Prefer deleting to adding. One implementation per concern. Abstraction only for second real use.
-- Comments rare, caveman, one line if possible: only what code cannot say. Files small, single-purpose.
+- Files small, single-purpose.
 - Dependencies latest stable. Official actions pinned to `v{major}`. Other CI downloads pinned by version and SHA-256.
 - Icons = redirect to icon server (`icon.rs`): app fetches, server does not. Private names, and names next to vault's own, never leave: globe.
 - Only outbound requests = phone push to Bitwarden's relay, off unless ID and key are set. Relay gets ids, times, kind of change, phone's address: nothing more, ever. It keeps addresses, server does not. Be polite to it: one call per user and 5 seconds, back off up to an hour. Phone registers once a day (iOS) or a week (Android): refuse address when push is off, or turning it on later does nothing for a week.
