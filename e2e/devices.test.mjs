@@ -1,4 +1,4 @@
-// One vault on several devices, and two people on one server.
+// One vault on several devices, two people on one server.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { path } from "./world.mjs";
@@ -12,13 +12,12 @@ test("several devices and people", (t) => path(t, async (w) => {
   await joe.add("Note", "Wifi");
   await joe.save("Item added");
 
-  // a device without the passkey asks to join
   const laptop = await w.browser();
   await laptop.chooseServer();
   await laptop.page.locator("input[type=email]").fill("joe@example.org");
   await laptop.press("Continue");
   await laptop.press(/log in with device/i);
-  // five words, of which a few have a hyphen themselves
+  // five words, a few with hyphen of their own
   const phrase = async () => (await laptop.page.getByText(/^\s*\w+(-\w+){4,}\s*$/).first().innerText()).trim();
   const refused = await phrase();
   await joe.signInToPage();
@@ -26,22 +25,22 @@ test("several devices and people", (t) => path(t, async (w) => {
   await ask.filter({ hasText: refused }).getByRole("button", { name: "Deny" }).click();
   await ask.waitFor({ state: "detached" });
 
-  // refused once, it asks again and is let in: both screens show the same words
+  // refused once, asks again: both screens show same words
   await laptop.press(/resend/i);
   await laptop.page.waitForFunction((old) => !document.body.innerText.includes(old), refused);
   await ask.filter({ hasText: await phrase() }).getByRole("button", { name: "Approve" }).click();
   await laptop.page.waitForURL(/#\/tabs\/vault/);
   await laptop.reads("Wifi");
-  // the page that let it in lists it by itself
+  // without reload
   await joe.rows("Devices").nth(1).waitFor();
 
-  // a change on one device shows on the other by itself
+  // change on one shows on other
   await laptop.add("Note", "Door code");
   await joe.open("/tabs/vault");
   await laptop.save("Item added");
   await joe.reads("Door code");
 
-  // two edits of one version: the second is refused, not lost silently
+  // two edits of one version: second is refused, not lost silently
   await joe.view("Wifi");
   await joe.press("Edit");
   await laptop.view("Wifi");
@@ -53,7 +52,7 @@ test("several devices and people", (t) => path(t, async (w) => {
   w.expect("400 PUT /api/ciphers/");
   await joe.lists(["Door code", "Wifi at home"]);
 
-  // signed out from the account page, the device loses the vault
+  // signed out from account page, device loses vault
   await joe.signInToPage();
   await joe.rows("Devices").nth(1).waitFor();
   assert.equal(await joe.rows("Devices").count(), 2);
@@ -64,7 +63,7 @@ test("several devices and people", (t) => path(t, async (w) => {
   });
   await laptop.button("Log in with passkey").waitFor();
 
-  // someone else on the same server has a vault of their own
+  // other person, other vault
   const anna = await w.browser();
   await anna.provider();
   await anna.join(w.invite("anna@example.org"));
@@ -72,7 +71,7 @@ test("several devices and people", (t) => path(t, async (w) => {
   await anna.signIn();
   await anna.reads("Your vault is empty");
 
-  // the server goes away without warning: the vault stays readable, and all works again when it is back
+  // server dies: vault stays readable, all works again when it is back
   await joe.open("/tabs/vault");
   await w.kill();
   await joe.view("Door code");

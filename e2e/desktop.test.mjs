@@ -1,4 +1,4 @@
-// The desktop app: approved on the account page, in step with the extension, signed out from afar.
+// Desktop app: approved on account page, in step with extension, signed out from afar.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { test } from "node:test";
@@ -10,7 +10,7 @@ test("the desktop app", (t) => path(t, async (w) => {
   await joe.join(w.invite("joe@example.org"));
   await joe.chooseServer();
   await joe.signIn();
-  // the account page stays open in the first tab, which holds the passkey
+  // page stays open in first tab, which holds passkey
   const popup = await joe.window();
   await joe.signInToPage();
 
@@ -37,7 +37,6 @@ test("the desktop app", (t) => path(t, async (w) => {
   await desk.getByText("Generator", { exact: true }).waitFor();
   assert.equal(await desk.getByText("Send", { exact: true }).count(), 0, "Send is not offered");
 
-  // what one saves, the other shows
   await press(/^(New|Add)$/);
   await desk.locator(".cdk-overlay-container").getByText("Login", { exact: true }).click();
   await desk.getByLabel(/Item name/).fill("Bank");
@@ -49,7 +48,7 @@ test("the desktop app", (t) => path(t, async (w) => {
   await popup.save("Item added");
   await desk.getByText("Wifi", { exact: true }).first().waitFor();
 
-  // also a file: it is there once it is whole, and is fetched
+  // file shows once it is whole
   writeFileSync(w.file("plan.txt"), "a plan");
   await popup.view("Wifi");
   await popup.press("Edit");
@@ -65,7 +64,7 @@ test("the desktop app", (t) => path(t, async (w) => {
   await press(/Download plan.txt/);
   await desk.waitForFunction(async () => (await window.given?.text()) === "a plan");
 
-  // signed out from the account page, it forgets the vault at once, by ending its own window
+  // it forgets vault at once by ending its own window
   const gone = desk.waitForEvent("crash");
   await joe.press("Sign out Linux");
   await gone;

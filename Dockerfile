@@ -27,7 +27,7 @@ FROM scratch
 COPY --from=server /nuthatch /nuthatch
 USER 65532:65532
 EXPOSE 8080
-# Every answered change is saved already, so there is nothing to finish before stopping.
+# Every answered change is saved: nothing to finish.
 STOPSIGNAL SIGKILL
 ENTRYPOINT ["/nuthatch"]
 CMD ["serve"]
