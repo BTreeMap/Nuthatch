@@ -8,6 +8,7 @@ import { useAnswer } from "#kit/useAnswer.ts";
 import { useConfirm } from "#kit/useConfirm.tsx";
 import { deleteAccount } from "../session.ts";
 import { CODE } from "../sources.ts";
+import { Backup } from "./Backup.tsx";
 import { Devices } from "./Devices.tsx";
 import { Page } from "./Page.tsx";
 import { Passkeys } from "./Passkeys.tsx";
@@ -29,6 +30,7 @@ export function Home() {
                         </span>
                         <ChevronRight size={20} aria-hidden />
                     </a>
+                    <Backup />
                 </div>
             </section>
             <Passkeys />

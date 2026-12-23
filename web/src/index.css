@@ -4,6 +4,7 @@
 
 button.row { width: 100%; text-align: left; }
 .row > .lucide { flex: none; color: var(--soft); }
+.list > .group { margin: 10px 0; }
 .code { margin: 0 0 14px 54px; }
 
 /* Groups in a part that arrives as one. */

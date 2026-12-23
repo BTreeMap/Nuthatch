@@ -30,6 +30,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - PRF output never leaves browser. `passkey.ts` builds JSON sent to server field by field. Vault key never leaves `session.ts`: screens get functions, not key.
 - SDK makes account keys only through call that posts them. Page answers that call itself (`makeAccount`); only wrapped keys go on to `/api/join`.
 - Page policy: `default-src 'none'`, own files only. No third-party script, font, analytics.
+- Vault leaves page only as file sealed with user's password (backup), or item by item on click.
 - No recovery code, no escrow, no operator bypass. Page asks for second passkey right after first.
 
 ## 2. Stored data never breaks
@@ -84,7 +85,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - Premium always on. `creationDate` stays old: young account = setup cards and extra requests.
 - Android opens vault after approval only when token answer has `Key`, and as trusted device would ask for approval after every lock: it gets `KeyConnectorOption` instead. Apps differ in case of request names: Bitwarden's server ignores it.
 - Android hides attachment whose `url` in item is null.
-- Export needs code that Bitwarden emails. Page shows it. Made from time and user, never stored; guards nothing on server.
+- Export in app needs code that Bitwarden emails. Page shows it. Made from time and user, never stored; guards nothing on server.
 - Apps promise trash is emptied after 30 days: sync does it.
 - Store item members server does not own exactly as sent, unknown kinds too. Members apps expect though absent = `KNOWN`, sent as null.
 - V2 account encryption only.
@@ -138,6 +139,9 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - One item at a time: SDK rejects whole list over one unknown type.
 - Vault opens in slices of 12 ms, favorites first. List draws rows near screen only (`Long`, rows are 60 px). Check change with 2,000 items and CPU slowed 4 times.
 - Item page opens its item alone. Password of list line is opened on copy, not kept.
+- Backup = Bitwarden's password-protected export, made on page: `vault/export.ts` (pure), `lib/protect.ts` (seal), `vault/backup.ts`. Apps import it; e2e compares it with app's own export and imports it. SDK can export too, but drops bank accounts, licenses, passports and damaged items in silence: unused. Backup names what it lacks. No place for attachments in format: page says so.
+- Backup needs passkey touch under two minutes old: whole vault leaves at once.
+- Browser keeps date and vault revision of last backup, nothing else, ever. Revision is read before items: page never hides a change.
 - Address after `#` = place, never sent to server. Item ID stands there, name and search text never.
 - No idle timer: keys go when tab closes, signs out or reloads. `pagehide` signs page out.
 - Token lasts an hour, page renews it (`api.ts`). Passkey touch for removal or deletion asks for passkey that signed in, and refuses another account's.

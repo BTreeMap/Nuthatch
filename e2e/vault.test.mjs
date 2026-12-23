@@ -1,9 +1,31 @@
 // Keeping things: every kind of item, folders, archive, trash, search, health, import, export.
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createDecipheriv, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { LEAKED, path } from "./world.mjs";
+
+/** Opens password-protected export: https://bitwarden.com/help/encrypted-export/ */
+function unlock(file, password) {
+  const { salt, kdfIterations, data } = JSON.parse(file);
+  const secret = pbkdf2Sync(password, salt, kdfIterations, 32, "sha256");
+  const [enc, mac] = ["enc", "mac"].map((info) => createHmac("sha256", secret).update(`${info}\x01`).digest());
+  const [iv, sealed, tag] = data.replace(/^2\./, "").split("|").map((part) => Buffer.from(part, "base64"));
+  assert.ok(createHmac("sha256", mac).update(iv).update(sealed).digest().equals(tag), "wrong password");
+  const aes = createDecipheriv("aes-256-cbc", enc, iv);
+  return JSON.parse(Buffer.concat([aes.update(sealed), aes.final()]));
+}
+
+/** App leaves these out of its exports. */
+const EXTRA = ["httpAuthenticationEnabled", "passwordRevisionDate"];
+/** What export holds, any order, without empty members. */
+function held(value) {
+  if (Array.isArray(value)) return value.map(held).sort((a, b) => String(a?.id).localeCompare(String(b?.id)));
+  if (/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value)) return Date.parse(value); // app always writes milliseconds, SDK not
+  if (!value || typeof value !== "object") return value;
+  const members = Object.entries(value).filter(([name, each]) => !EXTRA.includes(name) && each !== null && each !== "" && !(Array.isArray(each) && each.length === 0));
+  return Object.fromEntries(members.sort().map(([name, each]) => [name, held(each)]));
+}
 
 test("a vault in daily use", (t) => path(t, async (w) => {
   const joe = await w.browser();
@@ -168,6 +190,16 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   assert.deepEqual(shop.fields.map((f) => [f.name, f.value]), [["PIN", "4242"]]);
   assert.equal(out.items.find((i) => i.name === "Wifi").notes, "guest, 你好");
 
+  // no app needed: page makes same file, sealed with password
+  await joe.press(/^Backup/);
+  await joe.fill("Password for the file", "correct horse 9");
+  const made = page.waitForEvent("download");
+  await joe.press("Download");
+  const backup = await (await made).path();
+  await joe.reads(/Saved as nuthatch-[\d-]{10}\.json/);
+  await joe.reads("Attachments are not in the file");
+  await joe.reads(/^Last one/);
+  assert.deepEqual(held(unlock(readFileSync(backup), "correct horse 9")), held(out));
   // no app at hand: page shows same vault, and only reads
   await joe.signInToPage();
   const before = w.journal.length;
@@ -206,4 +238,17 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   await page.reload();
   await joe.press("Sign in");
   await holds("Notes", "guest, 你好");
+
+  // app takes backup back, page says that vault has changed since
+  await app.open("/import");
+  await app.page.locator("bit-select").last().click();
+  await app.page.keyboard.type("Bitwarden (json)");
+  await app.page.keyboard.press("Enter");
+  await app.page.locator("textarea").last().fill(readFileSync(backup, "utf8"));
+  await app.press("Import");
+  await app.dialog().locator("input").fill("correct horse 9");
+  await app.answer(/Import/);
+  await app.reads("A total of 6 items were imported.");
+  await joe.signInToPage();
+  await joe.reads(/^Vault changed since/);
 }));

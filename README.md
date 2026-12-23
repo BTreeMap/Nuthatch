@@ -4,7 +4,7 @@ Nuthatch is an unofficial, self-hosted Bitwarden server. It uses passkeys instea
 
 Bitwarden apps encrypt a vault before they send it, so the server stores ciphertext. The server still decides who can sign in, which devices can join, and which of two conflicting edits is kept. In Nuthatch a small core makes these decisions, and its properties are proved on the code that runs. The data is kept in PostgreSQL. It is meant for one person or a small group.
 
-This is an early version. Keep a copy of your passwords elsewhere.
+This is an early version. Keep a copy of your passwords elsewhere, for example a [backup](#backing-up-a-vault).
 
 ## Installation
 
@@ -92,11 +92,19 @@ Your browser opens the items, so the server sees none of their contents. The key
 
 This is tested with Chromium on every change, on a vault filled by the official extension. In WebKit, the engine of Safari, it was tried with a stand-in for the passkey, and not yet on an iPhone.
 
+## Backing up a vault
+
+On the same page, **Backup** saves your vault as a file, encrypted with a password that you choose. You need no app for it. The file is Bitwarden's own password-protected export: to restore it, import it in the Bitwarden extension as **Bitwarden (json)**, on this server or any other. Keep the password outside the vault, because nobody can open the file without it.
+
+Items in the trash and attachments are not in the file. Download attachments from their items. If an item cannot be read in full, the page names it. It also tells you if the vault has changed since the last backup you made in that browser.
+
+On every change, a backup is compared with the extension's own export of the same vault, and imported into the extension.
+
 ## Features
 
 All item types, folders, attachments, archive, trash, import and export work. An attachment can have up to 100 MB, and all attachments of an account together up to 5 GB, as with Bitwarden Premium. Without them, a vault can have up to 256 MB, which is more than 100,000 logins. If `NUTHATCH_MEMORY` is below 2048, the largest vault is an eighth of it. Changes appear at once in open browser extensions and desktop apps, and on phones if push is set up. Accounts have Bitwarden's premium flag, which enables one-time codes, the health report and the phishing blocker in the apps. For the report, the app sends the first five characters of each password's SHA-1 hash to Have I Been Pwned. For the blocker, the extension downloads a list of phishing sites from Bitwarden and compares addresses on the device.
 
-When you export a vault, the app asks for a verification code and says it was emailed. The account page shows the code instead. The server deletes items after 30 days in the trash.
+When you export a vault in an app, the app asks for a verification code and says it was emailed. The account page shows the code instead. The server deletes items after 30 days in the trash.
 
 Organizations, Send, emergency access, single sign-on and the command-line app are not supported. The vault key cannot be changed yet. Send is hidden in the extension and desktop app. PIN unlock is hidden in the Chromium extension, where a passkey signs in again.
 

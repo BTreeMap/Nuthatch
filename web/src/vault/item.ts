@@ -130,6 +130,9 @@ function* leaves(value: unknown, path = ""): Generator<Leaf> {
     else if (isObject(value)) for (const [name, each] of Object.entries(value)) yield* leaves(each, path ? `${path}.${name}` : name);
 }
 
+// Attachments aside: read one by one.
+export const isDamaged = (item: Item) => [...leaves({ ...item, attachments: null })].some(([, text]) => text === UNREADABLE);
+
 // "bankAccount.branchNumber": "Branch number".
 const spoken = (path: string) => {
     const words = path.slice(path.lastIndexOf(".") + 1).replace(/([a-z\d])([A-Z])/g, "$1 $2").toLowerCase();

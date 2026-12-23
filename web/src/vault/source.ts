@@ -18,12 +18,12 @@ interface Held {
 const held = new WeakMap<Opener, Held>();
 
 // When the vault last changed. Unchanged: not sent again.
-const REVISION: Source<number> = {
+export const REVISION: Source<number> = {
     key: "vault:revision",
     read: (signal) => read("api/accounts/revision-date", signal),
 };
 
-async function current(keys: Opener): Promise<Held> {
+export async function current(keys: Opener): Promise<Held> {
     const revision = await get(REVISION);
     const known = held.get(keys);
     if (known?.revision === revision) return known;

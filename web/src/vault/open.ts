@@ -1,6 +1,7 @@
 import type { Cipher, PasswordManagerClient } from "@bitwarden/sdk-internal";
 import type { Sdk } from "../keys.ts";
 import { unb64 } from "../lib/bytes.ts";
+import { protect } from "../lib/protect.ts";
 import { isEmpty, show, UNREADABLE, type Attachment, type Item, type Text } from "./item.ts";
 
 // Item as server sends it.
@@ -58,6 +59,10 @@ export class Opener {
     code(key: string, now: number): { code: string; period: number } {
         return this.client.vault().totp().generate_totp(key, now);
     }
+
+    text = (sealed: string) => this.readable(sealed, this.vaultKey) as Text;
+
+    protect = (text: string, password: string) => protect(this.pure, text, password);
 
     // For long work: throws once keys gone.
     check(): void {

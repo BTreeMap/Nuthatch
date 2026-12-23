@@ -90,7 +90,7 @@ export async function signIn(): Promise<void> {
 }
 
 // No undo: needs touch under two minutes old, by passkey that signed in.
-async function recently(): Promise<void> {
+export async function recently(): Promise<void> {
     const { touched, passkey: id } = mine();
     if (Date.now() - touched > 100_000) await enter(await passkey.touch(await options(), id));
 }
