@@ -8,13 +8,6 @@ use serde_json::{Value, json};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-fn sorted(mut sync: Value) -> Value {
-    for list in ["ciphers", "folders"] {
-        sync[list].as_array_mut().unwrap().sort_by_key(|x| x["id"].as_str().unwrap().to_owned());
-    }
-    sync
-}
-
 #[test]
 fn everything_answered_survives_a_kill() {
     let mut s = Server::start();
@@ -30,11 +23,11 @@ fn everything_answered_survives_a_kill() {
         }
     }
     for _ in 0..3 {
-        let before = sorted(app.sync());
+        let before = app.sync();
         s.kill();
         s.boot();
         app.reconnect(&s);
-        assert_eq!(sorted(app.sync()), before);
+        assert_eq!(app.sync(), before);
         app.call("POST", "/api/ciphers", cipher("2.more|x|y")).ok();
     }
 }
@@ -91,11 +84,11 @@ fn a_second_server_takes_over_when_the_first_stops() {
     for i in 0..20 {
         app.call("POST", "/api/ciphers", cipher(&format!("2.{i}|x|y"))).ok();
     }
-    let before = sorted(app.sync());
+    let before = app.sync();
     s.kill();
     s.adopt(second).unwrap();
     app.reconnect(&s);
-    assert_eq!(sorted(app.sync()), before);
+    assert_eq!(app.sync(), before);
 }
 
 #[test]
@@ -154,7 +147,7 @@ fn owner(app: &mut App) -> String {
 fn damage_shuts_one_account_and_no_other() {
     let mut s = Server::start();
     let [mut a, mut b] = two(&s);
-    let (before, others) = (sorted(a.sync()), sorted(b.sync()));
+    let (before, others) = (a.sync(), b.sync());
     let (whose, other) = (owner(&mut a), owner(&mut b));
     // contents that only a readable account can disown
     s.sql(&format!("INSERT INTO nuthatch_file VALUES ('{whose}', uuidv4(), 0, 'x')"));
@@ -184,13 +177,15 @@ fn damage_shuts_one_account_and_no_other() {
     ] {
         s.sql(&change.replace("{whose}", &whose).replace("{other}", &other));
         s.boot();
-        assert!(s.said.contains(says) && s.said.contains(&whose), "{change}: {}", s.said);
-        assert_eq!(s.said.lines().count(), 1, "{}", s.said);
         a.reconnect(&s);
         b.reconnect(&s);
-        let refused = a.call("GET", "/api/sync", Value::Null);
-        assert_eq!((refused.status, refused.message().contains("cannot read the data")), (500, true));
-        assert_eq!(sorted(b.sync()), others);
+        for _ in 0..2 {
+            let refused = a.call("GET", "/api/sync", Value::Null);
+            assert_eq!((refused.status, refused.message().contains("cannot read the data")), (500, true));
+        }
+        let said = s.line();
+        assert!(said.contains(says) && said.contains(&whose), "{change}: {said}");
+        assert_eq!(b.sync(), others);
         b.call("POST", "/api/folders", json!({"name": "2.f|o|l"})).ok();
         s.kill();
         assert_eq!(s.sql("SELECT FROM nuthatch_file").len(), 1);
@@ -200,8 +195,11 @@ fn damage_shuts_one_account_and_no_other() {
     s.boot();
     a.reconnect(&s);
     assert_eq!(s.said, "");
-    assert_eq!(sorted(a.sync()), before);
-    assert_eq!(s.sql("SELECT FROM nuthatch_file").len(), 0);
+    assert_eq!(a.sync(), before);
+    eventually(|| {
+        a.sync();
+        s.parts() == 0
+    });
 }
 
 fn count(rows: Vec<Vec<bytes::Bytes>>) -> i64 {
@@ -222,17 +220,17 @@ fn a_log_is_folded_when_it_has_grown_large() {
     let of = |what: &str, which: &str| {
         count(s.sql(&format!("SELECT {what}::bigint FROM nuthatch_log WHERE owner {which} '{whose}'")))
     };
-    let size = of("sum(length(body))", "=");
-    assert!(size < 2 << 20, "40 MB written, {size} bytes kept");
+    // of 40 MB
+    eventually(|| of("sum(length(body))", "=") < 2 << 20);
     // one to join, one to sign in, then one for each change
     assert_eq!(of("max(version)", "="), 208);
     assert_eq!((of("count(*)", "<>"), of("max(version)", "<>")), (7, 7));
-    let before = [a.sync(), b.sync()].map(sorted);
+    let before = [a.sync(), b.sync()];
     s.kill();
     s.boot();
     a.reconnect(&s);
     b.reconnect(&s);
-    assert_eq!([a.sync(), b.sync()].map(sorted), before);
+    assert_eq!([a.sync(), b.sync()], before);
 }
 
 #[test]
@@ -241,7 +239,7 @@ fn a_backup_made_while_the_server_works_can_be_restored() {
     let [mut a, mut b] = two(&s);
     let big = "x".repeat(200_000);
     let made = a.call("POST", "/api/ciphers", cipher(&format!("2.{big}|x|y"))).ok().json();
-    let before = [a.sync(), b.sync()].map(sorted);
+    let before = [a.sync(), b.sync()];
     // what pg_dump does: one snapshot, then the rows
     let mut dump = database(&s.database);
     dump.rows("BEGIN ISOLATION LEVEL REPEATABLE READ").unwrap();
@@ -262,7 +260,7 @@ fn a_backup_made_while_the_server_works_can_be_restored() {
     assert_eq!(count(restored.sql("SELECT count(*) FROM nuthatch_log")), rows);
     a.reconnect(&restored);
     b.reconnect(&restored);
-    assert_eq!([a.sync(), b.sync()].map(sorted), before);
+    assert_eq!([a.sync(), b.sync()], before);
 }
 
 #[test]
@@ -286,7 +284,7 @@ fn one_account_moves_to_another_database() {
             let mut answer = a.get(path);
             // a link holds the time
             answer.as_object_mut().unwrap().remove("url");
-            if path.contains("sync") { sorted(answer) } else { answer }
+            ordered(answer)
         })
     };
     let before = all(&s);

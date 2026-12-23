@@ -53,10 +53,18 @@ impl<V> Table<V> {
         ensures
             t@ == self@.insert(k, v),
     {
+        self.replace(k, v).0
+    }
+
+    /// Inserts, and gives what was there.
+    pub fn replace(self, k: u128, v: V) -> (tv: (Self, Option<V>))
+        ensures
+            tv.0@ == self@.insert(k, v),
+    {
         proof { use_type_invariant(&self); }
         let mut map = self.map;
-        map.insert(k, v);
-        Table { map }
+        let old = map.insert(k, v);
+        (Table { map }, old)
     }
 
     pub fn remove(self, k: u128) -> (tv: (Self, Option<V>))

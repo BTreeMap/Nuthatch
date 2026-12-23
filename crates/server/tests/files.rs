@@ -80,19 +80,6 @@ fn attachments(app: &mut App, item: &str) -> Value {
 
 /// Rows of contents, once there are as many as there should be.
 #[track_caller]
-fn rows(s: &Server, n: usize) {
-    let late = Instant::now() + Duration::from_secs(10);
-    loop {
-        let found =
-            i64::from_be_bytes(s.sql("SELECT count(*) FROM nuthatch_file")[0][0][..].try_into().unwrap());
-        if found == n as i64 {
-            return;
-        }
-        assert!(Instant::now() < late, "{found} parts, not {n}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
 fn start() -> (Server, Passkey, App) {
     let s = Server::start();
     let key = join(&s, "a@example.org");
@@ -111,7 +98,7 @@ fn a_file_comes_back_as_sent() {
         let data = noise(size);
         let file = attach(&mut app, &item, &data);
         parts += size.div_ceil(PART);
-        rows(&s, parts);
+        eventually(|| s.parts() == parts);
         assert!(fetch(&mut app, &item, &file) == data, "{size}");
         files.push((file, data));
     }
@@ -129,7 +116,7 @@ fn a_file_comes_back_as_sent() {
     for (file, _) in files.drain(..9) {
         app.call("DELETE", &format!("/api/ciphers/{item}/attachment/{file}"), Value::Null).ok();
     }
-    rows(&s, 5_000_000_usize.div_ceil(PART));
+    eventually(|| s.parts() == 5_000_000_usize.div_ceil(PART));
     assert!(fetch(&mut app, &item, &files[0].0) == files[0].1);
 }
 
@@ -176,15 +163,15 @@ fn contents_go_with_what_they_belong_to() {
     attach(&mut app, &one, &data);
     attach(&mut app, &two, &data);
     attach(&mut app, &three, &data);
-    rows(&s, 12);
+    eventually(|| s.parts() == 12);
     app.call("DELETE", &format!("/api/ciphers/{one}"), Value::Null).ok();
-    rows(&s, 6);
+    eventually(|| s.parts() == 6);
     assert_eq!(app.http.call("GET", &kept, &[], b"").status, 404);
     app.call("DELETE", "/api/ciphers", json!({"ids": [two]})).ok();
-    rows(&s, 3);
+    eventually(|| s.parts() == 3);
     assert_eq!(app.sync()["ciphers"].as_array().unwrap().len(), 1);
     app.call("DELETE", "/api/accounts", Value::Null).ok();
-    rows(&s, 0);
+    eventually(|| s.parts() == 0);
 }
 
 #[test]
@@ -205,19 +192,39 @@ fn files_survive_a_kill_and_leftovers_do_not() {
     let mut half = Http::new(s.port);
     half.stream.write_all(&[head.as_bytes(), &body[..2 * CHUNK]].concat()).unwrap();
     let whole = data.len().div_ceil(PART);
-    rows(&s, whole + 32);
+    eventually(|| s.parts() == whole + 32);
     s.kill();
     // as if the server had stopped after it dropped a file, before it deleted the contents
     s.sql("INSERT INTO nuthatch_file VALUES (uuidv4(), uuidv4(), 0, 'x')");
     s.boot();
     app.reconnect(&s);
-    rows(&s, whole);
+    // what this account no longer names goes once it is in memory
+    eventually(|| s.parts() == whole + 32);
+    eventually(|| {
+        app.sync();
+        s.parts() == whole
+    });
     assert!(fetch(&mut app, &item, &file) == data);
     let early = app.call("GET", &format!("/api/ciphers/{item}/attachment/{begun}"), Value::Null);
     assert_eq!(early.status, 400);
     // it can still be sent
     send(&mut app, &item, &begun, &body).ok();
     assert!(form(&fetch(&mut app, &item, &begun)) == body);
+}
+
+#[test]
+fn attachments_have_five_gigabytes() {
+    let (_s, _, mut app) = start();
+    let item = item(&mut app, "2.a|b|c");
+    let largest = (100 << 20) + (64 << 10);
+    // what is only announced counts too
+    let files: Vec<_> = (0..51).map(|_| text(&announce(&mut app, &item, largest)["attachmentId"])).collect();
+    let about = json!({"key": null, "fileName": "2.f|n|m", "fileSize": largest});
+    let add = format!("/api/ciphers/{item}/attachment/v2");
+    let refused = app.call("POST", &add, about.clone());
+    assert_eq!((refused.status, refused.message().contains("up to 5 GB together")), (400, true));
+    app.call("DELETE", &format!("/api/ciphers/{item}/attachment/{}", files[0]), Value::Null).ok();
+    app.call("POST", &add, about).ok();
 }
 
 #[test]
@@ -237,12 +244,12 @@ fn an_upload_cut_off_leaves_nothing_and_can_be_repeated() {
             body.len()
         );
         half.stream.write_all(&[head.as_bytes(), &body[..3 * CHUNK]].concat()).unwrap();
-        rows(&s, 64);
+        eventually(|| s.parts() == 64);
         // a second one at the same time is refused, and does no harm to the first
         assert_eq!(send(&mut app, &item, &file, &form(b"other")).status, 400);
-        rows(&s, 64);
+        eventually(|| s.parts() == 64);
         drop(half);
-        rows(&s, 0);
+        eventually(|| s.parts() == 0);
     }
     send(&mut app, &item, &file, &body).ok();
     assert!(fetch(&mut app, &item, &file) == data);
@@ -266,12 +273,12 @@ fn an_item_deleted_during_an_upload_takes_it_along() {
         body.len()
     );
     half.stream.write_all(&[head.as_bytes(), &body[..2 * CHUNK]].concat()).unwrap();
-    rows(&s, 32);
+    eventually(|| s.parts() == 32);
     app.call("DELETE", &format!("/api/ciphers/{item}"), Value::Null).ok();
-    rows(&s, 0);
+    eventually(|| s.parts() == 0);
     half.stream.write_all(&body[2 * CHUNK..]).unwrap();
     assert_eq!(half.read().unwrap().status, 404);
-    rows(&s, 0);
+    eventually(|| s.parts() == 0);
 }
 
 #[test]
@@ -345,7 +352,7 @@ fn bad_uploads_are_refused_and_the_connection_goes_on() {
     assert_eq!(send(&mut app, &nowhere, &file, &good).status, 404);
     send(&mut app, &item, &file, &good).ok();
     assert_eq!(fetch(&mut app, &item, &file), b"abcde");
-    rows(&s, 1);
+    eventually(|| s.parts() == 1);
     // without a session it is not even read
     let unknown =
         Http::new(s.port).call("POST", &format!("/api/ciphers/{item}/attachment/{file}"), &[FORM], &good);
@@ -389,7 +396,7 @@ fn a_database_that_refuses_a_file_ends_only_that_upload() {
         (refused.status, &*refused.message()),
         (500, "The server could not save this file. Try again.")
     );
-    rows(&s, 0);
+    eventually(|| s.parts() == 0);
     s.sql("DROP TRIGGER full_disk ON nuthatch_file");
     send(&mut app, &item, &file, &body).ok();
     assert!(form(&fetch(&mut app, &item, &file)) == body);

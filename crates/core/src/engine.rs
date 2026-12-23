@@ -33,12 +33,6 @@ pub const FORMAT: u8 = 1;
 
 pub const HEAD: usize = 2 + TAG;
 
-/// Bytes of changes worth another copy of the whole user.
-const SLACK: u64 = 1 << 20;
-
-/// A row is one value, and PostgreSQL takes values up to 1 GiB.
-const LARGEST: u64 = 512 << 20;
-
 pub open spec fn start(uid: u128, version: u64, first: bool) -> Seq<u8> {
     seq![FORMAT, if first { 0u8 } else { 1u8 }] + spec_u128_to_le_bytes(uid) + spec_u64_to_le_bytes(version)
 }
@@ -143,7 +137,7 @@ impl Row {
 /// What is to be saved of one user.
 pub struct Sealed {
     pub row: Row,
-    /// The whole user. Takes the place of `row` and of all rows before it.
+    /// An empty row for a user who left. Takes the place of `row` and of all rows before it.
     pub whole: Option<Row>,
     /// whether there was a user before, and is one after
     pub before: bool,
@@ -162,20 +156,6 @@ proof fn fold_push(u: Option<model::User>, ds: Seq<model::Delta>, d: model::Delt
         model::fold(u, ds.push(d)) == model::alter(model::fold(u, ds), d),
 {
     assert(ds.push(d).drop_last() =~= ds);
-}
-
-proof fn fold_join(u: Option<model::User>, a: Seq<model::Delta>, b: Seq<model::Delta>)
-    ensures
-        model::fold(u, a + b) == model::fold(model::fold(u, a), b),
-    decreases b.len(),
-{
-    if b.len() == 0 {
-        assert(a + b =~= a);
-    } else {
-        fold_join(u, a, b.drop_last());
-        assert((a + b).drop_last() =~= a + b.drop_last());
-        assert((a + b).last() == b.last());
-    }
 }
 
 /// Appends a record.
@@ -226,7 +206,7 @@ impl Engine {
         forall|x: u128| #[trigger] self.has(x) ==> self@.get(x) == all.get(x)
     }
 
-    /// The database holds these rows once all that was sealed is saved.
+    /// The database holds these rows once all that was sealed is saved, or a folding of them.
     pub closed spec fn rows(&self, x: u128) -> Seq<(u64, Seq<u8>)> {
         self.logs@[x].rows@
     }
@@ -423,13 +403,11 @@ impl Engine {
                 }
             }
         }
-        let large = grown > base.saturating_add(SLACK) && base.saturating_add(grown) < LARGEST;
-        let (whole, base, grown) = if large || !after {
-            let (payload, run) = snapshot(user);
-            let whole = enclose(uid, version, true, payload);
+        let (whole, base, grown) = if !after {
+            let whole = enclose(uid, version, true, Vec::new());
             proof {
                 now_rows = seq![whole@];
-                now_runs = seq![run@];
+                now_runs = seq![Seq::empty()];
                 reveal_with_fuel(replay, 2);
                 assert(now_runs.drop_last() =~= Seq::empty());
             }
@@ -483,6 +461,7 @@ impl Engine {
         let ghost sure = written(uid, stored, runs);
         let e = self.drop(uid);
         proof { use_type_invariant(&e); }
+        assert(e.differs_only_at(self, uid));
         let mut user: Option<User> = None;
         let (mut base, mut grown): (u64, u64) = (0, 0);
         let mut last = 0;
@@ -566,7 +545,72 @@ impl Engine {
         } by {
             assert(e.has(y) == self.has(y));
         }
+        assert(out.differs_only_at(self, uid));
         (out, Ok(()))
+    }
+
+    /// Takes a user from another engine, which opened it elsewhere.
+    pub fn adopt(self, uid: u128, other: Engine) -> (e: Engine)
+        ensures
+            e.differs_only_at(self, uid),
+            e.has(uid) == other.has(uid),
+            e@.get(uid) == other@.get(uid),
+            e.rows(uid) == other.rows(uid) && e.runs(uid) == other.runs(uid) && e.known(uid) == other.known(uid)
+                || !other.has(uid),
+    {
+        proof {
+            use_type_invariant(&self);
+            use_type_invariant(&other);
+        }
+        let (_, u) = other.state.take(uid);
+        let (_, log) = other.logs.remove(uid);
+        Engine {
+            state: self.state.put(uid, u),
+            logs: match log {
+                Some(log) => self.logs.insert(uid, log),
+                None => self.logs.remove(uid).0,
+            },
+        }
+    }
+
+    /// Bytes in the user's first row, and in those after it.
+    pub fn stored(&self, uid: u128) -> (u64, u64) {
+        match self.logs.get(uid) {
+            Some(log) => (log.base, log.grown),
+            None => (0, 0),
+        }
+    }
+
+    /// Bytes of changes that wait for the user's next row.
+    pub fn waiting(&self, uid: u128) -> usize {
+        match self.logs.get(uid) {
+            Some(log) => log.payload.len(),
+            None => 0,
+        }
+    }
+
+    /// Takes note that `grown` bytes of rows went into a first one, which now has `base`.
+    pub fn folded(self, uid: u128, base: u64, grown: u64) -> (e: Engine)
+        ensures
+            e@ == self@,
+            e.has(uid) == self.has(uid) && e.rows(uid) == self.rows(uid) && e.runs(uid) == self.runs(uid)
+                && e.known(uid) == self.known(uid),
+            e.differs_only_at(self, uid),
+    {
+        proof { use_type_invariant(&self); }
+        let (logs, log) = self.logs.remove(uid);
+        let logs = match log {
+            Some(mut log) => {
+                log.base = base;
+                log.grown = log.grown.saturating_sub(grown);
+                logs.insert(uid, log)
+            },
+            None => {
+                assert(self.logs@.remove(uid) =~= self.logs@);
+                logs
+            },
+        };
+        Engine { state: self.state, logs }
     }
 
     /// Forgets a user. What was not saved is lost.
@@ -595,6 +639,122 @@ proof fn answers_do_not_depend_on_memory(tracked some: Engine, all: model::State
     assert(some@.get(x) == all.get(x));
 }
 
+/// this row alone makes the user that these runs make
+pub open spec fn folds(uid: u128, whole: (u64, Seq<u8>), runs: Seq<Seq<model::Delta>>) -> bool {
+    exists|run: Seq<model::Delta>| holds(uid, whole, true, run) && #[trigger] model::fold(None, run) == replay(runs)
+}
+
+/// One row for the place of the newest of these and of all before it. An error if they cannot be read, or if there
+/// are none.
+fn fold_rows(uid: u128, rows: &Vec<(u64, &[u8])>, Ghost(runs): Ghost<Seq<Seq<model::Delta>>>) -> (out: Result<Row, Fault>)
+    ensures
+        out is Ok ==> rows.len() > 0 && out->Ok_0.version == rows@.last().0 && intact(uid, plain(rows@)),
+        rows.len() > 0 && written(uid, plain(rows@), runs) ==> out is Ok && folds(uid, out->Ok_0@, runs),
+{
+    if rows.len() == 0 {
+        return Err(Fault { version: 0, newer: false });
+    }
+    let (e, result) = Engine::new().open(uid, rows, Ghost(runs));
+    if let Err(fault) = result {
+        return Err(fault);
+    }
+    proof { use_type_invariant(&e); }
+    let (payload, run) = snapshot(e.state.user(uid));
+    let whole = enclose(uid, rows[rows.len() - 1].0, true, payload);
+    proof {
+        if written(uid, plain(rows@), runs) {
+            assert(holds(uid, whole@, true, run@));
+            assert(model::fold(None, run@) == replay(runs));
+        }
+    }
+    Ok(whole)
+}
+
+/// What `fold_rows` makes of the oldest rows can take their place at any time, whatever was added behind them meanwhile:
+/// `open` finds nothing missing, and the same user.
+proof fn folding_changes_nothing(
+    uid: u128,
+    rows: Seq<(u64, Seq<u8>)>,
+    runs: Seq<Seq<model::Delta>>,
+    n: int,
+    whole: (u64, Seq<u8>),
+)
+    requires
+        written(uid, rows, runs),
+        0 < n <= rows.len(),
+        whole.0 == rows[n - 1].0,
+        folds(uid, whole, runs.take(n)),
+    ensures
+        exists|run: Seq<model::Delta>| written(uid, seq![whole] + rows.skip(n), #[trigger] (seq![run] + runs.skip(n)))
+            && replay(seq![run] + runs.skip(n)) == replay(runs),
+{
+    let run = choose|run: Seq<model::Delta>|
+        holds(uid, whole, true, run) && #[trigger] model::fold(None, run) == replay(runs.take(n));
+    folded_rows_fit(uid, rows, runs, n, whole, run);
+    folded_runs_do_the_same(runs, n, run);
+}
+
+proof fn folded_runs_do_the_same(runs: Seq<Seq<model::Delta>>, n: int, run: Seq<model::Delta>)
+    requires
+        0 <= n <= runs.len(),
+        model::fold(None, run) == replay(runs.take(n)),
+    ensures
+        replay(seq![run] + runs.skip(n)) == replay(runs),
+{
+    assert(seq![run].drop_last() =~= Seq::empty());
+    reveal_with_fuel(replay, 2);
+    replay_from(seq![run], runs.skip(n), runs.take(n));
+    assert(runs.take(n) + runs.skip(n) =~= runs);
+}
+
+proof fn folded_rows_fit(
+    uid: u128,
+    rows: Seq<(u64, Seq<u8>)>,
+    runs: Seq<Seq<model::Delta>>,
+    n: int,
+    whole: (u64, Seq<u8>),
+    run: Seq<model::Delta>,
+)
+    requires
+        written(uid, rows, runs),
+        0 < n <= rows.len(),
+        whole.0 == rows[n - 1].0,
+        holds(uid, whole, true, run),
+    ensures
+        written(uid, seq![whole] + rows.skip(n), seq![run] + runs.skip(n)),
+{
+    let now = seq![whole] + rows.skip(n);
+    let then = seq![run] + runs.skip(n);
+    assert(rows[n - 1].0 == rows[0].0 + n - 1);
+    assert forall|i: int| 0 <= i < now.len() implies (#[trigger] now[i]).0 == now[0].0 + i && now[i].0 > 0 && holds(
+        uid,
+        now[i],
+        i == 0,
+        then[i],
+    ) by {
+        if i > 0 {
+            assert(now[i] == rows[n + i - 1]);
+            assert(then[i] == runs[n + i - 1]);
+        }
+    }
+}
+
+/// what follows does the same to the same user, wherever that came from
+proof fn replay_from(a: Seq<Seq<model::Delta>>, rest: Seq<Seq<model::Delta>>, b: Seq<Seq<model::Delta>>)
+    ensures
+        replay(a) == replay(b) ==> replay(a + rest) == replay(b + rest),
+    decreases rest.len(),
+{
+    if rest.len() == 0 {
+        assert(a + rest =~= a);
+        assert(b + rest =~= b);
+    } else {
+        replay_from(a, rest.drop_last(), b);
+        assert((a + rest).drop_last() =~= a + rest.drop_last());
+        assert((b + rest).drop_last() =~= b + rest.drop_last());
+    }
+}
+
 pub open spec fn plain(rows: Seq<(u64, &[u8])>) -> Seq<(u64, Seq<u8>)> {
     rows.map_values(|r: (u64, &[u8])| (r.0, r.1@))
 }
@@ -602,6 +762,11 @@ pub open spec fn plain(rows: Seq<(u64, &[u8])>) -> Seq<(u64, Seq<u8>)> {
 /// `open` for callers outside the proofs.
 pub fn open(e: Engine, uid: u128, rows: &Vec<(u64, &[u8])>) -> (Engine, Result<(), Fault>) {
     e.open(uid, rows, Ghost(arbitrary()))
+}
+
+/// `fold_rows` for callers outside the proofs.
+pub fn fold(uid: u128, rows: &Vec<(u64, &[u8])>) -> Result<Row, Fault> {
+    fold_rows(uid, rows, Ghost(arbitrary()))
 }
 
 fn begin(uid: u128, version: u64, first: bool) -> (b: Vec<u8>)
@@ -700,6 +865,8 @@ fn snapshot(u: Option<&User>) -> (out: (Vec<u8>, Ghost<Seq<model::Delta>>))
         Some(u) => u,
         None => return (out, log),
     };
+    // more than enough; to grow it would copy a large user again and again
+    out.reserve(u.bytes as usize);
     let d = Delta::Open { epoch: u.epoch, rev: u.rev, profile: u.profile.clone(), keys: u.keys.clone() };
     note(&mut out, &mut log, &d);
     let ghost base = model::fold(None, log@)->0;

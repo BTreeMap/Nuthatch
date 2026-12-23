@@ -1,0 +1,406 @@
+//! What is in memory changes no answer, and stays within its limit.
+//!
+//! `MEMORY_SECONDS` sets how long to try, `MEMORY_SEED` repeats a run, `MEMORY_MB` tries a larger server.
+
+mod common;
+
+use common::*;
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+/// Bytes of memory the process takes, or the most it ever took.
+fn resident(pid: u32, which: &str) -> usize {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let line = status.lines().find_map(|line| line.strip_prefix(which)).unwrap();
+    line.trim().split(' ').next().unwrap().parse::<usize>().unwrap() << 10
+}
+
+fn import(items: usize, note: usize) -> Value {
+    let note = "x".repeat(note);
+    let ciphers: Vec<_> = (0..items).map(|i| cipher(&format!("2.{i}|{note}|y"))).collect();
+    json!({"ciphers": ciphers, "folders": [], "folderRelationships": []})
+}
+
+/// xorshift64*
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) as usize % sides.max(1)
+    }
+}
+
+/// One of two servers that get the same requests, with what it has given out so far.
+struct Side {
+    server: Server,
+    keys: Vec<Passkey>,
+    /// two devices of each of two accounts
+    apps: Vec<App>,
+    /// in the order they first came
+    ids: Vec<String>,
+}
+
+impl Side {
+    fn new(forgetful: &str) -> Side {
+        let mut server = Server::new();
+        server.env.push(("NUTHATCH_TEST_FORGETFUL", forgetful.to_owned()));
+        server.boot();
+        let keys: Vec<_> = ["a@example.org", "b@example.org"].map(|email| join(&server, email)).into();
+        let apps = (0..4).map(|n| App::login(&server, &keys[n / 2], n as u32)).collect();
+        Side { server, keys, apps, ids: Vec::new() }
+    }
+
+    fn id(&self, n: usize) -> &str {
+        self.ids.get(n).map_or("00000000-0000-4000-8000-000000000000", |id| id)
+    }
+
+    /// The answer in words that both sides share: ids by number, no times, no signatures.
+    fn plain(&mut self, answer: Value) -> Value {
+        match answer {
+            Value::String(text) => {
+                let hex = |b: u8| b.is_ascii_hexdigit();
+                if text.len() == 36 && text.bytes().filter(|b| *b == b'-').count() == 4 {
+                    let known = self.ids.iter().position(|id| *id == text);
+                    let n = known.unwrap_or_else(|| {
+                        self.ids.push(text);
+                        self.ids.len() - 1
+                    });
+                    return json!(format!("id {n}"));
+                }
+                let time = text.len() == 24 && text.ends_with('Z') && hex(text.as_bytes()[0]);
+                let link = text.contains("/files/") || text.contains("/attachment/");
+                if time || link || text.len() > 60 { json!("varies") } else { json!(text) }
+            }
+            Value::Array(all) => {
+                let mut all: Vec<_> = all.into_iter().map(|one| self.plain(one)).collect();
+                all.sort_by_key(Value::to_string);
+                all.into()
+            }
+            Value::Object(all) => {
+                let plain = |(name, one): (String, Value)| match &*name {
+                    "credentialId" => (name, json!("varies")),
+                    _ => (name, self.plain(one)),
+                };
+                all.into_iter().map(plain).collect()
+            }
+            other => other,
+        }
+    }
+
+    /// Does the n-th kind of thing, and returns what came of it.
+    fn act(&mut self, what: usize, app: usize, [one, two]: [usize; 2], text: &str) -> (u16, Value) {
+        let (id, other) = (self.id(one).to_owned(), self.id(two).to_owned());
+        let cipher_path = format!("/api/ciphers/{id}");
+        let revision = |app: &mut App, path: &str| {
+            let now = app.call("GET", path, Value::Null);
+            if now.status == 200 { now.json()["revisionDate"].clone() } else { Value::Null }
+        };
+        let app = &mut self.apps[app];
+        let null = Value::Null;
+        let answer = match what {
+            0..4 => app.call("POST", "/api/ciphers", cipher(text)),
+            4..6 => app.call("GET", "/api/sync?excludeDomains=true", null),
+            6 => app.call("GET", "/api/devices", null),
+            7 => app.call("GET", "/api/webauthn", null),
+            8 => app.call("POST", "/api/folders", json!({ "name": text })),
+            9 => app.call("PUT", &format!("/api/folders/{id}"), json!({ "name": text })),
+            10 => app.call("DELETE", &format!("/api/folders/{id}"), null),
+            11..14 => {
+                let mut new = cipher(text);
+                new["lastKnownRevisionDate"] = revision(app, &cipher_path);
+                new["folderId"] = json!(other);
+                app.call("PUT", &cipher_path, new)
+            }
+            14 => {
+                let mut old = cipher(text);
+                old["lastKnownRevisionDate"] = json!("2020-01-01T00:00:00.000Z");
+                app.call("PUT", &cipher_path, old)
+            }
+            15 => app.call("PUT", "/api/ciphers/move", json!({"ids": [id, other], "folderId": null})),
+            16 => app.call("PUT", &format!("{cipher_path}/delete"), null),
+            17 => app.call("PUT", &format!("{cipher_path}/restore"), null),
+            18 => app.call("DELETE", &cipher_path, null),
+            19 => app.call("PUT", "/api/accounts/avatar", json!({ "avatarColor": text })),
+            20 => app.call("GET", &cipher_path, null),
+            21 => {
+                let about = json!({"key": "2.k|e|y", "fileName": text, "fileSize": 5});
+                let told = app.call("POST", &format!("{cipher_path}/attachment/v2"), about);
+                if told.status == 200 {
+                    let file = told.json()["attachmentId"].as_str().unwrap().to_owned();
+                    let sent = b"--b\r\nContent-Disposition: form-data; name=\"data\"; filename=\"f\"\r\n\r\nabcde\r\n--b--\r\n";
+                    let bearer = format!("Bearer {}", app.token);
+                    let head =
+                        [("authorization", &*bearer), ("content-type", "multipart/form-data; boundary=b")];
+                    let path = format!("{cipher_path}/attachment/{file}");
+                    app.http.call("POST", &path, &head, sent).ok();
+                    let shown = app.get(&path);
+                    let link = shown["url"].as_str().unwrap().strip_prefix(ORIGIN).unwrap().to_owned();
+                    assert_eq!(app.http.call("GET", &link, &[], b"").ok().body, b"abcde");
+                }
+                told
+            }
+            22 => {
+                let refresh = [("grant_type", "refresh_token"), ("refresh_token", &*app.refresh.clone())];
+                app.http.call("POST", "/identity/connect/token", &[], &form(&refresh))
+            }
+            23 => {
+                // a device asks to join, looks, is let in or not, and signs in
+                let email = text.strip_prefix("2.").unwrap();
+                let ask = json!({
+                    "email": email, "deviceIdentifier": device_id(9), "publicKey": "key", "accessCode": "code", "type": 0,
+                });
+                let asked = app.http.call(
+                    "POST",
+                    "/api/auth-requests",
+                    &[("device-type", "8")],
+                    ask.to_string().as_bytes(),
+                );
+                if asked.status == 200 {
+                    let rq = asked.json()["id"].as_str().unwrap().to_owned();
+                    let look = format!("/api/auth-requests/{rq}/response?code=code");
+                    let looked = app.http.call("GET", &look, &[], b"").ok().json();
+                    let reply = json!({"key": "4.k", "requestApproved": two % 2 == 0, "deviceIdentifier": app.device});
+                    let let_in = app.call("PUT", &format!("/api/auth-requests/{rq}"), reply).status;
+                    let enter = form(&[
+                        ("grant_type", "password"),
+                        ("username", email),
+                        ("password", "code"),
+                        ("authRequest", &rq),
+                        ("deviceIdentifier", &device_id(9)),
+                        ("deviceType", "8"),
+                    ]);
+                    let entered = app.http.call("POST", "/identity/connect/token", &[], &enter);
+                    return (entered.status, self.plain(json!([let_in, looked])));
+                }
+                asked
+            }
+            _ => app.call("DELETE", &format!("/api/devices/{}", device_id(9)), null),
+        };
+        let said = if answer.body.is_empty() { Value::Null } else { answer.json() };
+        (answer.status, self.plain(said))
+    }
+}
+
+/// Where two answers differ first.
+fn differ(at: &str, a: &Value, b: &Value) -> Option<String> {
+    match (a, b) {
+        (Value::Object(a), Value::Object(b)) if a.len() == b.len() => {
+            a.iter().find_map(|(name, a)| differ(&format!("{at}.{name}"), a, b.get(name)?))
+        }
+        (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
+            a.iter().zip(b).enumerate().find_map(|(i, (a, b))| differ(&format!("{at}[{i}]"), a, b))
+        }
+        _ => (a != b).then(|| format!("{at}: {a} against {b}")),
+    }
+}
+
+/// The same requests to a server that forgets half of its users after every turn, and to one that forgets nobody.
+#[test]
+fn answers_do_not_tell_who_was_in_memory() {
+    let seed = std::env::var("MEMORY_SEED").map_or_else(
+        |_| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64,
+        |seed| seed.parse().unwrap(),
+    );
+    let (mut dice, mut sides) = (Dice(seed | 1), ["0", "1"].map(Side::new));
+    let end = Instant::now() + Duration::from_secs(seconds());
+    let mut n = 0;
+    while Instant::now() < end {
+        n += 1;
+        let (what, app) = (dice.roll(25), dice.roll(4));
+        let ids = [0; 2].map(|_| dice.roll(sides[0].ids.len() + 1));
+        let text = match what {
+            23 => ["2.a@example.org", "2.b@example.org", "2.nobody@example.org"][app / 2 + dice.roll(8) / 7]
+                .to_owned(),
+            _ => format!("2.{}|x|y", dice.roll(1000)),
+        };
+        let [steady, forgetful] = sides.each_mut().map(|side| side.act(what, app, ids, &text));
+        let why = differ("", &steady.1, &forgetful.1);
+        assert!(steady.0 == forgetful.0 && why.is_none(), "seed {seed}, request {n} of kind {what}: {why:?}");
+        assert_eq!(sides[0].ids.len(), sides[1].ids.len(), "seed {seed}, request {n} of kind {what}");
+    }
+    for side in &mut sides {
+        assert!(side.server.pid() > 0 && side.keys.len() == 2);
+    }
+    println!("{n} requests, {} ids", sides[0].ids.len());
+}
+
+fn seconds() -> u64 {
+    std::env::var("MEMORY_SECONDS").map_or(5, |s| s.parse().unwrap())
+}
+
+/// The largest vault for so much memory, by default the least there can be: it fills up, is read back, changed as a
+/// whole and folded.
+#[test]
+fn a_full_vault_still_works() {
+    let megabytes: usize = std::env::var("MEMORY_MB").map_or(192, |mb| mb.parse().unwrap());
+    let mut s = Server::new();
+    s.env.push(("NUTHATCH_MEMORY", megabytes.to_string()));
+    s.boot();
+    let mut app = App::login(&s, &join(&s, "a@example.org"), 1);
+    app.http.stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    // nearly a quarter of the vault: with what is around it, an item counts as 12,300 bytes
+    let items = (megabytes / 8).min(256) * (1 << 20) / 4 / 12_900;
+    let quarter = import(items, 10_000);
+    for _ in 0..4 {
+        app.call("POST", "/api/ciphers/import", quarter.clone()).ok();
+    }
+    let full = |answer: Answer| {
+        assert_eq!((answer.status, answer.message().contains("vault is full")), (400, true));
+    };
+    full(app.call("POST", "/api/ciphers/import", quarter));
+    let ids = |app: &mut App| -> Vec<String> {
+        let all = app.sync();
+        all["ciphers"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap().to_owned()).collect()
+    };
+    let mut before = ids(&mut app);
+    assert_eq!(before.len(), 4 * items);
+    let large = cipher(&format!("2.a|{}|y", "x".repeat(700_000)));
+    let last = loop {
+        let made = app.call("POST", "/api/ciphers", large.clone());
+        if made.status != 200 {
+            full(made);
+            break before.last().unwrap().clone();
+        }
+        before.push(made.json()["id"].as_str().unwrap().to_owned());
+    };
+    // less in the place of more is welcome, and what is gone makes room
+    let mut less = cipher("2.a|b|y");
+    less["lastKnownRevisionDate"] = app.get(&format!("/api/ciphers/{last}"))["revisionDate"].clone();
+    app.call("PUT", &format!("/api/ciphers/{last}"), less).ok();
+    before
+        .push(app.call("POST", "/api/ciphers", large.clone()).ok().json()["id"].as_str().unwrap().to_owned());
+    full(app.call("POST", "/api/ciphers", large));
+
+    let first = |s: &Server| s.sql("SELECT min(version) FROM nuthatch_log")[0][0].clone();
+    let old = first(&s);
+    s.kill();
+    s.boot();
+    app.reconnect(&s);
+    app.http.stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    app.call("PUT", "/api/ciphers/delete", json!({"ids": before})).ok();
+    eventually(|| first(&s) != old);
+    before.sort();
+    assert_eq!(ids(&mut app), before);
+    let most = resident(s.pid(), "VmHWM:") >> 20;
+    println!("most ever {most} MB");
+    assert!(most <= megabytes, "{most} MB");
+}
+
+/// More accounts than fit, answers nobody takes, and large requests, all at once.
+#[test]
+fn memory_stays_within_its_limit() {
+    const MB: usize = 1 << 20;
+    const USERS: usize = 10;
+    let mut s = Server::new();
+    s.env.push(("NUTHATCH_MEMORY", "192".to_owned()));
+    s.boot();
+    let keys: Vec<_> = (0..USERS).map(|i| join(&s, &format!("{i}@example.org"))).collect();
+    let (busy, done, over) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicBool::new(false));
+    // whether it was done, or the server said that it has no room
+    let settled = |answer: &Answer| match answer.status {
+        200 => {
+            done.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+        503 => {
+            assert!(answer.message().contains("too much to do"), "{}", answer.message());
+            busy.fetch_add(1, Ordering::Relaxed);
+            false
+        }
+        status => panic!("{status}: {}", answer.message()),
+    };
+    let apps: Vec<_> = keys.iter().map(|key| App::login(&s, key, 1)).collect();
+    let connect = |s: &Server, user: usize| {
+        let app = apps[user % USERS].again(s);
+        app.http.stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        app
+    };
+    let whole = import(1000, 14_000);
+    for user in 0..USERS {
+        connect(&s, user).call("POST", "/api/ciphers/import", whole.clone()).ok();
+    }
+    println!(
+        "after imports: {} MB, most {} MB",
+        resident(s.pid(), "VmRSS:") / MB,
+        resident(s.pid(), "VmHWM:") / MB
+    );
+
+    let end = Instant::now() + Duration::from_secs(seconds());
+    let added = std::thread::scope(|scope| {
+        let (s, over) = (&s, &over);
+        let (settled, connect) = (&settled, &connect);
+        for n in 0..6 {
+            scope.spawn(move || {
+                let mut round = n;
+                while !over.load(Ordering::Relaxed) {
+                    let mut app = connect(s, round);
+                    let answer = app.call("GET", "/api/sync", Value::Null);
+                    if settled(&answer) {
+                        assert!(answer.json()["ciphers"].as_array().unwrap().len() >= 1000);
+                    }
+                    round += 7;
+                }
+            });
+        }
+        // asks for as much and takes nothing
+        for n in 0..2 {
+            scope.spawn(move || {
+                while !over.load(Ordering::Relaxed) {
+                    let mut apps: Vec<_> = (0..4).map(|i| connect(s, n * 4 + i)).collect();
+                    for app in &mut apps {
+                        let bearer = format!("Bearer {}", app.token);
+                        app.http.send("GET", "/api/sync", &[("authorization", &bearer)], b"").unwrap();
+                    }
+                    std::thread::sleep(Duration::from_millis(700));
+                }
+            });
+        }
+        let writers: Vec<_> = (0..2)
+            .map(|n| {
+                scope.spawn(move || {
+                    let mut app = connect(s, n);
+                    let (mut added, big) = (0, "x".repeat(400_000));
+                    while !over.load(Ordering::Relaxed) {
+                        let made = app.call("POST", "/api/ciphers", cipher(&format!("2.new|{big}|y")));
+                        if settled(&made) {
+                            added += 1;
+                            let id = made.json()["id"].as_str().unwrap().to_owned();
+                            if added > 5
+                                && settled(&app.call("DELETE", &format!("/api/ciphers/{id}"), Value::Null))
+                            {
+                                added -= 1;
+                            }
+                        } else {
+                            app = connect(s, n);
+                        }
+                    }
+                    added
+                })
+            })
+            .collect();
+        let mut most = 0;
+        while Instant::now() < end {
+            most = most.max(resident(s.pid(), "VmRSS:"));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        over.store(true, Ordering::Relaxed);
+        println!("most {} MB", most / MB);
+        writers.into_iter().map(|writer| writer.join().unwrap()).collect::<Vec<usize>>()
+    });
+    println!(
+        "{} done, {} refused, added {added:?}",
+        done.load(Ordering::Relaxed),
+        busy.load(Ordering::Relaxed)
+    );
+    let most = resident(s.pid(), "VmHWM:");
+    println!("most ever {} MB", most / MB);
+    for user in 0..USERS {
+        let items = connect(&s, user).sync()["ciphers"].as_array().unwrap().len();
+        assert_eq!(items, 1000 + added.get(user).copied().unwrap_or(0));
+    }
+    assert!(most <= 192 * MB, "{} MB", most / MB);
+}

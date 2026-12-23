@@ -6,7 +6,7 @@ use fallible_iterator::FallibleIterator;
 use percent_encoding::percent_decode_str;
 use postgres_protocol::IsNull;
 use postgres_protocol::authentication::sasl::{ChannelBinding, SCRAM_SHA_256, ScramSha256};
-use postgres_protocol::message::backend::{ErrorFields, Message};
+use postgres_protocol::message::backend::{CommandCompleteBody, ErrorFields, Message};
 use postgres_protocol::message::frontend;
 use rustix::buffer::spare_capacity;
 use rustix::io::Errno;
@@ -122,6 +122,22 @@ pub fn passes(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Refused>().map_or(e.is::<std::io::Error>() || e.is::<Errno>(), Refused::passes)
 }
 
+/// The values of a row, in binary. Null is empty.
+pub type Row = Vec<Bytes>;
+
+/// What one statement did.
+pub struct Outcome {
+    pub rows: Vec<Row>,
+    /// how many rows it returned or changed
+    pub touched: u64,
+}
+
+pub fn touched(done: &CommandCompleteBody) -> Result<u64> {
+    let tag = done.tag()?;
+    // some commands count nothing, such as CREATE TABLE
+    Ok(tag.rsplit(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0))
+}
+
 pub struct Pg {
     fd: OwnedFd,
     /// what one read brings, then all that is not yet understood
@@ -217,11 +233,11 @@ impl Pg {
     }
 
     /// Runs one statement and returns its rows, values in binary.
-    pub fn rows(&mut self, sql: &str) -> Result<Vec<Vec<Bytes>>> {
+    pub fn rows(&mut self, sql: &str) -> Result<Vec<Row>> {
         frontend::parse("", sql, [], &mut self.output)?;
         self.bind("", &[])?;
         self.sync()?;
-        self.finish()
+        Ok(self.finish()?.into_iter().flat_map(|done| done.rows).collect())
     }
 
     pub fn prepare(&mut self, name: &str, sql: &str) -> Result<()> {
@@ -230,24 +246,49 @@ impl Pg {
         self.finish().map(drop)
     }
 
-    /// Waits for the end of what `sync` sent.
-    pub fn finish(&mut self) -> Result<Vec<Vec<Bytes>>> {
-        let mut rows = Vec::new();
+    /// Waits for the end of what `sync` sent, and returns what each statement did.
+    pub fn finish(&mut self) -> Result<Vec<Outcome>> {
+        let (mut all, mut rows) = (Vec::new(), Vec::new());
         loop {
             match self.next()? {
                 Message::DataRow(row) => {
-                    let all = row.buffer_bytes();
-                    let ranges = row.ranges().map(|r| Ok(r.map_or_else(Bytes::new, |r| all.slice(r))));
+                    let values = row.buffer_bytes();
+                    let ranges = row.ranges().map(|r| Ok(r.map_or_else(Bytes::new, |r| values.slice(r))));
                     rows.push(ranges.collect()?);
                 }
-                Message::ReadyForQuery(_) => return Ok(rows),
+                Message::CommandComplete(c) => {
+                    all.push(Outcome { rows: std::mem::take(&mut rows), touched: touched(&c)? });
+                }
+                Message::ReadyForQuery(_) => {
+                    // or the room for all these rows would stay with it
+                    if self.input.is_empty() {
+                        self.input = BytesMut::new();
+                    }
+                    return Ok(all);
+                }
                 _ => {}
             }
         }
     }
 
+    /// The same for a transaction that may be refused. Then the connection goes on.
+    pub fn attempt(&mut self) -> Result<Result<Vec<Outcome>, Refused>> {
+        match self.finish().map_err(|e| e.downcast::<Refused>()) {
+            Ok(all) => Ok(Ok(all)),
+            Err(Ok(refused)) => {
+                self.finish()?;
+                Ok(Err(refused))
+            }
+            Err(Err(e)) => Err(e),
+        }
+    }
+
     /// Runs a prepared statement, once `sync` sends it. Each value is given in parts.
     pub fn bind(&mut self, name: &str, values: &[&[&[u8]]]) -> Result<()> {
+        // at once: to grow it bit by bit would copy a large value again and again
+        self.output.reserve(
+            values.iter().flat_map(|parts| parts.iter()).map(|part| part.len()).sum::<usize>() + 256,
+        );
         let write = |parts: &&[&[u8]], out: &mut BytesMut| {
             parts.iter().for_each(|part| out.extend_from_slice(part));
             Ok(IsNull::No)
@@ -272,6 +313,11 @@ impl Pg {
 
     pub fn fd(&self) -> &OwnedFd {
         &self.fd
+    }
+
+    /// Bytes of memory its buffers take.
+    pub fn held(&self) -> usize {
+        self.chunk.capacity() + self.input.capacity() + self.output.capacity()
     }
 
     /// Bytes wait until the socket takes more.

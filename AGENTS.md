@@ -34,21 +34,23 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 
 ## 2. Stored data never breaks
 
-- PostgreSQL 18 or later, nothing else. `nuthatch_log` = users, row = `(owner, version, body)`, versions one apart. First row = whole user, each later one = changes of one save. Layout in `engine.rs`, records in `wire.rs`, SQL only in `db.rs`.
-- Rows = truth, memory = copies. User may leave memory any time between saves, comes in only through `engine::open`. Missing copy changes speed, never answer: proved.
+- PostgreSQL 18 or later, nothing else. `nuthatch_log` = users, row = `(owner, version, body)`, versions one apart. First row = whole user, each later one = changes of one save. Layout in `engine.rs`, records in `wire.rs`. SQL only in `db.rs` (saves), `reader.rs` (reads, folds), `parts.rs` (attachments).
+- Rows = truth, memory = copies. User may leave memory any time between saves, comes in only through `engine::open`. Missing copy changes speed, never answer: proved for core. Rest of server = `tests/memory.rs`: same requests to two servers, one of which drops half of its users after every turn (`NUTHATCH_TEST_FORGETFUL=1`, debug build only). CI runs every server test that way too. Lists in answers have no order: page and apps sort.
+- Never hold index over all users. Address and sign-in request lead to user through database (`Who`); indexes cover users in memory only.
 - Permanent, add but never change: record tags and field order (`wire::fields`), first byte of item, `Head` and `Entry` layout, `PART`, `KNOWN` order (`vault.rs`), public key first byte (`webauthn.rs`), field names of structs kept in `info`, `profile`, `keys`, `wrapped`. Other row layout = other `FORMAT`, old one stays readable.
 - Rows hold deltas, not requests: code of `decide` may change, meaning of old delta may not.
 - Commit, then answer. Session sets `synchronous_commit = on` itself.
 - Row is saved only behind the row its writer knows. Key `(owner, version)` alone is not enough: folding frees low versions, and writer with old copy fits in there.
-- Snapshot takes place of the row it was made from, only if that still begins with same `tip`. So newest row never goes away, and snapshot is safe at any time, over any connection. Old rows go by `DELETE`, never `TRUNCATE`: a dump under way must see them.
+- Fold = user's rows up to a saved one become one row. Made from rows alone, each checked, never from memory: else damage gets a fresh checksum. Proved: changes nothing at any time, whatever was added behind meanwhile. Takes place of newest of them, only if that still begins with same `tip`, so newest row never goes away. Old rows go by `DELETE`, never `TRUNCATE`: a dump under way must see them.
+- User who leaves waits for fold of own rows: both delete same rows, in other order = deadlock.
 - Whoever left keeps one empty row: version is never used twice.
 - No change touches two users. Only thing they can meet in = `nuthatch_address` (email, owner), written in same statement as join or leave.
 - One save = all users with changes, one commit. Every statement says how many rows it touched: none = only that user is in doubt. PostgreSQL error = everyone in that save is.
 - User in doubt leaves memory and is read again. Newest row begins with `tip` = saved, answer goes out. Anything else = answer becomes 503. Never guess, never answer first.
 - Lock on whole database stays: no check at save stops second server from answering out of old copy. And lock is free again only once lost session's commit has happened or never will: so lock first, then read. Pooler breaks this: connect directly.
-- Lost connection = both connections closed, everyone out of memory, uploads over. Thread opens new `Store`, reads all as at start. Requests wait in their input buffer, 503 after `PATIENCE`.
+- Lost connection = all three closed, everyone out of memory, uploads over. Thread opens new `Store`. Requests wait in their input buffer, 503 after `PATIENCE`.
 - Row changed, missing in between, or of another user = that account is shut, others go on. Nothing of it is deleted, attachments neither.
-- Attachment = entry in log (`file.rs`) plus contents in `nuthatch_file` (`parts.rs`), raw bytes, one part per page, second connection. Entry says whole only after all parts are in; parts go only after log without entry is saved. So crash leaves only parts nobody names: deleted by next session. That connection does not wait for disk: log's next commit flushes all WAL before it.
+- Attachment = entry in log (`file.rs`) plus contents in `nuthatch_file` (`parts.rs`), raw bytes, one part per page, own connection. Entry says whole only after all parts are in; parts go only after log without entry is saved. So crash leaves only parts nobody names. Of users who left: next session deletes them. Of others: `Loop::clear`, first time user is in memory in a session. That connection does not wait for disk: log's next commit flushes all WAL before it.
 - App keeps answer to announcement (`attachment/v2`) as its copy of item. So item changes there; end of upload changes only entry. Item changed at end = app's next edit refused.
 - Versions of one item never share a second, account revision rises with every change. Some apps cut revision to seconds, so core compares seconds.
 
@@ -61,7 +63,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - Stored secrets and access codes are hashes, compared as hashes: plain `==` leaks nothing useful by time. Raw secret comparison = `Key::check`.
 - Request identity comes only from `App::claims`, except link to one attachment: signed, 5 minutes, apps follow it without token. Handlers see vault only through `State::session`. Never take user id from body or path.
 - Challenges and invitations = signed statements, never stored. Challenge works once: passkey remembers newest it answered. Invitation holds account id and hash of email address, address itself stands next to it in link. Used invitation = account exists; no other record.
-- Requests to join are saved like all else, at most 16 per user.
+- Requests to join are saved like all else, at most 16 per user. Id = first 8 bytes of user's id, then 8 random: leads to user without a table.
 
 ## 4. Proof covers code that runs
 
@@ -93,19 +95,23 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 
 ## 6. Request costs little more than its system calls
 
-- One thread serves, one `epoll` loop (`net.rs`). Turn = read all, run all, start save, send what may leave, then close dead sockets. No locks, async runtime. Nothing blocks once serving.
+- One thread serves, one `epoll` loop (`net.rs`). Turn = read all, run all, start save, send what may leave, then close dead sockets. No locks, async runtime. Nothing blocks once serving. What takes longer as vault grows and is no answer = reader's work.
 - One save at a time; changes made meanwhile share next one. Next save starts before answers of last one are sent.
 - Answer waits only while its user has unsaved changes (`App::shown`): others cannot show in it, that is proved. `App::here` and `App::user` = only ways to a user; they note whom answer is about. Same for live updates.
-- User not in memory: handler returns before it has done anything, loop runs request again once user is there. So: first look at user, then act.
-- Reading users and saving take turns: flood of made-up ids must not hold up saves.
+- Request lacks something (`Need`: user, room in memory, fold): handler returns before it has done anything, loop runs request again once it is there. So: first look at user and ask for room, then act.
+- Reader (`reader.rs`) = thread with own connection. One job at a time: up to 64 users, or one fold, in turn. User being read is not in memory, so nobody writes rows meanwhile.
+- Changes behind first row over half a vault (`is_piled`) = user's next change waits for fold. Else fast writer outgrows what can ever be read again.
+- One limit for memory (`NUTHATCH_MEMORY`); `memory.rs` says what things take. Large thing = counted before it is there: body, answer, file transfer, reader's work. No room: users go, longest unused first, but never one with unsaved change. Room = nobody goes. Still none: request waits, 503 after `PATIENCE`. New large thing = count it, then `MEMORY_SECONDS=30` with release build in `NUTHATCH`, run `tests/memory.rs`.
+- All other limits follow from that one (`Limits`): vault = an eighth, 256 MB at most, by `memory::size`, which also bounds answer that shows all of it. Then whatever largest vault needs fits, one thing at a time. Other ratio = `tests/memory.rs` with `MEMORY_MB` at 192 and 2048.
+- Attachments: 100 MB each (phone apps' limit, and Cloudflare's), 5 GB per account (Bitwarden Premium's). Apps cannot be told a lower number, so server refuses at announcement. Size of one file costs others nothing: pieces.
 - Bound = floor: bare loop with same bytes and same commit. `cargo bench` prints both. Judge change by `over` and `ratio`, on musl target.
 - Two builds: `NUTHATCH=<binary> cargo bench`, ABBA order, compare best and range.
 - File goes through in chunks of 32 parts, at most two in memory per connection. Next chunk is asked for only when app took last one.
 - Response body is written straight into connection's buffer, length patched after. One spare buffer kept by loop.
 - Work once per item at write, not per sync: item stored as ready JSON, cipher front = template.
 - Token check = one MAC, no JSON.
-- Phone push = own thread (`phone.rs`), work goes over bounded channel, never waited for, dropped when full. Only other thread that stays; one more opens lost database session.
-- Allocator = mimalloc, Microsoft's bindings, on every target.
+- Phone push = own thread (`phone.rs`), work goes over bounded channel, never waited for, dropped when full. No other threads stay; one more opens lost database session.
+- Allocator = mimalloc, Microsoft's bindings, on every target. It keeps freed memory for a while: fast. Over half of limit in use = it gives back at once.
 
 ## 7. Least code, least trust
 
@@ -145,14 +151,16 @@ EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concur
 | `crates/core/src/model.rs` | State, requests, `decide`, `alter`, as mathematics |
 | `crates/core/src/theorems.rs` | What must hold of model |
 | `crates/core/src/state.rs` | State that runs, proved equal to model |
-| `crates/core/src/engine.rs` | Users in memory plus their rows: serve, seal, snapshot, open |
+| `crates/core/src/engine.rs` | Users in memory plus their rows: serve, seal, open, fold |
 | `crates/core/src/{wire,token,table}.rs` | Records, sealed statements, map |
 | `crates/core/src/{stdlib,crypto}.rs` | Trusted: std where `vstd` is silent; AWS-LC and BLAKE3 |
-| `crates/server/src/net.rs` | Loop, connections, timeouts |
+| `crates/server/src/net.rs` | Loop: requests, sockets, timeouts |
+| `crates/server/src/net/{conn,saves,copies}.rs` | One connection; saves and lost sessions; who is in memory, room |
+| `crates/server/src/memory.rs` | What things take in memory, limits |
 | `crates/server/src/{http,hub,json,text}.rs` | HTTP, WebSocket and SignalR, JSON, ids and dates |
 | `crates/server/src/{api,account,vault,page}.rs` | Routes; accounts, sign-in, devices; items; page files |
 | `crates/server/src/{app,icon,phone,webauthn}.rs` | What handlers share; website icons; phone push; passkey responses |
-| `crates/server/src/{store,db,parts,pg}.rs` | Session with PostgreSQL; users; attachments' contents; its client |
+| `crates/server/src/{store,db,reader,parts,pg}.rs` | Session with PostgreSQL; saving users; reading and folding them; attachments' contents; its client |
 | `crates/server/src/{file,form,transfer}.rs` | Attachments: entries; multipart body; one file through one connection |
 | `crates/server/tests` | Real binary over TCP, software passkey |
 | `web/src` | Account page; `vault.js` = keys, `page.js` = screens |

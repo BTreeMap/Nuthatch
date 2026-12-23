@@ -8,11 +8,13 @@ mod http;
 mod hub;
 mod icon;
 mod json;
+mod memory;
 mod net;
 mod page;
 mod parts;
 mod pg;
 mod phone;
+mod reader;
 mod store;
 mod text;
 mod transfer;
@@ -48,6 +50,8 @@ Optional variables
                            https://api.bitwarden.eu.
   NUTHATCH_PUSH_IDENTITY   Where the server signs in to the relay. The default is https://identity.bitwarden.com. For
                            the EU region, use https://identity.bitwarden.eu.
+  NUTHATCH_MEMORY          Megabytes of memory the server may use. The default is 2048, and the least is 192. The
+                           server takes only what it needs. A vault can have an eighth of this, up to 256 MB.
   NUTHATCH_LISTEN          The address the server listens on. The default is [::]:8080.";
 
 fn main() -> Result<()> {
@@ -98,6 +102,15 @@ fn site() -> Result<Site> {
     Ok(Site { origin, rp_id })
 }
 
+/// Megabytes of memory the server may use.
+fn limit() -> Result<usize> {
+    let Ok(limit) = var("NUTHATCH_MEMORY") else { return Ok(memory::USUAL) };
+    let limit = limit.parse().ok().filter(|mb| (memory::FEWEST..=1 << 20).contains(mb));
+    limit.with_context(|| {
+        format!("NUTHATCH_MEMORY must be a number of megabytes, at least {}", memory::FEWEST)
+    })
+}
+
 /// None: the apps show a globe for every website.
 fn icons() -> Result<Option<String>> {
     let Ok(service) = var("NUTHATCH_ICONS") else { return Ok(Some(icon::SERVICE.to_owned())) };
@@ -144,10 +157,10 @@ fn invite(email: &str, days: u64) -> Result<()> {
 }
 
 fn serve() -> Result<()> {
-    let (site, secret, icons, push) = (site()?, secret()?, icons()?, push()?);
+    let (site, secret, icons, push, limit) = (site()?, secret()?, icons()?, push()?, limit()?);
     let database = pg::Target::parse(&var("DATABASE_URL")?)
         .context("DATABASE_URL must have the form postgres://user:password@host:5432/database")?;
-    let (store, contents) = store::Store::open(&database)?;
+    let store = store::Store::open(&database)?;
     let listener = match var("NUTHATCH_LISTEN") {
         Ok(listen) => TcpListener::bind(&listen).with_context(|| format!("cannot listen on {listen}"))?,
         // [::] takes IPv4 too, except on hosts without IPv6
@@ -157,14 +170,14 @@ fn serve() -> Result<()> {
         .context("cannot listen on port 8080")?,
     };
     let listen = listener.local_addr()?;
-    let mut app = app::App::new(contents, secret.as_bytes(), site);
+    let mut app = app::App::new(secret.as_bytes(), site, memory::Limits::of(limit));
     app.icons = icons;
     app.phones = push.map(phone::Phones::start).transpose()?;
     eprintln!(
         "nuthatch {} serving {} on {listen}, accounts: {}",
         env!("CARGO_PKG_VERSION"),
         app.site.origin,
-        app.emails.len()
+        store.accounts
     );
     net::Loop::new(app, database, store, listener)?.run()
 }

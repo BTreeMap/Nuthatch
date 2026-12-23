@@ -70,6 +70,10 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - name: Test again with a server that forgets users at random
+        run: cargo test -p nuthatch --locked --test '*'
+        env:
+          NUTHATCH_TEST_FORGETFUL: 1
       - run: cargo build --release --locked
       - name: Install Chromium, the official extension and the official desktop app
         env:

@@ -8,22 +8,27 @@ use crate::hub::Topic;
 use crate::json::Put;
 use crate::parts::Name;
 use crate::text::{b64, unb64_exact, uuid_text};
+use crate::transfer::ROOM;
 use crate::vault::{self, CIPHER, FILE, change, find, string, told};
-use nuthatch_core::engine::Engine;
 use nuthatch_core::state::{Claims, Item, Op, User};
 use nuthatch_core::token::{SEALED, link, open_link};
 use serde::Deserialize;
 use serde_json::value::RawValue;
-use std::collections::HashSet;
 
 /// What the phone apps allow, and what encryption adds.
 pub const LARGEST: usize = (100 << 20) + (64 << 10);
+/// Of one account, as Bitwarden Premium has it.
+const STORAGE: u64 = 5 << 30;
 /// Milliseconds a link opens a file. Apps follow it at once.
 const LINK_LIFE: u64 = 5 * 60 * 1000;
 /// Milliseconds after which an upload that did not finish is dropped.
 const UPLOAD_LIFE: u64 = 24 * 60 * 60 * 1000;
 
 pub const TOO_LARGE: Refusal = Refusal(400, "This file is too large. An attachment can have up to 100 MB.");
+const NO_STORAGE: Refusal = Refusal(
+    400,
+    "Your attachments can have up to 5 GB together. Delete some that you no longer need, then try again.",
+);
 const UNFINISHED: Refusal = Refusal(
     400,
     "The upload of this file has not finished. If it was interrupted, delete the file and add it again.",
@@ -104,14 +109,9 @@ impl<'a> Files<'a> {
     }
 }
 
-/// Every file of these users that is whole.
-pub fn known(e: &Engine, owners: &[u128]) -> HashSet<Name> {
-    let mut all = HashSet::new();
-    for (owner, u) in owners.iter().filter_map(|owner| Some((*owner, e.at(*owner)?.user(*owner)?))) {
-        let whole = |(_, item): &(u128, &Item)| Entry::of(item).is_some_and(|e| e.whole);
-        all.extend(u.items.pairs().into_iter().filter(whole).map(|(file, _)| Name { owner, file }));
-    }
-    all
+/// Whether the contents of this file are to stay.
+pub fn is_whole(u: &User, file: u128) -> bool {
+    u.items.get(file).and_then(Entry::of).is_some_and(|entry| entry.whole)
 }
 
 fn entry(app: &App, c: &Claims, cipher: u128, file: u128) -> Answer<Entry> {
@@ -139,6 +139,10 @@ pub fn add(app: &mut App, c: &Claims, cipher: u128, raw: &[u8]) -> Answer<u128> 
     }
     string(sent.file_name).ok_or(UNREADABLE)?;
     find(app, c, cipher, CIPHER)?;
+    let all = app.user(c)?.items.pairs().into_iter().filter_map(|(_, item)| Entry::of(item));
+    if all.map(|entry| entry.size).sum::<u64>() + size > STORAGE {
+        return Err(NO_STORAGE);
+    }
     let id = App::id();
     let mut blob = Entry { cipher, size, whole: false }.bytes().to_vec();
     blob.raw(r#""fileName":"#).raw(sent.file_name.get());
@@ -193,6 +197,7 @@ pub fn follow(app: &App, text: &str) -> Answer<(Name, u64)> {
         .ok_or(NOT_FOUND)?;
     let item = app.here(owner)?.user(owner).and_then(|u| u.items.get(file));
     let entry = item.and_then(Entry::of).filter(|e| e.whole).ok_or(NOT_FOUND)?;
+    app.allow(ROOM)?;
     Ok((Name { owner, file }, entry.size))
 }
 

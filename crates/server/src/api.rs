@@ -7,8 +7,10 @@ use crate::http::{Method, Reply, Request};
 use crate::hub::Seat;
 use crate::icon;
 use crate::json::Put;
+use crate::memory::BODY;
 use crate::parts::Name;
 use crate::text::parse_uuid;
+use crate::transfer::ROOM;
 use crate::vault::{self, Mark};
 use nuthatch_core::state::Claims;
 use serde::Deserialize;
@@ -37,6 +39,7 @@ pub fn upload(app: &mut App, r: &Request) -> Answer<(Claims, u128, u128)> {
     match ids.map(|(cipher, file)| (parse_uuid(cipher), parse_uuid(file))) {
         Some((Some(cipher), Some(file))) if r.method == Method::Post => {
             file::awaited(app, &c, cipher, file)?;
+            app.allow(ROOM)?;
             Ok((c, cipher, file))
         }
         _ => Err(NOT_FOUND),
@@ -98,7 +101,9 @@ fn socket(app: &mut App, r: &Request, rest: &[&str]) -> Answer<Seat> {
         }
         ["anonymous-hub"] => {
             let rq = query(r, "token").and_then(|t| parse_uuid(&t)).ok_or(UNREADABLE)?;
-            app.asks.get(&rq).map(|_| Seat::Guest(rq)).ok_or(NOT_FOUND)
+            let uid = app.asked(rq)?.ok_or(NOT_FOUND)?;
+            let ask = app.here(uid)?.user(uid).and_then(|u| u.asks.get(rq)).ok_or(NOT_FOUND)?;
+            Ok(Seat::Guest { uid, rq, until: ask.until })
         }
         _ => Err(NOT_FOUND),
     }
@@ -210,7 +215,12 @@ fn api(app: &mut App, r: &Request, rest: &[&str], re: &mut Reply) -> Answer {
     }
 
     let c = app.claims(r.headers.token)?;
-    app.user(&c)?;
+    let u = app.user(&c)?;
+    // no answer is larger than the vault
+    app.allow(u.bytes as usize + BODY * r.body.len())?;
+    if r.method != Get {
+        app.may_change(c.uid)?;
+    }
     match (r.method, rest) {
         (Get, ["accounts", "revision-date"]) => {
             let rev = app.user(&c)?.rev;

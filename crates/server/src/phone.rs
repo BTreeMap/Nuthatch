@@ -71,10 +71,8 @@ impl Phones {
     }
 
     pub fn tell(&self, push: &Push) {
-        // apps that wait for an approval ask for it themselves, and the relay cannot reach one device alone
-        if let Push { guest: false, only: None, uid, topic, id, by, at } = *push {
-            let _ = self.0.try_send(Job::Tell(News { uid, topic, id, by, at }));
-        }
+        let Push { uid, topic, id, by, at, .. } = *push;
+        let _ = self.0.try_send(Job::Tell(News { uid, topic, id, by, at }));
     }
 }
 

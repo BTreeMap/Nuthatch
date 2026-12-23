@@ -23,13 +23,13 @@ test("several devices and people", (t) => path(t, async (w) => {
   const refused = await phrase();
   await joe.signInToPage();
   const ask = joe.page.locator("#asks li");
-  await ask.filter({ hasText: refused }).getByText("Deny").click();
+  await ask.filter({ hasText: refused }).getByRole("button", { name: "Deny" }).click();
   await ask.waitFor({ state: "detached" });
 
   // refused once, it asks again and is let in: both screens show the same words
   await laptop.press(/resend/i);
   await laptop.page.waitForFunction((old) => !document.body.innerText.includes(old), refused);
-  await ask.filter({ hasText: await phrase() }).getByText("Approve").click();
+  await ask.filter({ hasText: await phrase() }).getByRole("button", { name: "Approve" }).click();
   await laptop.page.waitForURL(/#\/tabs\/vault/);
   await laptop.reads("Wifi");
   // the page that let it in lists it by itself

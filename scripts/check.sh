@@ -89,4 +89,5 @@ stored() { # name, rule, replacement
 stored "the search for missing rows"   'version > last && version - last == 1' 'version > last'
 stored "the mark of a first row"       'authentic(uid, version, i == 0,' 'authentic(uid, version, true,'
 stored "the account in the checksum"   'authentic(uid, version, i == 0,' 'authentic(0, version, i == 0,'
+stored "the place of a folded row"     'enclose(uid, rows[rows.len() - 1].0, true,' 'enclose(uid, rows[0].0, true,'
 exit $bad

@@ -1,4 +1,4 @@
-//! Users in PostgreSQL, and the only place that reads or writes them: load, append, snapshot.
+//! Users in PostgreSQL. This connection saves; `reader.rs` reads and folds over another.
 //!
 //! nuthatch_log      a row per user and save. What is in one, `engine.rs` says.
 //! nuthatch_address  whose an email address is: the only thing two users could both change.
@@ -7,13 +7,12 @@
 //! the place of the row it was made from, and only of that one. Trusted: that a commit is reported only once it will
 //! survive a power cut, and that the lock belongs to one session at a time.
 
-use crate::pg::{Pg, Refused, Target};
+use crate::pg::{Pg, Refused, Target, touched};
 use crate::text::uuid_text;
 use anyhow::{Result, bail};
-use bytes::Bytes;
-use nuthatch_core::engine::{self, Engine, HEAD, Sealed};
-use postgres_protocol::message::backend::{DataRowBody, Message};
-use std::collections::{HashMap, VecDeque};
+use nuthatch_core::engine::{HEAD, Row, Sealed};
+use postgres_protocol::message::backend::Message;
+use std::collections::VecDeque;
 use std::time::Duration;
 
 const TABLES: [&str; 2] = [
@@ -23,8 +22,7 @@ const TABLES: [&str; 2] = [
 ];
 
 /// Each does all of its work or none, and then says that it touched no row.
-const STATEMENTS: [(&str, &str); 5] = [
-    ("load", "SELECT version, body FROM nuthatch_log WHERE owner = $1 ORDER BY version"),
+const STATEMENTS: [(&str, &str); 4] = [
     // the lock keeps the row before from being folded away meanwhile
     (
         "append",
@@ -42,51 +40,53 @@ const STATEMENTS: [(&str, &str); 5] = [
          WHERE owner = $1 AND version = $2::bigint - 1 FOR KEY SHARE ON CONFLICT DO NOTHING RETURNING owner) \
          DELETE FROM nuthatch_address a USING l WHERE a.owner = l.owner",
     ),
-    (
-        "snapshot",
-        "WITH top AS (UPDATE nuthatch_log SET body = $4 WHERE owner = $1 AND version = $2 \
-         AND substring(body FROM 1 FOR length($3::bytea)) = $3 RETURNING owner, version) \
-         DELETE FROM nuthatch_log l USING top WHERE l.owner = top.owner AND l.version < top.version",
-    ),
+    SNAPSHOT,
 ];
 
-/// One user's, oldest first.
-pub type Rows = Vec<(u64, Bytes)>;
+const SNAPSHOT: (&str, &str) = (
+    "snapshot",
+    "WITH top AS (UPDATE nuthatch_log SET body = $4 WHERE owner = $1 AND version = $2 \
+     AND substring(body FROM 1 FOR length($3::bytea)) = $3 RETURNING owner, version) \
+     DELETE FROM nuthatch_log l USING top WHERE l.owner = top.owner AND l.version < top.version",
+);
 
-enum Work {
-    Save { missed: Vec<u128>, why: Option<Refused> },
-    Load { rows: Rows, loaded: Vec<(u128, Rows)> },
+/// For a connection that calls `snapshot`.
+pub fn prepare_snapshot(pg: &mut Pg) -> Result<()> {
+    pg.prepare(SNAPSHOT.0, SNAPSHOT.1)
 }
 
-/// What PostgreSQL has finished.
+/// Puts `whole` in the place of the user's row that begins with `tip`, and of all before it.
+pub fn snapshot(pg: &mut Pg, owner: u128, tip: &[u8], whole: &Row) -> Result<()> {
+    let (id, version) = (owner.to_be_bytes(), whole.version.to_be_bytes());
+    pg.bind(SNAPSHOT.0, &[&[&id], &[&version], &[tip], &[&whole.head, &whole.payload]])
+}
+
+#[derive(Default)]
+struct Save {
+    /// users whose rows are not as this server knows them
+    missed: Vec<u128>,
+    refused: Option<Refused>,
+}
+
+/// How a save ended.
 pub enum Done {
     /// Each user's changes are saved, but for these: their rows are not as this server knows them.
     Saved(Vec<u128>),
     /// Nothing is.
     Refused,
-    Loaded(Vec<(u128, Rows)>),
 }
 
 pub struct Db {
     pg: Pg,
-    /// one thing at a time
-    work: Option<Work>,
+    /// one at a time
+    save: Option<Save>,
     /// whose each statement is, in the order the answers come
     asked: VecDeque<u128>,
 }
 
-/// Everything there is at start.
-pub struct Contents {
-    pub engine: Engine,
-    pub emails: HashMap<String, u128>,
-    pub owners: Vec<u128>,
-    /// users whose rows cannot be read
-    pub broken: Vec<u128>,
-}
-
 impl Db {
-    /// Waits until no other server uses the database, then reads it.
-    pub fn open(to: &Target) -> Result<(Db, Contents)> {
+    /// Waits until no other server uses the database. Also returns how many accounts it has.
+    pub fn open(to: &Target) -> Result<(Db, u64)> {
         let mut pg = Pg::connect(to)?;
         if pg.version < 18 {
             bail!("this server needs PostgreSQL 18 or later, and this is version {}", pg.version);
@@ -101,26 +101,9 @@ impl Db {
         for (name, sql) in STATEMENTS {
             pg.prepare(name, sql)?;
         }
-
-        let mut c = Contents {
-            engine: Engine::new(),
-            emails: HashMap::new(),
-            owners: Vec::new(),
-            broken: Vec::new(),
-        };
-        for row in pg.rows("SELECT email, owner FROM nuthatch_address")? {
-            c.emails.insert(String::from_utf8(row[0].to_vec())?, u128::from_be_bytes(row[1][..].try_into()?));
-        }
-        let all = pg.rows("SELECT owner, version, body FROM nuthatch_log ORDER BY owner, version")?;
-        for rows in all.chunk_by(|a, b| a[0] == b[0]) {
-            let owner = u128::from_be_bytes(rows[0][0][..].try_into()?);
-            let rows = rows.iter().map(|r| Ok((number(&r[1])?, r[2].clone()))).collect::<Result<Rows>>()?;
-            let (engine, whole) = enter(c.engine, owner, &rows);
-            c.engine = engine;
-            if whole { &mut c.owners } else { &mut c.broken }.push(owner);
-        }
+        let accounts = number(&pg.rows("SELECT count(*) FROM nuthatch_address")?[0][0])?;
         pg.detach()?;
-        Ok((Db { pg, work: None, asked: VecDeque::new() }, c))
+        Ok((Db { pg, save: None, asked: VecDeque::new() }, accounts))
     }
 
     pub fn pg(&self) -> &Pg {
@@ -128,16 +111,7 @@ impl Db {
     }
 
     pub fn busy(&self) -> bool {
-        self.work.is_some()
-    }
-
-    /// Starts to read these users.
-    pub fn load(&mut self, owners: impl IntoIterator<Item = u128>) -> Result<()> {
-        for owner in owners {
-            self.ask(owner, "load", &[&[&owner.to_be_bytes()]])?;
-        }
-        self.work = Some(Work::Load { rows: Rows::new(), loaded: Vec::new() });
-        self.pg.sync()
+        self.save.is_some()
     }
 
     /// Adds one user's changes to the next save. `email` is the address of a user who joins.
@@ -145,27 +119,23 @@ impl Db {
         let (row, email) = (&sealed.row, email.unwrap_or_default());
         let (id, version) = (owner.to_be_bytes(), row.version.to_be_bytes());
         let values: [&[&[u8]]; 4] = [&[&id], &[&version], &[&row.head, &row.payload], &[email.as_bytes()]];
+        self.asked.push_back(owner);
         match (sealed.before, sealed.after) {
-            (false, true) => self.ask(owner, "join", &values)?,
-            (true, false) => self.ask(owner, "leave", &values[..3])?,
-            _ => self.ask(owner, "append", &values[..3])?,
+            (false, true) => self.pg.bind("join", &values)?,
+            (true, false) => self.pg.bind("leave", &values[..3])?,
+            _ => self.pg.bind("append", &values[..3])?,
         }
         if let Some(whole) = &sealed.whole {
-            let values: [&[&[u8]]; 4] = [&[&id], &[&version], &[&row.head], &[&whole.head, &whole.payload]];
-            self.ask(owner, "snapshot", &values)?;
+            self.asked.push_back(owner);
+            snapshot(&mut self.pg, owner, &row.head, whole)?;
         }
         Ok(())
     }
 
     /// Starts to save all that was appended, in one commit.
     pub fn save(&mut self) -> Result<()> {
-        self.work = Some(Work::Save { missed: Vec::new(), why: None });
+        self.save = Some(Save::default());
         self.pg.sync()
-    }
-
-    fn ask(&mut self, owner: u128, what: &str, values: &[&[&[u8]]]) -> Result<()> {
-        self.asked.push_back(owner);
-        self.pg.bind(what, values)
     }
 
     /// Goes on when the socket is ready. After an error the connection is of no more use.
@@ -173,46 +143,40 @@ impl Db {
         self.pg.turn()?;
         let mut done = None;
         while let Some(message) = self.pg.come()? {
-            match (message, &mut self.work) {
-                (Message::DataRow(row), Some(Work::Load { rows, .. })) => {
-                    let [version, body] = values(&row)?;
-                    rows.push((number(&version)?, body));
-                }
-                (Message::CommandComplete(_), Some(Work::Load { rows, loaded })) => {
-                    loaded.extend(self.asked.pop_front().map(|owner| (owner, std::mem::take(rows))));
-                }
-                (Message::CommandComplete(c), Some(Work::Save { missed, .. })) => {
+            match (message, &mut self.save) {
+                (Message::CommandComplete(c), Some(save)) => {
                     let owner = self.asked.pop_front();
-                    missed.extend(owner.filter(|_| c.tag().is_ok_and(|tag| tag.ends_with(" 0"))));
+                    if touched(&c)? == 0 {
+                        save.missed.extend(owner);
+                    }
                 }
-                (Message::ErrorResponse(e), Some(Work::Save { why, .. })) => {
-                    *why = Some(Refused::new(e.fields()));
-                }
-                (Message::ErrorResponse(e), _) => return Err(Refused::new(e.fields()).into()),
-                (Message::ReadyForQuery(_), work) => {
+                (Message::ErrorResponse(e), Some(save)) => save.refused = Some(Refused::new(e.fields())),
+                (Message::ErrorResponse(e), None) => return Err(Refused::new(e.fields()).into()),
+                (Message::ReadyForQuery(_), save) => {
                     self.asked.clear();
-                    done = Some(match work.take() {
-                        Some(Work::Load { loaded, .. }) => Done::Loaded(loaded),
-                        Some(Work::Save { why: Some(why), .. }) => {
-                            eprintln!("changes could not be saved. {why}");
-                            Done::Refused
-                        }
-                        Some(Work::Save { missed, .. }) => {
-                            for owner in &missed {
-                                let who = uuid_text(*owner);
-                                eprintln!(
-                                    "a change to the account {who} was not saved: its data is not as this server left it"
-                                );
-                            }
-                            Done::Saved(missed)
-                        }
-                        None => bail!("PostgreSQL answered what it was not asked"),
-                    });
+                    let Some(save) = save.take() else {
+                        bail!("PostgreSQL answered what it was not asked");
+                    };
+                    done = Some(save.end());
                 }
                 _ => {}
             }
         }
         Ok(done)
+    }
+}
+
+impl Save {
+    fn end(self) -> Done {
+        if let Some(why) = self.refused {
+            eprintln!("changes could not be saved. {why}");
+            return Done::Refused;
+        }
+        for owner in &self.missed {
+            let who = uuid_text(*owner);
+            eprintln!("a change to the account {who} was not saved: its data is not as this server left it");
+        }
+        Done::Saved(self.missed)
     }
 }
 
@@ -231,34 +195,9 @@ fn lock(pg: &mut Pg, to: &Target) -> Result<()> {
     pg.rows(&format!("SELECT pg_advisory_lock({LOCK})")).map(drop)
 }
 
-fn number(b: &[u8]) -> Result<u64> {
+/// A `bigint` that is not negative.
+pub fn number(b: &[u8]) -> Result<u64> {
     Ok(u64::try_from(i64::from_be_bytes(b.try_into()?))?)
-}
-
-fn values<const N: usize>(row: &DataRowBody) -> Result<[Bytes; N]> {
-    let (all, mut ranges) = (row.buffer_bytes(), row.ranges());
-    let mut values = [const { Bytes::new() }; N];
-    for value in &mut values {
-        if let Some(Some(range)) = fallible_iterator::FallibleIterator::next(&mut ranges)? {
-            *value = all.slice(range);
-        }
-    }
-    Ok(values)
-}
-
-/// Takes a user into memory. False: its rows cannot be read, and it stays out.
-pub fn enter(engine: Engine, owner: u128, rows: &Rows) -> (Engine, bool) {
-    let (engine, result) =
-        engine::open(engine, owner, &rows.iter().map(|(v, body)| (*v, &body[..])).collect());
-    if let Err(fault) = &result {
-        let (who, version) = (uuid_text(owner), fault.version);
-        if fault.newer {
-            eprintln!("this server is too old to read the account {who}, version {version}");
-        } else {
-            eprintln!("the account {who} is damaged at version {version}. Restore it from a backup");
-        }
-    }
-    (engine, result.is_ok())
 }
 
 const _: () = assert!(HEAD == 34, "how a row begins is part of the stored format");

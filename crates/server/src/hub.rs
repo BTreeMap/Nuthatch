@@ -23,8 +23,8 @@ pub enum Topic {
 pub enum Seat {
     /// a signed-in device
     User(Claims),
-    /// a device waiting for this request to be approved
-    Guest(u128),
+    /// a device waiting for this user to approve this request, until its end
+    Guest { uid: u128, rq: u128, until: u64 },
 }
 
 pub struct Push {
@@ -38,29 +38,31 @@ pub struct Push {
     /// device that caused it; it skips its own echo
     pub by: Option<u128>,
     pub at: u64,
+    /// phones are to hear of it too
+    pub phones: bool,
 }
 
 impl Push {
     pub fn vault(c: &Claims, topic: Topic, id: u128, at: u64) -> Push {
-        Push { uid: c.uid, guest: false, only: None, topic, id, by: Some(c.dev), at }
+        Push { uid: c.uid, guest: false, only: None, topic, id, by: Some(c.dev), at, phones: false }
     }
 
     pub fn account(uid: u128, topic: Topic, id: u128, at: u64) -> Push {
-        Push { uid, guest: false, only: None, topic, id, by: None, at }
+        Push { uid, guest: false, only: None, topic, id, by: None, at, phones: false }
     }
 
     pub fn device(uid: u128, dev: u128, topic: Topic, at: u64) -> Push {
-        Push { uid, guest: false, only: Some(dev), topic, id: 0, by: None, at }
+        Push { uid, guest: false, only: Some(dev), topic, id: 0, by: None, at, phones: false }
     }
 
     pub fn guest(uid: u128, rq: u128, at: u64) -> Push {
-        Push { uid, guest: true, only: None, topic: Topic::Answered, id: rq, by: None, at }
+        Push { uid, guest: true, only: None, topic: Topic::Answered, id: rq, by: None, at, phones: false }
     }
 
     pub fn reaches(&self, seat: &Seat) -> bool {
         match seat {
             Seat::User(c) => !self.guest && c.uid == self.uid && self.only.is_none_or(|dev| dev == c.dev),
-            Seat::Guest(rq) => self.guest && *rq == self.id,
+            Seat::Guest { rq, .. } => self.guest && *rq == self.id,
         }
     }
 
@@ -278,7 +280,9 @@ mod tests {
     #[test]
     fn waits_for_the_rest_of_a_frame() {
         let mut out = Vec::new();
-        let mut receive = |sent: &mut [u8]| receive(&mut Socket::new(Seat::Guest(1)), sent, &mut out);
+        let mut receive = |sent: &mut [u8]| {
+            receive(&mut Socket::new(Seat::Guest { uid: 1, rq: 1, until: 0 }), sent, &mut out)
+        };
         assert_eq!(receive(&mut [0x81]), Ok(0));
         assert_eq!(receive(&mut [0x89, 0x82, 1, 2, 3, 4, 5]), Ok(0));
         assert_eq!(receive(&mut [0x01, 0x80, 0, 0, 0, 0]), Err(()));

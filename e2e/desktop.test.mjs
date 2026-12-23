@@ -25,7 +25,7 @@ test("the desktop app", (t) => path(t, async (w) => {
     const ask = joe.page.locator("#asks li");
     await ask.waitFor();
     assert.ok((await ask.innerText()).includes(phrase.trim()), "both show the same phrase");
-    await ask.getByText("Approve").click();
+    await ask.getByRole("button", { name: "Approve" }).click();
     await desk.waitForURL(/#\/vault/);
   };
   await desk.locator("environment-selector button").first().click();
