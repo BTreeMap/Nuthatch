@@ -6,11 +6,12 @@ State: server, page (account, read-only vault) work. Tests run official Chromium
 
 ## Docs
 
-- README: users and operators, humanized prose, no implementation detail. This file: what next code change needs, caveman.
+- README = front page for users and operators, humanized prose: what app is, pictures, first start, what user cannot undo, limits. Proxy, backups, push, icons, settings = `docs/running.md`. No implementation detail in any of them. This file: what next code change needs, caveman.
+- `docs/light.webp`, `docs/dark.webp` = README pictures: two phone screens (390x660 at 2x) side by side, rounded, transparent around, WebP quality 80. Example data only, and names from outside services in their real shape. Shown screen changes = both pictures change, same PR.
 - Docs and comments state current truth only. No history: no "was", "previously", "no longer", no decision dates, no story of how code got here. Git keeps history.
 - Line stays only while next change needs it. Settled or stale = delete. Change = edit line in place, never append correction.
-- Text a person sees (page, refusals, CLI, log, README) = whole plain sentences, as said aloud to colleague: who does what, then what to do next. Name actor (server, app, provider, you). No clipped fragments except buttons, headings, field labels. No comfort, no picture, no praise, no dash. One name per thing: passkey, account, vault, item, attachment, device, sign in. Refusals show inside apps: two short sentences at most.
-- README never claims proof beyond what `scripts/check.sh` checks, nor app support beyond what ran.
+- Text a person sees (page, refusals, CLI, log, README, `docs/`) = whole plain sentences, as said aloud to colleague: who does what, then what to do next. Name actor (server, app, provider, you). No clipped fragments except buttons, headings, field labels. No comfort, no picture, no praise, no dash. One name per thing: passkey, account, vault, item, attachment, device, sign in. Refusals show inside apps: two short sentences at most.
+- README and `docs/running.md` never claim proof beyond what `scripts/check.sh` checks, nor app support beyond what ran.
 
 ## Principles
 
