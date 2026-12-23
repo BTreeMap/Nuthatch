@@ -2,7 +2,7 @@
 
 Nuthatch = self-hosted Bitwarden server. Passkey only, personal vaults only. Rust core verified in Verus. Goal: rules that guard vault proved on code that runs.
 
-State: server, account page work. Tests run official Chromium extension and Linux desktop app. Tried by hand: Android. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too). Not tried: iOS, Firefox, Safari, desktop on macOS and Windows.
+State: server, page (account, read-only vault) work. Tests run official Chromium extension and Linux desktop app. Tried by hand: Android. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too). Not tried: iOS, Firefox, Safari, desktop on macOS and Windows.
 
 ## Docs
 
@@ -27,9 +27,10 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 ## 1. Server never holds key that opens vault
 
 - Vault items, wrapped keys, passkey key sets = opaque bytes. Server never decrypts them; reads only JSON member names of item to separate its own from app's.
-- PRF output never leaves browser. `vault.js` builds JSON sent to server field by field.
+- PRF output never leaves browser. `passkey.ts` builds JSON sent to server field by field. Vault key never leaves `session.ts`: screens get functions, not key.
 - SDK makes account keys only through call that posts them. Page answers that call itself (`makeAccount`); only wrapped keys go on to `/api/join`.
 - Page policy: `default-src 'none'`, own files only. No third-party script, font, analytics.
+- Vault leaves page only as file sealed with user's password (backup), or item by item on click.
 - No recovery code, no escrow, no operator bypass. Page asks for second passkey right after first.
 
 ## 2. Stored data never breaks
@@ -84,7 +85,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - Premium always on. `creationDate` stays old: young account = setup cards and extra requests.
 - Android opens vault after approval only when token answer has `Key`, and as trusted device would ask for approval after every lock: it gets `KeyConnectorOption` instead. Apps differ in case of request names: Bitwarden's server ignores it.
 - Android hides attachment whose `url` in item is null.
-- Export needs code that Bitwarden emails. Page shows it. Made from time and user, never stored; guards nothing on server.
+- Export in app needs code that Bitwarden emails. Page shows it. Made from time and user, never stored; guards nothing on server.
 - Apps promise trash is emptied after 30 days: sync does it.
 - Store item members server does not own exactly as sent, unknown kinds too. Members apps expect though absent = `KNOWN`, sent as null.
 - V2 account encryption only.
@@ -120,12 +121,31 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - `unsafe` forbidden in server crate.
 - Incoming = plain HTTP/1.1. TLS, client certificates = proxy's work, never trust what proxy checked. Proofs hold without it.
 - First check problem exists, then simplest design. Prefer deleting to adding. One implementation per concern. Abstraction only for second real use.
-- Comments rare: only what code cannot say. Files small, single-purpose.
+- Comments rare, caveman, one line if possible: only what code cannot say. Files small, single-purpose.
 - Dependencies latest stable. Official actions pinned to `v{major}`. Other CI downloads pinned by version and SHA-256.
 - Icons = redirect to icon server (`icon.rs`): app fetches, server does not. Private names, and names next to vault's own, never leave: globe.
 - Only outbound requests = phone push to Bitwarden's relay, off unless ID and key are set. Relay gets ids, times, kind of change, phone's address: nothing more, ever. It keeps addresses, server does not. Be polite to it: one call per user and 5 seconds, back off up to an hour. Phone registers once a day (iOS) or a week (Android): refuse address when push is off, or turning it on later does nothing for a week.
 - No organizations, Send, emergency access, SSO, admin web page. Operator work = CLI on host.
-- Account page = plain HTML, CSS, two modules. No framework, no bundler. Bitwarden's `sdk-internal` unmodified, only there: server crates never depend on it.
+- Bitwarden's `sdk-internal` unmodified, only on page: both files served as published (`sdk.ts` loads them by address, bundler never touches them), server crates never depend on it.
+
+## 8. Page: account and break-glass vault
+
+- React, Vite, plain CSS. Look, small controls, loading rules = `web/src/kit/`, same files as in Lynx, Serval and Eider. Read its `README.md` before any screen work. Change there = same change in all four. No Tailwind, no web font, no second icon set.
+- Every read = `Source` (`sources.ts`, `vault/source.ts`), shown by `useAnswer`. No loading flag, no fetch in component.
+- Break-glass vault = for when app is newer than server, or no app is at hand. Strict read-only: `src/vault/` can import nothing that writes, ESLint refuses. No code there that creates, edits or deletes, ever.
+- `vault/item.ts` decides what item shows. Total: every text of item ends in one place, unknown members too (hidden, under own name). New item type works without change; `RULES` only gives better labels and order. `item.test.ts` checks it on 20,000 random shapes.
+- What cannot be opened says so. Never shorter list, never empty item. SDK calls item empty when it does not recognize sealed data: `Opener.open` refuses that.
+- Apps seal item as whole (`data`): SDK opens it. Older ones seal each member: page opens those itself, because SDK drops damaged member and reports success.
+- One item at a time: SDK rejects whole list over one unknown type.
+- Vault opens in slices of 12 ms, favorites first. List draws rows near screen only (`Long`, rows are 60 px). Check change with 2,000 items and CPU slowed 4 times.
+- Item page opens its item alone. Password of list line is opened on copy, not kept.
+- Backup = Bitwarden's password-protected export, made on page: `vault/export.ts` (pure), `lib/protect.ts` (seal), `vault/backup.ts`. Apps import it; e2e compares it with app's own export and imports it. SDK can export too, but drops bank accounts, licenses, passports and damaged items in silence: unused. Backup names what it lacks. No place for attachments in format: page says so.
+- Backup needs passkey touch under two minutes old: whole vault leaves at once.
+- Browser keeps date and vault revision of last backup, nothing else, ever. Revision is read before items: page never hides a change.
+- Address after `#` = place, never sent to server. Item ID stands there, name and search text never.
+- No idle timer: keys go when tab closes, signs out or reloads. `pagehide` signs page out.
+- Token lasts an hour, page renews it (`api.ts`). Passkey touch for removal or deletion asks for passkey that signed in, and refuses another account's.
+- Links in items: only `http` and `https` become links.
 
 ## Licence
 
@@ -134,7 +154,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 ## Commands
 
 ```bash
-cd web && npm ci && npm run build       # first: server embeds web/dist
+cd web && npm ci && npm run verify      # first: server embeds web/dist. Lint, tests, build
 export DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres   # user may create databases
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
@@ -158,14 +178,16 @@ EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concur
 | `crates/server/src/net/{conn,saves,copies}.rs` | One connection; saves and lost sessions; who is in memory, room |
 | `crates/server/src/memory.rs` | What things take in memory, limits |
 | `crates/server/src/{http,hub,json,text}.rs` | HTTP, WebSocket and SignalR, JSON, ids and dates |
-| `crates/server/src/{api,account,vault,page}.rs` | Routes; accounts, sign-in, devices; items; page files |
+| `crates/server/src/{api,account,vault,page}.rs` | Routes; accounts, sign-in, devices; items; page files, listed by `build.rs` |
 | `crates/server/src/{app,icon,phone,webauthn}.rs` | What handlers share; website icons; phone push; passkey responses |
 | `crates/server/src/{store,db,reader,parts,pg}.rs` | Session with PostgreSQL; saving users; reading and folding them; attachments' contents; its client |
 | `crates/server/src/{file,form,transfer}.rs` | Attachments: entries; multipart body; one file through one connection |
 | `crates/server/tests` | Real binary over TCP, software passkey |
-| `web/src` | Account page; `vault.js` = keys, `page.js` = screens |
+| `web/src/{session,keys,passkey,api,sdk}.ts` | Who is signed in and what their keys do; SDK calls; WebAuthn; requests; loading SDK |
+| `web/src/ui`, `web/src/vault` | Account screens; vault, read-only |
+| `web/src/kit` | Look and loading shared with Lynx, Serval and Eider |
 | `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser |
-| `icon/mark.svg` | Icon source; `favicon.svg` = mark on tile |
+| `web/icon/mark.svg` | Icon source. `web/scripts/icons.sh` makes `web/public` from it; `face.tsx` repeats its paths |
 
 ## Commits and releases
 

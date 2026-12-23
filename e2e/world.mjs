@@ -294,14 +294,19 @@ class Browser {
   async join(link) {
     await this.page.goto(link);
     await this.press("Create passkey");
-    await this.page.locator("#home").waitFor();
+    await this.rows("Passkeys").first().waitFor();
   }
 
   async signInToPage() {
+    await this.page.goto("about:blank");
     await this.page.goto(ORIGIN);
-    await this.press("Sign in with passkey");
-    await this.page.locator("#home").waitFor();
+    await this.press("Sign in");
+    await this.rows("Passkeys").first().waitFor();
   }
+
+  /** On account page: rows below heading, and devices waiting to be let in. */
+  rows = (heading) => this.page.locator("section").filter({ has: this.page.getByRole("heading", exact(heading)) }).locator("li");
+  waiting = () => this.page.getByRole("region", { name: "Sign-in request" });
 
   button = (name) => this.page.getByRole("button", exact(name)).first();
   press = (name) => this.button(name).click();

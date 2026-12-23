@@ -6,7 +6,7 @@ import { ORIGIN, path } from "./world.mjs";
 test("an account from invitation to deletion", (t) => path(t, async (w) => {
   const joe = await w.browser();
   const { page } = joe;
-  const note = (text) => page.locator("#note").filter({ hasText: text }).waitFor();
+  const note = (text) => page.getByText(text).waitFor();
   const create = async (link) => {
     await page.goto("about:blank");
     await page.goto(link);
@@ -33,7 +33,7 @@ test("an account from invitation to deletion", (t) => path(t, async (w) => {
   await note("This invitation link is incomplete or has expired.");
   w.expect("403 POST /api/join/options");
   await create(link);
-  await page.locator("#home").waitFor();
+  await joe.rows("Passkeys").waitFor();
   await create(link);
   await note("There is already an account with this email address.");
   w.expect("403 POST /api/join/options");
@@ -47,10 +47,12 @@ test("an account from invitation to deletion", (t) => path(t, async (w) => {
   await joe.signInToPage();
   await phone.present(false);
   const key = await joe.provider({ transport: "usb" });
-  page.once("dialog", (d) => d.accept("Security key"));
-  await page.locator("#second button").click();
-  await note("The passkey is added.");
-  const passkeys = page.locator("#passkeys li");
+  await note("This is your only passkey.");
+  await joe.press("Add passkey");
+  await joe.fill("Name of the passkey", "Security key");
+  await joe.press("Add");
+  const passkeys = joe.rows("Passkeys");
+  await passkeys.nth(1).waitFor();
   assert.match((await passkeys.allInnerTexts()).join(), /First passkey.*Security key/s);
 
   // either one opens the vault in the extension
@@ -64,35 +66,35 @@ test("an account from invitation to deletion", (t) => path(t, async (w) => {
 
   // removing one signs out every device at once; the other still opens everything
   await joe.signInToPage();
-  page.once("dialog", (d) => d.accept());
   await joe.restarts(async () => {
-    await passkeys.filter({ hasText: "First passkey" }).getByText("Remove").click();
+    await joe.press("Remove First passkey");
+    await joe.press("Remove");
     await note("all your devices are signed out.");
   });
   // a dropped request is sent again
-  await page.route("**/api/accounts/profile", (r) => r.abort(), { times: 1 });
+  await page.route("**/api/devices", (r) => r.abort(), { times: 1 });
   await joe.signInToPage();
   assert.equal(await passkeys.count(), 1);
-  assert.equal(await passkeys.getByText("Remove").count(), 0, "the last passkey stays");
+  assert.equal(await passkeys.getByRole("button").count(), 0, "the last passkey stays");
   await joe.open("");
   await joe.signIn();
   await joe.lists(["Wifi"]);
 
   // gone means gone, and the address is free again
   await joe.signInToPage();
-  page.once("dialog", (d) => d.accept());
   await joe.restarts(async () => {
     await joe.press("Delete account");
+    await joe.press("Delete");
     await note("Your account is deleted.");
   });
   await joe.button("Log in with passkey").waitFor();
   await page.goto(ORIGIN);
-  await joe.press("Sign in with passkey");
+  await joe.press("Sign in");
   await note("The server did not accept this passkey.");
   w.refused.length = 0;
   await key.remove();
   await phone.remove();
   await joe.provider();
   await create(w.invite("joe@example.org"));
-  await page.locator("#home").waitFor();
+  await joe.rows("Passkeys").waitFor();
 }));

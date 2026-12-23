@@ -1,12 +1,35 @@
 {
-  "name": "nuthatch-account-page",
-  "private": true,
-  "type": "module",
-  "license": "MIT",
-  "scripts": {
-    "build": "node build.mjs"
-  },
-  "dependencies": {
-    "@bitwarden/sdk-internal": "0.2.0-main.1378"
-  }
+    "name": "nuthatch-web",
+    "private": true,
+    "type": "module",
+    "license": "MIT",
+    "imports": {
+        "#kit/*": "./src/kit/*"
+    },
+    "scripts": {
+        "build": "tsc -p . && vite build",
+        "lint": "eslint .",
+        "test": "node scripts/run-suite.mjs",
+        "verify": "npm run lint && npm test && npm run build"
+    },
+    "dependencies": {
+        "@bitwarden/sdk-internal": "0.2.0-main.1378",
+        "lucide-react": "^1.93.0",
+        "react": "^19.3.1",
+        "react-dom": "^19.3.1"
+    },
+    "devDependencies": {
+        "@eslint/js": "^10.0.1",
+        "@types/node": "^26.6.12",
+        "@types/react": "^19.3.4",
+        "@types/react-dom": "^19.3.0",
+        "@vitejs/plugin-react": "^6.3.1",
+        "eslint": "^10.17.0",
+        "eslint-plugin-react-hooks": "^7.1.1",
+        "eslint-plugin-react-refresh": "^0.5.8",
+        "globals": "^17.15.0",
+        "typescript": "~6.0.3",
+        "typescript-eslint": "^8.76.0",
+        "vite": "^8.4.4"
+    }
 }

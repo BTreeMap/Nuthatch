@@ -4,7 +4,6 @@ FROM node:26-slim AS web
 WORKDIR /app/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
-COPY icon /app/icon
 COPY web ./
 RUN npm run build
 
