@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import * as rules from "./times.ts";
 import type { Times } from "./times.ts";
 
-// Walks every state that value and screen can reach, by any run of events, any length.
-// Rules only compare times: same order, same behaviour. So state = ranks of its times. Finite, walk ends.
+// Walks every state any run of events can reach. Rules only compare times,
+// so state = ranks of its times: finite.
 interface State {
     readonly t: Times;
-    readonly sent: readonly number[]; // still answerable, called off too. Up to three.
+    readonly sent: readonly number[]; // still answerable, called off too, up to three
     readonly since: number; // what open screen asks for, 0: none
     readonly last: number; // last change on server
     readonly lacks: boolean; // value at hand lacks a change
@@ -30,7 +30,6 @@ function ranked(s: State): State {
 function check(r: Rules): number {
     const send = (s: State, now: number): State => ({ ...s, t: r.ask(s.t, now), sent: [...s.sent, now].slice(-3) });
 
-    // What answers.ts does after event on screen's value.
     const redrawn = (s: State, now: number): State => {
         if (!s.since || !r.isDue(s.t, s.since)) return s;
         assert.ok(!r.isFresh(s.t, s.since), "a fresh value is not asked for again");
@@ -101,7 +100,7 @@ test("the rules hold in every state that can be reached", () => {
     assert.ok(check(rules) > 3000);
 });
 
-// Check must notice wrong rules, else worth nothing.
+// Check that misses wrong rules proves nothing.
 const broken: Record<string, Partial<Rules>> = {
     "takes any answer": { hear: (t, at) => ({ ...t, live: NONE, told: at }) },
     "takes any answer newer than the one at hand": { hear: (t, at) => (at > t.told ? { ...t, live: NONE, told: at } : t) },
