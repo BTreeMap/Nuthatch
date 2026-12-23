@@ -285,6 +285,10 @@ impl Pg {
 
     /// Runs a prepared statement, once `sync` sends it. Each value is given in parts.
     pub fn bind(&mut self, name: &str, values: &[&[&[u8]]]) -> Result<()> {
+        // at once: to grow it bit by bit would copy a large value again and again
+        self.output.reserve(
+            values.iter().flat_map(|parts| parts.iter()).map(|part| part.len()).sum::<usize>() + 256,
+        );
         let write = |parts: &&[&[u8]], out: &mut BytesMut| {
             parts.iter().for_each(|part| out.extend_from_slice(part));
             Ok(IsNull::No)

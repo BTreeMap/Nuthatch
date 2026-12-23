@@ -28,7 +28,7 @@ Passkeys are bound to the hostname, so it cannot be changed later.
 | `NUTHATCH_SERVER_SECRET` | At least 32 characters. The server signs sessions and invitations with it. If you change it, open invitations stop working and apps may have to sign in again. Stored data does not depend on it |
 | `NUTHATCH_ICONS` | Optional. Where apps get website icons (default: `https://icons.bitwarden.net`), or `off` |
 | `NUTHATCH_PUSH_ID`, `NUTHATCH_PUSH_KEY` | Optional. Installation ID and key from [bitwarden.com/host](https://bitwarden.com/host), for push to phones |
-| `NUTHATCH_MEMORY` | Optional. Megabytes of memory the server may use (default: 256, minimum: 192) |
+| `NUTHATCH_MEMORY` | Optional. Megabytes of memory the server may use (default: 2048, minimum: 192). It takes only what it needs |
 | `NUTHATCH_LISTEN` | Optional. Listen address (default: `[::]:8080`) |
 
 ### Website icons
@@ -86,7 +86,7 @@ Versions before 2026.10.1 are not supported.
 
 ## Features
 
-All item types, folders, attachments, archive, trash, import and export work. An attachment can have up to 100 MB. Without its attachments, a vault can have up to 32 MB, which is about 20,000 logins. Changes appear at once in open browser extensions and desktop apps, and on phones if push is set up. Accounts have Bitwarden's premium flag, which enables one-time codes, the health report and the phishing blocker in the apps. For the report, the app sends the first five characters of each password's SHA-1 hash to Have I Been Pwned. For the blocker, the extension downloads a list of phishing sites from Bitwarden and compares addresses on the device.
+All item types, folders, attachments, archive, trash, import and export work. An attachment can have up to 100 MB, and all attachments of an account together up to 5 GB, as with Bitwarden Premium. Without them, a vault can have up to 256 MB, which is more than 100,000 logins. If `NUTHATCH_MEMORY` is below 2048, the largest vault is an eighth of it. Changes appear at once in open browser extensions and desktop apps, and on phones if push is set up. Accounts have Bitwarden's premium flag, which enables one-time codes, the health report and the phishing blocker in the apps. For the report, the app sends the first five characters of each password's SHA-1 hash to Have I Been Pwned. For the blocker, the extension downloads a list of phishing sites from Bitwarden and compares addresses on the device.
 
 When you export a vault, the app asks for a verification code and says it was emailed. The account page shows the code instead. The server deletes items after 30 days in the trash.
 
@@ -112,7 +112,7 @@ To check the proofs, put Verus `0.2026.12.06.d8ac11a` on your `PATH` and run `sc
 
 The image is a 5 MB download. PostgreSQL has a change on disk before the app is told it is saved.
 
-One thread serves all requests. It keeps the accounts in use in memory, and another thread reads the others from PostgreSQL when they are needed, which takes about 1 ms for an account with 500 items. After 10 minutes without a request an account leaves memory. The server takes 6 MB when it starts and about 16 MB with ten such accounts. When it reaches its limit, accounts leave sooner, and if that is not enough, requests wait or are refused. Attachments stay in the database and pass through in small pieces.
+One thread serves all requests. Another reads an account from PostgreSQL when it is first needed, which takes about 1 ms for 500 items, and then the account stays in memory. The server takes 6 MB when it starts, and about 100 MB with 100 accounts of 1,000 items each. When it reaches its limit, the accounts that were not used for the longest time leave memory. If that is not enough, requests wait or are refused. Attachments stay in the database and pass through in small pieces.
 
 The table shows CPU time per request on a shared 2-core virtual machine, without PostgreSQL's own. The baseline makes the same system calls and commits, and does nothing else.
 

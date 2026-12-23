@@ -4,14 +4,53 @@
 use nuthatch_core::state::{User, cost};
 
 const MB: usize = 1 << 20;
-/// Megabytes, unless whoever runs the server says otherwise, and the fewest with which the largest vault can be
-/// imported and read.
-pub const USUAL: usize = 256;
+/// Megabytes, unless whoever runs the server says otherwise, and the fewest that do.
+pub const USUAL: usize = 2048;
 pub const FEWEST: usize = 192;
 
-/// What to hand out of so many megabytes. The rest is for the program, and for what the allocator cannot fill.
-pub fn limit(megabytes: usize) -> usize {
-    megabytes * MB / 8 * 7
+/// Bytes of rows the reader takes on at any time, and the memory that is always kept free for that.
+pub const ROWS: u64 = 4 * MB as u64;
+pub const READING: usize = 3 * ROWS as usize;
+
+/// A request takes twice its size besides: what is stored, and the row that says so. That row is copied once more on
+/// its way to PostgreSQL, but then the request itself is gone.
+pub const BODY: usize = 2;
+
+#[derive(Clone, Copy)]
+pub struct Limits {
+    /// Bytes to hand out. The rest is for the program, and for what the allocator cannot fill.
+    pub all: usize,
+    /// Largest vault, by `size`. An answer that shows all of it is no larger. All below is so that whatever such a
+    /// vault needs fits, one thing at a time.
+    pub vault: usize,
+}
+
+impl Limits {
+    pub fn of(megabytes: usize) -> Limits {
+        Limits { all: megabytes * MB / 8 * 7, vault: (megabytes * MB / 8).min(256 * MB) }
+    }
+
+    /// Largest request, but for files. A proxy may allow less.
+    pub fn body(&self) -> usize {
+        self.vault.min(100 * MB)
+    }
+
+    /// What work on so many bytes of rows takes: the rows, and at most two copies of the vault they make.
+    pub fn reading(&self, rows: u64) -> usize {
+        rows as usize + 2 * self.vault.min(rows as usize)
+    }
+
+    /// Whether the rows of a user are worth folding, by bytes of the first and of the others. Folding more often
+    /// makes saves slower, more rarely makes reading slower and larger.
+    pub fn is_grown(&self, base: u64, others: u64) -> bool {
+        others > base.min(self.vault as u64 / 4) + MB as u64
+    }
+
+    /// With so many bytes behind the first row, a user's changes wait until they are folded. Otherwise someone who
+    /// writes faster than the reader folds would end up with rows for which there is never room.
+    pub fn is_piled(&self, others: u64) -> bool {
+        others > self.vault as u64 / 2
+    }
 }
 
 /// The allocator keeps freed memory for a while, because that is faster. `scarce`: from now on it gives all back at
@@ -24,33 +63,6 @@ pub fn give_back(scarce: bool) {
     let milliseconds = if scarce { 0 } else { 1000 };
     mimalloc::option_set(mimalloc::sys::mi_option_purge_delay, milliseconds);
 }
-
-/// Largest vault, by `size`. An answer that shows all of it is no larger.
-pub const VAULT: usize = 32 * MB;
-
-/// Bytes of rows the reader takes on at any time, and the memory that is always kept free for that.
-pub const ROWS: u64 = 4 * MB as u64;
-pub const READING: usize = reading(ROWS);
-
-/// What work on so many bytes of rows takes: the rows, and at most two copies of the vault they make.
-pub const fn reading(rows: u64) -> usize {
-    let rows = rows as usize;
-    rows + 2 * if rows < VAULT { rows } else { VAULT }
-}
-
-/// A request takes twice its size besides: what is stored, and the row that says so. That row is copied once more on
-/// its way to PostgreSQL, but then the request itself is gone.
-pub const BODY: usize = 2;
-
-/// Whether the rows of a user are worth folding, by bytes of the first and of the others. Folding more often makes
-/// saves slower, more rarely makes reading slower and larger.
-pub fn is_grown(base: u64, others: u64) -> bool {
-    others > base.min(8 * MB as u64) + MB as u64
-}
-
-/// With more than that behind the first row, a user's changes wait until they are folded. Otherwise someone who
-/// writes faster than the reader folds would end up with rows for which there is never room.
-pub const BACKLOG: u64 = 16 * MB as u64;
 
 /// Bytes of a user, but for what waits to be saved.
 pub fn size(u: &User) -> usize {

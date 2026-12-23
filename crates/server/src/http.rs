@@ -6,8 +6,6 @@ use httparse::{EMPTY_HEADER, Status};
 const MAX_HEAD: usize = 16 << 10;
 /// Without a valid token. Sign-in and join requests are small.
 pub const MAX_OPEN_BODY: usize = 64 << 10;
-/// A whole vault, as key rotation and import send it.
-pub const MAX_BODY: usize = 32 << 20;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Method {
@@ -60,7 +58,8 @@ pub enum Parsed<'a> {
     Bad(u16),
 }
 
-pub fn parse(buf: &[u8]) -> Parsed<'_> {
+/// `most`: bytes the body may have, unless it is a form.
+pub fn parse(buf: &[u8], most: usize) -> Parsed<'_> {
     let mut slots = [EMPTY_HEADER; 64];
     let mut raw = httparse::Request::new(&mut slots);
     let head = match raw.parse(buf) {
@@ -116,7 +115,7 @@ pub fn parse(buf: &[u8]) -> Parsed<'_> {
     }
     let length = length.unwrap_or(0);
     // a form has a little around its file
-    if length > if h.form { file::LARGEST + (64 << 10) } else { MAX_BODY } {
+    if length > if h.form { file::LARGEST + (64 << 10) } else { most } {
         return Parsed::Bad(413);
     }
     let total = head + length;
@@ -260,7 +259,7 @@ mod tests {
     use super::*;
 
     fn whole(text: &str) -> (Request<'_>, usize) {
-        match parse(text.as_bytes()) {
+        match parse(text.as_bytes(), 1 << 20) {
             Parsed::Whole(r, n) => (r, n),
             Parsed::Partial { .. } | Parsed::Form { .. } => panic!("partial"),
             Parsed::Bad(s) => panic!("bad {s}"),
@@ -268,7 +267,7 @@ mod tests {
     }
 
     fn bad(text: &str) -> u16 {
-        match parse(text.as_bytes()) {
+        match parse(text.as_bytes(), 1 << 20) {
             Parsed::Bad(s) => s,
             _ => panic!("accepted"),
         }
@@ -285,7 +284,7 @@ mod tests {
     #[test]
     fn partial_body_says_how_much_is_needed() {
         let text = "POST / HTTP/1.1\r\nAuthorization: Bearer t\r\nExpect: 100-continue\r\nContent-Length: 9\r\n\r\nhi";
-        match parse(text.as_bytes()) {
+        match parse(text.as_bytes(), 1 << 20) {
             Parsed::Partial { total, token, expects } => {
                 assert_eq!((total, token, expects), (text.len() + 7, &b"t"[..], true));
             }

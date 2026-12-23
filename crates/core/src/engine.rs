@@ -865,6 +865,8 @@ fn snapshot(u: Option<&User>) -> (out: (Vec<u8>, Ghost<Seq<model::Delta>>))
         Some(u) => u,
         None => return (out, log),
     };
+    // more than enough; to grow it would copy a large user again and again
+    out.reserve(u.bytes as usize);
     let d = Delta::Open { epoch: u.epoch, rev: u.rev, profile: u.profile.clone(), keys: u.keys.clone() };
     note(&mut out, &mut log, &d);
     let ghost base = model::fold(None, log@)->0;

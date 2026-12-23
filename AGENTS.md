@@ -100,9 +100,10 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - Answer waits only while its user has unsaved changes (`App::shown`): others cannot show in it, that is proved. `App::here` and `App::user` = only ways to a user; they note whom answer is about. Same for live updates.
 - Request lacks something (`Need`: user, room in memory, fold): handler returns before it has done anything, loop runs request again once it is there. So: first look at user and ask for room, then act.
 - Reader (`reader.rs`) = thread with own connection. One job at a time: up to 64 users, or one fold, in turn. User being read is not in memory, so nobody writes rows meanwhile.
-- Changes behind first row over `BACKLOG` = user's next change waits for fold. Else fast writer outgrows what can ever be read again.
-- One limit for memory (`NUTHATCH_MEMORY`); `memory.rs` says what things take. Large thing = counted before it is there: body, answer, file transfer, reader's work. No room: users go, longest unused first, but never one with unsaved change. Still none: request waits, 503 after `PATIENCE`. New large thing = count it, then `MEMORY_SECONDS=30` with release build in `NUTHATCH`, run `tests/memory.rs`.
-- Vault = 32 MB at most by `memory::size`, which also bounds answer that shows all of it.
+- Changes behind first row over half a vault (`is_piled`) = user's next change waits for fold. Else fast writer outgrows what can ever be read again.
+- One limit for memory (`NUTHATCH_MEMORY`); `memory.rs` says what things take. Large thing = counted before it is there: body, answer, file transfer, reader's work. No room: users go, longest unused first, but never one with unsaved change. Room = nobody goes. Still none: request waits, 503 after `PATIENCE`. New large thing = count it, then `MEMORY_SECONDS=30` with release build in `NUTHATCH`, run `tests/memory.rs`.
+- All other limits follow from that one (`Limits`): vault = an eighth, 256 MB at most, by `memory::size`, which also bounds answer that shows all of it. Then whatever largest vault needs fits, one thing at a time. Other ratio = `tests/memory.rs` with `MEMORY_MB` at 192 and 2048.
+- Attachments: 100 MB each (phone apps' limit, and Cloudflare's), 5 GB per account (Bitwarden Premium's). Apps cannot be told a lower number, so server refuses at announcement. Size of one file costs others nothing: pieces.
 - Bound = floor: bare loop with same bytes and same commit. `cargo bench` prints both. Judge change by `over` and `ratio`, on musl target.
 - Two builds: `NUTHATCH=<binary> cargo bench`, ABBA order, compare best and range.
 - File goes through in chunks of 32 parts, at most two in memory per connection. Next chunk is asked for only when app took last one.

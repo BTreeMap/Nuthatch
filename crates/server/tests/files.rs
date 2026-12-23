@@ -213,6 +213,21 @@ fn files_survive_a_kill_and_leftovers_do_not() {
 }
 
 #[test]
+fn attachments_have_five_gigabytes() {
+    let (_s, _, mut app) = start();
+    let item = item(&mut app, "2.a|b|c");
+    let largest = (100 << 20) + (64 << 10);
+    // what is only announced counts too
+    let files: Vec<_> = (0..51).map(|_| text(&announce(&mut app, &item, largest)["attachmentId"])).collect();
+    let about = json!({"key": null, "fileName": "2.f|n|m", "fileSize": largest});
+    let add = format!("/api/ciphers/{item}/attachment/v2");
+    let refused = app.call("POST", &add, about.clone());
+    assert_eq!((refused.status, refused.message().contains("up to 5 GB together")), (400, true));
+    app.call("DELETE", &format!("/api/ciphers/{item}/attachment/{}", files[0]), Value::Null).ok();
+    app.call("POST", &add, about).ok();
+}
+
+#[test]
 fn an_upload_cut_off_leaves_nothing_and_can_be_repeated() {
     let (s, _, mut app) = start();
     let item = item(&mut app, "2.a|b|c");

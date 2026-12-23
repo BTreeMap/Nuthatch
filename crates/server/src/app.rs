@@ -2,7 +2,7 @@
 
 use crate::account;
 use crate::hub::Push;
-use crate::memory::{self, VAULT};
+use crate::memory::{self, Limits};
 use crate::phone::Phones;
 use crate::reader::Who;
 use crate::text;
@@ -39,6 +39,7 @@ pub struct App {
     emails: HashMap<String, u128>,
     /// bytes of memory they take
     pub weight: usize,
+    pub limits: Limits,
     /// users whose rows cannot be read
     broken: HashSet<u128>,
     /// Looked up in the database just now, and who that is.
@@ -160,7 +161,7 @@ pub const NEEDS_TOUCH: Refusal =
     Refusal(403, "Sign in with your passkey again, then repeat this within two minutes.");
 
 impl App {
-    pub fn new(secret: &[u8], site: Site) -> App {
+    pub fn new(secret: &[u8], site: Site, limits: Limits) -> App {
         App {
             engine: Some(Engine::new()),
             keys: Keys::new(secret),
@@ -175,6 +176,7 @@ impl App {
             kept: BTreeMap::new(),
             emails: HashMap::new(),
             weight: 0,
+            limits,
             broken: HashSet::new(),
             looked: HashMap::new(),
             about: Cell::new(None),
@@ -304,10 +306,6 @@ impl App {
         !self.is_here(uid) && !self.broken.contains(&uid)
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.kept.is_empty()
-    }
-
     /// Takes in a user whom the reader has opened. Whoever is here already may have changes that no row has, and
     /// stays.
     pub fn adopt(&mut self, uid: u128, other: Engine) {
@@ -383,15 +381,6 @@ impl App {
             self.drop(uid);
         }
         true
-    }
-
-    /// Drops who was not used since then.
-    pub fn drop_unused(&mut self, since: u64) {
-        for (used, uid, _) in self.idle() {
-            if used < since {
-                self.drop(uid);
-            }
-        }
     }
 
     /// Drops half of those the server could do without. No answer may change.
@@ -496,12 +485,12 @@ impl App {
     /// The user's rows are worth folding.
     pub fn is_grown(&self, uid: u128) -> bool {
         let (base, grown) = self.stored(uid);
-        memory::is_grown(base, grown)
+        self.limits.is_grown(base, grown)
     }
 
     /// The user has so many rows that they have to be folded before there are more.
     pub fn is_piled(&self, uid: u128) -> bool {
-        self.stored(uid).1 + self.engine().waiting(uid) as u64 > memory::BACKLOG
+        self.limits.is_piled(self.stored(uid).1 + self.engine().waiting(uid) as u64)
     }
 
     /// All of the user's rows are saved.
@@ -575,7 +564,7 @@ impl App {
     /// Whether the vault may grow by so many bytes once so many are gone.
     pub fn may_grow(&self, uid: u128, more: usize, less: usize) -> Answer {
         let size = self.kept.get(&uid).map_or(0, |kept| kept.size);
-        if more > less && size + more - less > VAULT { Err(FULL) } else { Ok(()) }
+        if more > less && size + more - less > self.limits.vault { Err(FULL) } else { Ok(()) }
     }
 
     /// One operation of a signed-in device.

@@ -62,8 +62,6 @@ const IDLE: u64 = 120;
 const REQUEST: u64 = 300;
 /// for a request that lacks something, and for an answer that shows an unsaved change
 const PATIENCE: u64 = 10;
-/// milliseconds a user stays in memory without a request
-const UNUSED: u64 = 10 * 60 * 1000;
 /// nanoseconds between looks at handshakes that wait for an answer
 const GREET: i64 = 250_000_000;
 /// SignalR clients hang up after 30 seconds of silence
@@ -115,9 +113,7 @@ pub struct Loop {
     /// users whose files were compared with what is stored, in this session
     checked: HashSet<u128>,
 
-    /// bytes of memory the server may take
-    limit: usize,
-    /// more than half of that is in use, or was and a third still is
+    /// more than half of the memory is in use, or was and a third still is
     scarce: bool,
     /// what the connections take
     charged: usize,
@@ -140,7 +136,7 @@ pub struct Loop {
 }
 
 impl Loop {
-    pub fn new(app: App, target: Target, store: Store, listener: TcpListener, limit: usize) -> Result<Loop> {
+    pub fn new(app: App, target: Target, store: Store, listener: TcpListener) -> Result<Loop> {
         listener.set_nonblocking(true)?;
         // accepted sockets inherit it
         sockopt::set_tcp_nodelay(&listener, true)?;
@@ -171,7 +167,6 @@ impl Loop {
             folds: HashSet::new(),
             folding: None,
             checked: HashSet::new(),
-            limit,
             scarce: false,
             charged: 0,
             lent: 0,
@@ -191,14 +186,13 @@ impl Loop {
     pub fn run(mut self) -> Result<()> {
         let mut events = Vec::with_capacity(256);
         loop {
-            // with nobody connected and nobody in memory there is nothing to time out
-            let quiet = self.open == 0 && self.app.is_empty();
+            // with nobody connected there is nothing to time out
             let wait = match self.asking[..] {
                 [] => Timespec { tv_sec: SWEEP as i64, tv_nsec: 0 },
                 _ => Timespec { tv_sec: 0, tv_nsec: GREET },
             };
             events.clear();
-            match epoll::wait(&self.poll, spare_capacity(&mut events), (!quiet).then_some(&wait)) {
+            match epoll::wait(&self.poll, spare_capacity(&mut events), (self.open > 0).then_some(&wait)) {
                 Ok(_) | Err(Errno::INTR) => {}
                 Err(e) => return Err(e).context("cannot wait for connections"),
             }
@@ -240,7 +234,7 @@ impl Loop {
         // what came up since
         self.proceed()?;
         self.listen()?;
-        let scarce = self.used() > self.limit / if self.scarce { 3 } else { 2 };
+        let scarce = self.used() > self.app.limits.all / if self.scarce { 3 } else { 2 };
         if scarce != self.scarce {
             self.scarce = scarce;
             memory::give_back(scarce);
@@ -366,15 +360,15 @@ impl Loop {
         if conn.output.capacity() == 0 {
             conn.output = std::mem::take(&mut self.spare);
         }
-        let others = others - conn.charged;
+        let (others, limit, most) = (others - conn.charged, self.app.limits.all, self.app.limits.body());
         let (mut used, mut need) = (0, None);
         while used < conn.input.len() && conn.takes_requests() && conn.output.len() < ENOUGH {
             self.app.begin();
             let taken = others + self.app.weight + conn.input.capacity() + conn.output.capacity();
-            self.app.room = self.limit.saturating_sub(taken);
+            self.app.room = limit.saturating_sub(taken);
             let tired = conn.tired(self.time);
             let from = conn.output.len();
-            match parse(&conn.input[used..]) {
+            match parse(&conn.input[used..], most) {
                 Parsed::Whole(r, n) => {
                     let manner = Manner { origin: api::cors(r.headers.origin), close: r.close };
                     let mut re = Reply::new(&mut conn.output, manner.origin, manner.close);
@@ -470,7 +464,7 @@ impl Loop {
                 }
                 Parsed::Bad(status) => {
                     let why = match status {
-                        413 => "This is too large. The server accepts up to 32 MB at once.",
+                        413 => "This is more than the server accepts at once.",
                         _ => UNREADABLE.1,
                     };
                     Reply::new(&mut conn.output, None, true).error(status, why);
@@ -751,7 +745,6 @@ impl Loop {
         self.swept = time;
         self.short = false;
         self.spare = Vec::new();
-        self.app.drop_unused(self.app.now.saturating_sub(UNUSED));
         for i in 0..self.conns.len() {
             let Some(conn) = &mut self.conns[i] else {
                 continue;

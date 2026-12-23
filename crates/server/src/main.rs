@@ -50,8 +50,8 @@ Optional variables
                            https://api.bitwarden.eu.
   NUTHATCH_PUSH_IDENTITY   Where the server signs in to the relay. The default is https://identity.bitwarden.com. For
                            the EU region, use https://identity.bitwarden.eu.
-  NUTHATCH_MEMORY          Megabytes of memory the server may use. The default is 256, and the least is 192. With more,
-                           it reads less from PostgreSQL.
+  NUTHATCH_MEMORY          Megabytes of memory the server may use. The default is 2048, and the least is 192. The
+                           server takes only what it needs. A vault can have an eighth of this, up to 256 MB.
   NUTHATCH_LISTEN          The address the server listens on. The default is [::]:8080.";
 
 fn main() -> Result<()> {
@@ -170,7 +170,7 @@ fn serve() -> Result<()> {
         .context("cannot listen on port 8080")?,
     };
     let listen = listener.local_addr()?;
-    let mut app = app::App::new(secret.as_bytes(), site);
+    let mut app = app::App::new(secret.as_bytes(), site, memory::Limits::of(limit));
     app.icons = icons;
     app.phones = push.map(phone::Phones::start).transpose()?;
     eprintln!(
@@ -179,5 +179,5 @@ fn serve() -> Result<()> {
         app.site.origin,
         store.accounts
     );
-    net::Loop::new(app, database, store, listener, memory::limit(limit))?.run()
+    net::Loop::new(app, database, store, listener)?.run()
 }

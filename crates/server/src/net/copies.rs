@@ -4,7 +4,7 @@ use super::conn::Conn;
 use super::{Loop, PATIENCE};
 use crate::app::Need;
 use crate::file;
-use crate::memory::{READING, ROWS, reading};
+use crate::memory::{READING, ROWS};
 use crate::parts::Name;
 use crate::reader::{Done, Found, Job, Who};
 use anyhow::Result;
@@ -68,14 +68,14 @@ impl Loop {
 
     /// Whether there is room for so many bytes. Users make room, but not the one the room is for.
     pub(super) fn fits(&mut self, bytes: usize, user: Option<u128>) -> bool {
-        let lacking = |l: &Self| (l.used() + bytes).saturating_sub(l.limit);
+        let lacking = |l: &Self| (l.used() + bytes).saturating_sub(l.app.limits.all);
         if lacking(self) == 0 {
             return true;
         }
         self.spare = Vec::new();
         let lacking = lacking(self);
         // more than that, or the next one would have to look for users again
-        lacking == 0 || self.app.shed(lacking, lacking + self.limit / 16, user)
+        lacking == 0 || self.app.shed(lacking, lacking + self.app.limits.all / 16, user)
     }
 
     /// Counts what the connection takes now.
@@ -154,7 +154,7 @@ impl Loop {
 
     /// Sets memory aside for work on so many bytes of rows.
     fn lend(&mut self, rows: u64) -> bool {
-        let more = reading(rows).saturating_sub(READING);
+        let more = self.app.limits.reading(rows).saturating_sub(READING);
         let fits = more == 0 || self.fits(more, None);
         self.lent = if fits { more } else { 0 };
         fits

@@ -1,6 +1,6 @@
 //! What is in memory changes no answer, and stays within its limit.
 //!
-//! `MEMORY_SECONDS` sets how long to try, `MEMORY_SEED` repeats a run.
+//! `MEMORY_SECONDS` sets how long to try, `MEMORY_SEED` repeats a run, `MEMORY_MB` tries a larger server.
 
 mod common;
 
@@ -232,27 +232,32 @@ fn seconds() -> u64 {
     std::env::var("MEMORY_SECONDS").map_or(5, |s| s.parse().unwrap())
 }
 
-/// The largest vault, with the least memory there can be: it fills up, is read back, changed as a whole and folded.
+/// The largest vault for so much memory, by default the least there can be: it fills up, is read back, changed as a
+/// whole and folded.
 #[test]
 fn a_full_vault_still_works() {
+    let megabytes: usize = std::env::var("MEMORY_MB").map_or(192, |mb| mb.parse().unwrap());
     let mut s = Server::new();
-    s.env.push(("NUTHATCH_MEMORY", "192".to_owned()));
+    s.env.push(("NUTHATCH_MEMORY", megabytes.to_string()));
     s.boot();
     let mut app = App::login(&s, &join(&s, "a@example.org"), 1);
     app.http.stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
-    let half = import(1300, 10_000);
-    app.call("POST", "/api/ciphers/import", half.clone()).ok();
-    app.call("POST", "/api/ciphers/import", half.clone()).ok();
+    // nearly a quarter of the vault: with what is around it, an item counts as 12,300 bytes
+    let items = (megabytes / 8).min(256) * (1 << 20) / 4 / 12_900;
+    let quarter = import(items, 10_000);
+    for _ in 0..4 {
+        app.call("POST", "/api/ciphers/import", quarter.clone()).ok();
+    }
     let full = |answer: Answer| {
         assert_eq!((answer.status, answer.message().contains("vault is full")), (400, true));
     };
-    full(app.call("POST", "/api/ciphers/import", half));
+    full(app.call("POST", "/api/ciphers/import", quarter));
     let ids = |app: &mut App| -> Vec<String> {
         let all = app.sync();
         all["ciphers"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap().to_owned()).collect()
     };
     let mut before = ids(&mut app);
-    assert_eq!(before.len(), 2600);
+    assert_eq!(before.len(), 4 * items);
     let large = cipher(&format!("2.a|{}|y", "x".repeat(700_000)));
     let last = loop {
         let made = app.call("POST", "/api/ciphers", large.clone());
@@ -282,7 +287,7 @@ fn a_full_vault_still_works() {
     assert_eq!(ids(&mut app), before);
     let most = resident(s.pid(), "VmHWM:") >> 20;
     println!("most ever {most} MB");
-    assert!(most <= 192, "{most} MB");
+    assert!(most <= megabytes, "{most} MB");
 }
 
 /// More accounts than fit, answers nobody takes, and large requests, all at once.
