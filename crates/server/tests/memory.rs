@@ -418,11 +418,11 @@ fn nobody_comes_back_older_than_they_left() {
     s.pass(0);
     // nothing is saved until that read is done
     let mut slow = database(&s.database);
-    slow.rows("BEGIN").unwrap();
-    slow.rows("LOCK TABLE nuthatch_log IN SHARE MODE").unwrap();
+    slow.run("BEGIN").unwrap();
+    slow.run("LOCK TABLE nuthatch_log IN SHARE MODE").unwrap();
     relay.hold();
     eventually(|| relay.holds());
-    slow.rows("COMMIT").unwrap();
+    slow.run("COMMIT").unwrap();
     a.http.read().unwrap().ok();
     forget(&mut s);
     relay.let_go();

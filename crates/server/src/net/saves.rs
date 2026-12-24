@@ -4,12 +4,13 @@ use crate::app::{Need, Refusal, Shown};
 use crate::db::Done;
 use crate::http::{Manner, Reply};
 use crate::hub::{Push, Topic};
-use crate::pg::Pg;
 use crate::reader::Who;
 use crate::store::Store;
 use crate::transfer::Transfer;
 use anyhow::{Result, anyhow};
+use nuthatch_postgres::Nonblocking;
 use rustix::event::epoll;
+use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 
 const UNSAVED: Refusal = Refusal(503, "The server could not save this change. Try again.");
@@ -120,9 +121,11 @@ impl Loop {
     }
 
     pub(super) fn attach(&mut self, store: Store) -> Result<()> {
-        for (fd, data) in
-            [(store.log.pg().fd(), DATABASE), (store.parts.pg().fd(), PARTS), (store.reader.bell(), READER)]
-        {
+        for (fd, data) in [
+            (store.log.pg().as_fd(), DATABASE),
+            (store.parts.pg().as_fd(), PARTS),
+            (store.reader.bell().as_fd(), READER),
+        ] {
             epoll::add(&self.poll, fd, epoll::EventData::new_u64(data), epoll::EventFlags::IN)?;
         }
         self.writing = [false; 2];
@@ -184,13 +187,13 @@ impl Loop {
 
     pub(super) fn watch_database(&mut self) -> Result<()> {
         let Some(store) = &self.store else { return Ok(()) };
-        let both: [(&Pg, u64); 2] = [(store.log.pg(), DATABASE), (store.parts.pg(), PARTS)];
+        let both: [(&Nonblocking, u64); 2] = [(store.log.pg(), DATABASE), (store.parts.pg(), PARTS)];
         for ((pg, data), writing) in both.into_iter().zip(&mut self.writing) {
-            if *writing != pg.blocked() {
+            if *writing != pg.wants_write() {
                 *writing = !*writing;
                 let more = if *writing { epoll::EventFlags::OUT } else { epoll::EventFlags::empty() };
                 let flags = epoll::EventFlags::IN | more;
-                epoll::modify(&self.poll, pg.fd(), epoll::EventData::new_u64(data), flags)?;
+                epoll::modify(&self.poll, pg, epoll::EventData::new_u64(data), flags)?;
             }
         }
         Ok(())

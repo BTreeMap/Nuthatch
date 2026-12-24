@@ -6,6 +6,7 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+pub use nuthatch_postgres::{Row, Session, Target};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -13,9 +14,6 @@ use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-
-#[path = "../../src/pg.rs"]
-pub mod pg;
 
 pub const ORIGIN: &str = "https://vault.example.org";
 /// as Chrome names it
@@ -33,25 +31,25 @@ fn url(name: &str) -> String {
     format!("{server}/{name}")
 }
 
-pub fn database(name: &str) -> pg::Pg {
-    pg::Pg::connect(&pg::Target::parse(&url(name)).unwrap()).unwrap()
+pub fn database(name: &str) -> Session {
+    Session::open(&Target::parse(&url(name)).unwrap(), &[]).unwrap()
 }
 
-pub fn copy(from: &mut pg::Pg, to: &Server, which: &str) {
+pub fn copy(from: &mut Session, to: &Server, which: &str) {
     let mut to = database(&to.database);
     for (table, columns, places) in [
         ("log", "owner, version, body", "$1, $2, $3"),
         ("address", "email, owner", "$1, $2"),
         ("file", "owner, file, part, data", "$1, $2, $3, $4"),
     ] {
-        to.rows("DEALLOCATE ALL").unwrap();
+        to.run("DEALLOCATE ALL").unwrap();
         to.prepare("put", &format!("INSERT INTO nuthatch_{table} VALUES ({places})")).unwrap();
-        for row in from.rows(&format!("SELECT {columns} FROM nuthatch_{table} {which}")).unwrap() {
+        for row in from.run(&format!("SELECT {columns} FROM nuthatch_{table} {which}")).unwrap() {
             let values: Vec<[&[u8]; 1]> = row.iter().map(|v| [&v[..]]).collect();
-            to.bind("put", &values.iter().map(|v| &v[..]).collect::<Vec<_>>()).unwrap();
+            to.ask("put", &values.iter().map(|v| &v[..]).collect::<Vec<_>>()).unwrap();
         }
-        to.sync().unwrap();
-        to.finish().unwrap();
+        to.send().unwrap();
+        to.wait().unwrap().unwrap();
     }
 }
 
@@ -161,7 +159,7 @@ impl Server {
     pub fn new() -> Server {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let database = format!("nuthatch_test_{}_{n}", std::process::id());
-        self::database("postgres").rows(&format!("CREATE DATABASE {database}")).unwrap();
+        self::database("postgres").run(&format!("CREATE DATABASE {database}")).unwrap();
         Server::on(database)
     }
 
@@ -287,8 +285,8 @@ impl Server {
         (fields.next().unwrap(), fields.next().unwrap())
     }
 
-    pub fn sql(&self, sql: &str) -> Vec<Vec<bytes::Bytes>> {
-        database(&self.database).rows(sql).unwrap()
+    pub fn sql(&self, sql: &str) -> Vec<Row> {
+        database(&self.database).run(sql).unwrap()
     }
 }
 
@@ -296,7 +294,7 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.kill();
         let _ = std::fs::remove_file(&self.clock);
-        let _ = database("postgres").rows(&format!("DROP DATABASE {} WITH (FORCE)", self.database));
+        let _ = database("postgres").run(&format!("DROP DATABASE {} WITH (FORCE)", self.database));
     }
 }
 

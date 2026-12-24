@@ -3,10 +3,9 @@
 //! Written before log calls file whole, deleted after log dropped it. So a stop in between leaves only parts nobody asks for:
 //! they go when user is next read.
 
-use crate::pg::{Pg, Refused, Target};
-use anyhow::{Result, bail};
-use bytes::Bytes;
-use postgres_protocol::message::backend::Message;
+use crate::store::connect;
+use anyhow::Result;
+use nuthatch_postgres::{Bytes, Nonblocking, Target};
 use std::collections::VecDeque;
 
 /// With its key one part fills a page.
@@ -35,11 +34,9 @@ enum Asked {
 }
 
 pub struct Parts {
-    pg: Pg,
+    pg: Nonblocking,
     /// in order of answers
     asked: VecDeque<Asked>,
-    rows: Vec<Bytes>,
-    failed: bool,
 }
 
 pub enum Done {
@@ -52,9 +49,9 @@ pub enum Done {
 impl Parts {
     /// Only while log is locked.
     pub fn open(to: &Target) -> Result<Parts> {
-        let mut pg = Pg::connect(to)?;
-        pg.rows("SET synchronous_commit = off")?;
-        pg.rows(
+        let mut pg = connect(to)?;
+        pg.run("SET synchronous_commit = off")?;
+        pg.run(
             "CREATE TABLE IF NOT EXISTS nuthatch_file (owner uuid, file uuid, part int, \
              data bytea STORAGE PLAIN NOT NULL, PRIMARY KEY (owner, file, part))",
         )?;
@@ -74,17 +71,16 @@ impl Parts {
         )?;
         pg.prepare("erase", "DELETE FROM nuthatch_file WHERE owner = $1 AND file = $2")?;
         pg.prepare("files", "SELECT file FROM nuthatch_file WHERE owner = $1 AND part = 0")?;
-        pg.detach()?;
-        Ok(Parts { pg, asked: VecDeque::new(), rows: Vec::new(), failed: false })
+        Ok(Parts { pg: pg.into_nonblocking()?, asked: VecDeque::new() })
     }
 
-    pub fn pg(&self) -> &Pg {
+    pub fn pg(&self) -> &Nonblocking {
         &self.pg
     }
 
     /// Lost connection shows in `turn`.
     fn ask(&mut self, what: &str, values: &[&[&[u8]]], asked: Asked) {
-        let _ = self.pg.bind(what, values).and_then(|()| self.pg.sync());
+        let _ = self.pg.ask(what, values).and_then(|()| self.pg.send());
         self.asked.push_back(asked);
     }
 
@@ -109,40 +105,26 @@ impl Parts {
 
     /// When socket is ready. Refused statement ends one transfer, lost connection is error.
     pub fn turn(&mut self) -> Result<Vec<Done>> {
-        let mut done = Vec::new();
+        let mut all = Vec::new();
         self.pg.turn()?;
-        while let Some(message) = self.pg.come()? {
-            match message {
-                Message::DataRow(row) => {
-                    let all = row.buffer_bytes();
-                    if let Some(Some(range)) = fallible_iterator::FallibleIterator::next(&mut row.ranges())? {
-                        self.rows.push(all.slice(range));
-                    }
+        while let Some(answer) = self.pg.answered()? {
+            if let Err(why) = &answer {
+                eprintln!("an attachment could not be saved or read. {why}");
+            }
+            // one value each
+            let values = answer.ok().map(|done| done.flat_map(|outcome| outcome.rows).flatten());
+            match self.asked.pop_front() {
+                Some(Asked::Transfer(ticket)) => {
+                    all.push(Done::Transfer(ticket, values.map(Iterator::collect)))
                 }
-                Message::ErrorResponse(e) => {
-                    self.failed = true;
-                    eprintln!("an attachment could not be saved or read. {}", Refused::new(e.fields()));
+                Some(Asked::Files(owner)) => {
+                    let id = |id: Bytes| Ok(u128::from_be_bytes(id[..].try_into()?));
+                    let files = values.into_iter().flatten().map(id).collect::<Result<_>>()?;
+                    all.push(Done::Files(owner, files));
                 }
-                Message::ReadyForQuery(_) => {
-                    let Some(asked) = self.asked.pop_front() else {
-                        bail!("PostgreSQL answered what it was not asked");
-                    };
-                    let rows = std::mem::take(&mut self.rows);
-                    let failed = std::mem::take(&mut self.failed);
-                    match asked {
-                        Asked::Transfer(ticket) => {
-                            done.push(Done::Transfer(ticket, (!failed).then_some(rows)))
-                        }
-                        Asked::Files(owner) => {
-                            let id = |id: Bytes| Ok(u128::from_be_bytes(id[..].try_into()?));
-                            done.push(Done::Files(owner, rows.into_iter().map(id).collect::<Result<_>>()?));
-                        }
-                        Asked::Nothing => {}
-                    }
-                }
-                _ => {}
+                Some(Asked::Nothing) | None => {}
             }
         }
-        Ok(done)
+        Ok(all)
     }
 }

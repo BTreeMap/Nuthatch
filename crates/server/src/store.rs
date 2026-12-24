@@ -4,10 +4,34 @@
 
 use crate::db::Db;
 use crate::parts::Parts;
-use crate::pg::{Target, passes};
 use crate::reader::Reader;
 use anyhow::{Context, Result};
+use nuthatch_postgres::{Error, Session, Target};
 use std::time::Duration;
+
+/// Commit waits for disk, quiet connection stays, lost one ends in half a minute so that second server can take over.
+/// Every statement names rows by key: plan once, by index. Small table without statistics would tempt PostgreSQL to read it whole.
+const SETTINGS: [(&str, &str); 15] = [
+    ("application_name", "nuthatch"),
+    ("synchronous_commit", "on"),
+    ("statement_timeout", "0"),
+    ("lock_timeout", "0"),
+    ("transaction_timeout", "0"),
+    ("idle_session_timeout", "0"),
+    ("tcp_keepalives_idle", "10"),
+    ("tcp_keepalives_interval", "5"),
+    ("tcp_keepalives_count", "3"),
+    ("plan_cache_mode", "force_generic_plan"),
+    ("enable_seqscan", "off"),
+    ("enable_bitmapscan", "off"),
+    ("enable_hashjoin", "off"),
+    ("enable_mergejoin", "off"),
+    ("jit", "off"),
+];
+
+pub fn connect(to: &Target) -> Result<Session> {
+    Ok(Session::open(to, &SETTINGS)?)
+}
 
 pub struct Store {
     pub log: Db,
@@ -23,7 +47,7 @@ impl Store {
         let mut said = false;
         loop {
             match Store::attempt(to) {
-                Err(e) if passes(&e) => {
+                Err(e) if e.downcast_ref().is_some_and(Error::is_transient) => {
                     if !said {
                         eprintln!("waiting for {to}: {e:#}");
                         said = true;
@@ -39,22 +63,5 @@ impl Store {
         // lock first
         let (log, accounts) = Db::open(to)?;
         Ok(Store { log, reader: Reader::open(to)?, parts: Parts::open(to)?, accounts })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn targets() {
-        let read = |url| Target::parse(url).map(|t| format!("{}|{}|{t}", t.user, t.password));
-        assert_eq!(read("postgres://a:b%40c@db:5433/x").unwrap(), "a|b@c|x at db:5433");
-        assert_eq!(read("postgresql://a@[::1]/x").unwrap(), "a||x at ::1:5432");
-        assert_eq!(read("postgres://a@[::1]:1/x").unwrap(), "a||x at ::1:1");
-        assert_eq!(read("postgres://a@/x?host=/run/postgresql").unwrap(), "a||x at /run/postgresql:5432");
-        for bad in ["mysql://a@b/x", "postgres://a@b", "postgres://b/x", "postgres://a@b/x?sslmode=require"] {
-            assert_eq!(read(bad), None, "{bad}");
-        }
     }
 }

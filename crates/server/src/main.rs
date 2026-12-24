@@ -11,7 +11,6 @@ mod memory;
 mod net;
 mod page;
 mod parts;
-mod pg;
 mod phone;
 mod reader;
 mod store;
@@ -159,7 +158,7 @@ fn invite(email: &str, days: u64) -> Result<()> {
 
 fn serve() -> Result<()> {
     let (site, secret, icons, push, limit) = (site()?, secret()?, icons()?, push()?, limit()?);
-    let database = pg::Target::parse(&var("DATABASE_URL")?)
+    let database = nuthatch_postgres::Target::parse(&var("DATABASE_URL")?)
         .context("DATABASE_URL must have the form postgres://user:password@host:5432/database")?;
     let store = store::Store::open(&database)?;
     let listener = match var("NUTHATCH_LISTEN") {

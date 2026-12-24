@@ -3,9 +3,9 @@
 use crate::app::{Refusal, UNREADABLE};
 use crate::http::{Manner, Reply};
 use crate::parts::{CHUNK, Name, PART};
-use bytes::Bytes;
 use nuthatch_core::state::Claims;
 use nuthatch_http::multipart::Form;
+use nuthatch_postgres::Bytes;
 
 /// Two chunks here, two on their way to or from PostgreSQL.
 pub const ROOM: usize = 4 * CHUNK;

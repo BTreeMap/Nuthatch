@@ -4,10 +4,11 @@
 //! and those stay as they are. That it changes nothing is proved in `engine.rs`.
 
 use crate::db::{number, prepare_snapshot, snapshot};
-use crate::pg::{Pg, Row, Target};
+use crate::store::connect;
 use crate::text::uuid_text;
 use anyhow::{Result, bail};
 use nuthatch_core::engine::{Engine, Fault, fold, open};
+use nuthatch_postgres::{Bytes, Outcome, Row, Session, Target};
 use rustix::event::{EventfdFlags, eventfd};
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
@@ -57,9 +58,9 @@ pub struct Reader {
 
 impl Reader {
     pub fn open(to: &Target) -> Result<Reader> {
-        let mut pg = Pg::connect(to)?;
+        let mut pg = connect(to)?;
         // crash takes back a fold: rows it was made from are still there
-        pg.rows("SET synchronous_commit = off")?;
+        pg.run("SET synchronous_commit = off")?;
         let whose = [
             ("id", "$1::uuid"),
             ("address", "(SELECT owner FROM nuthatch_address WHERE email = $1)"),
@@ -115,12 +116,12 @@ impl Reader {
 
 /// Thread's end.
 struct Worker {
-    pg: Pg,
+    pg: Session,
     bell: Arc<OwnedFd>,
 }
 
 /// Oldest first.
-type Rows = Vec<(u64, bytes::Bytes)>;
+type Rows = Vec<(u64, Bytes)>;
 
 impl Worker {
     fn run(mut self, jobs: &Receiver<Job>, done: &Sender<Done>) {
@@ -144,21 +145,23 @@ impl Worker {
     fn find(&mut self, all: Vec<Who>, room: u64) -> Result<Vec<(Who, Found)>> {
         for who in &all {
             match who {
-                Who::Id(uid) => self.pg.bind("id", &[&[&uid.to_be_bytes()]])?,
-                Who::Address(email) => self.pg.bind("address", &[&[email.as_bytes()]])?,
+                Who::Id(uid) => self.pg.ask("id", &[&[&uid.to_be_bytes()]])?,
+                Who::Address(email) => self.pg.ask("address", &[&[email.as_bytes()]])?,
                 Who::Start(start) => {
                     let start = start.to_be_bytes();
-                    self.pg.bind("start", &[&[&start, &[0; 8]], &[&start, &[0xff; 8]]])?;
+                    self.pg.ask("start", &[&[&start, &[0; 8]], &[&start, &[0xff; 8]]])?;
                 }
                 Who::Seat(uid, email) => {
-                    self.pg.bind("seat", &[&[&uid.to_be_bytes()], &[email.as_bytes()]])?;
+                    self.pg.ask("seat", &[&[&uid.to_be_bytes()], &[email.as_bytes()]])?;
                 }
             }
         }
-        self.pg.sync()?;
+        self.pg.send()?;
         let mut found = Vec::with_capacity(all.len());
         let mut total = 0;
-        for outcome in self.pg.finish()? {
+        // next batch goes out meanwhile
+        let sizes: Vec<Outcome> = self.pg.wait()??.collect();
+        for outcome in sizes {
             let [row] = &outcome.rows[..] else { bail!("PostgreSQL answered what it was not asked") };
             if row[0].is_empty() {
                 found.push(Found::Nobody);
@@ -173,8 +176,8 @@ impl Worker {
             self.ask_rows(uid, i64::MAX as u64)?;
             found.push(Found::User(uid, Engine::new()));
         }
-        self.pg.sync()?;
-        let mut rows = self.pg.finish()?.into_iter();
+        self.pg.send()?;
+        let mut rows = self.pg.wait()??;
         for found in &mut found {
             if let Found::User(uid, _) = *found
                 && let Some(outcome) = rows.next()
@@ -188,8 +191,8 @@ impl Worker {
     /// Bytes of new row. None: rows stay as they are.
     fn fold(&mut self, uid: u128, version: u64, tip: &[u8]) -> Result<Option<u64>> {
         self.ask_rows(uid, version)?;
-        self.pg.sync()?;
-        let rows = read_rows(self.pg.finish()?.into_iter().flat_map(|done| done.rows).collect())?;
+        self.pg.send()?;
+        let rows = read_rows(self.pg.wait()??.flat_map(|outcome| outcome.rows).collect())?;
         let whole = match fold(uid, &borrowed(&rows)) {
             Ok(whole) => whole,
             Err(fault) => {
@@ -199,21 +202,19 @@ impl Worker {
         };
         drop(rows);
         snapshot(&mut self.pg, uid, tip, &whole)?;
-        self.pg.sync()?;
-        match self.pg.attempt()? {
-            Ok(done) if done.iter().all(|done| done.touched > 0) => {
-                Ok(Some((whole.head.len() + whole.payload.len()) as u64))
-            }
-            Ok(_) => Ok(None),
+        self.pg.send()?;
+        let took_place = match self.pg.wait()? {
+            Ok(mut done) => done.all(|outcome| outcome.touched > 0),
             Err(why) => {
                 eprintln!("the rows of the account {} could not be folded. {why}", uuid_text(uid));
-                Ok(None)
+                return Ok(None);
             }
-        }
+        };
+        Ok(took_place.then_some((whole.head.len() + whole.payload.len()) as u64))
     }
 
     fn ask_rows(&mut self, uid: u128, version: u64) -> Result<()> {
-        self.pg.bind("load", &[&[&uid.to_be_bytes()], &[&version.to_be_bytes()]])
+        Ok(self.pg.ask("load", &[&[&uid.to_be_bytes()], &[&version.to_be_bytes()]])?)
     }
 }
 

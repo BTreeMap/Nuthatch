@@ -6,12 +6,11 @@
 //! Row is saved only behind the row its writer knows, so writer with old copy saves nothing.
 //! Trusted: reported commit survives power cut, lock belongs to one session at a time.
 
-use crate::pg::{Pg, Refused, Target, touched};
+use crate::store::connect;
 use crate::text::uuid_text;
 use anyhow::{Result, bail};
 use nuthatch_core::engine::{HEAD, Row};
-use postgres_protocol::message::backend::Message;
-use std::collections::VecDeque;
+use nuthatch_postgres::{Nonblocking, Session, Target};
 use std::time::Duration;
 
 const TABLES: [&str; 2] = [
@@ -43,21 +42,14 @@ const SNAPSHOT: (&str, &str) = (
 );
 
 /// For connection that calls `snapshot`.
-pub fn prepare_snapshot(pg: &mut Pg) -> Result<()> {
-    pg.prepare(SNAPSHOT.0, SNAPSHOT.1)
+pub fn prepare_snapshot(pg: &mut Session) -> Result<()> {
+    Ok(pg.prepare(SNAPSHOT.0, SNAPSHOT.1)?)
 }
 
-/// Replaces user's row that begins with `tip`, and all before it.
-pub fn snapshot(pg: &mut Pg, owner: u128, tip: &[u8], whole: &Row) -> Result<()> {
+/// Asks to replace user's row that begins with `tip`, and all before it.
+pub fn snapshot(pg: &mut Session, owner: u128, tip: &[u8], whole: &Row) -> Result<()> {
     let (id, version) = (owner.to_be_bytes(), whole.version.to_be_bytes());
-    pg.bind(SNAPSHOT.0, &[&[&id], &[&version], &[tip], &[&whole.head, &whole.payload]])
-}
-
-#[derive(Default)]
-struct Save {
-    /// rows are not as this server knows them
-    missed: Vec<u128>,
-    refused: Option<Refused>,
+    Ok(pg.ask(SNAPSHOT.0, &[&[&id], &[&version], &[tip], &[&whole.head, &whole.payload]])?)
 }
 
 pub enum Done {
@@ -67,113 +59,95 @@ pub enum Done {
 }
 
 pub struct Db {
-    pg: Pg,
+    pg: Nonblocking,
     /// one at a time
-    save: Option<Save>,
-    /// whose each statement is, in order of answers
-    asked: VecDeque<u128>,
+    saving: bool,
+    /// whose each statement of a save is
+    owners: Vec<u128>,
 }
 
 impl Db {
     /// Waits until no other server uses database. Also returns number of accounts.
     pub fn open(to: &Target) -> Result<(Db, u64)> {
-        let mut pg = Pg::connect(to)?;
-        if pg.version < 18 {
-            bail!("this server needs PostgreSQL 18 or later, and this is version {}", pg.version);
+        let mut pg = connect(to)?;
+        if pg.version() < 18 {
+            bail!("this server needs PostgreSQL 18 or later, and this is version {}", pg.version());
         }
         lock(&mut pg, to)?;
-        if pg.rows("SELECT current_setting('fsync')")?[0][0][..] == *b"off" {
+        if pg.run("SELECT current_setting('fsync')")?[0][0][..] == *b"off" {
             eprintln!("warning: fsync is off in PostgreSQL. A power cut can lose or damage the data");
         }
         for table in TABLES {
-            pg.rows(table)?;
+            pg.run(table)?;
         }
         for (name, sql) in STATEMENTS {
             pg.prepare(name, sql)?;
         }
-        let accounts = number(&pg.rows("SELECT count(*) FROM nuthatch_address")?[0][0])?;
-        pg.detach()?;
-        Ok((Db { pg, save: None, asked: VecDeque::new() }, accounts))
+        let accounts = number(&pg.run("SELECT count(*) FROM nuthatch_address")?[0][0])?;
+        Ok((Db { pg: pg.into_nonblocking()?, saving: false, owners: Vec::new() }, accounts))
     }
 
-    pub fn pg(&self) -> &Pg {
+    pub fn pg(&self) -> &Nonblocking {
         &self.pg
     }
 
     pub fn busy(&self) -> bool {
-        self.save.is_some()
+        self.saving
     }
 
     /// `email`: for user who joins.
     pub fn append(&mut self, owner: u128, row: &Row, email: Option<&str>) -> Result<()> {
         let (id, version) = (owner.to_be_bytes(), row.version.to_be_bytes());
         let values: [&[&[u8]]; 3] = [&[&id], &[&version], &[&row.head, &row.payload]];
-        self.asked.push_back(owner);
+        self.owners.push(owner);
         match email {
-            Some(email) => self.pg.bind("join", &[values[0], values[1], values[2], &[email.as_bytes()]]),
-            None => self.pg.bind("append", &values),
+            Some(email) => self.pg.ask("join", &[values[0], values[1], values[2], &[email.as_bytes()]])?,
+            None => self.pg.ask("append", &values)?,
         }
+        Ok(())
     }
 
     pub fn save(&mut self) -> Result<()> {
-        self.save = Some(Save::default());
-        self.pg.sync()
+        self.saving = true;
+        Ok(self.pg.send()?)
     }
 
     /// When socket is ready. After an error connection is of no use.
     pub fn turn(&mut self) -> Result<Option<Done>> {
         self.pg.turn()?;
-        let mut done = None;
-        while let Some(message) = self.pg.come()? {
-            match (message, &mut self.save) {
-                (Message::CommandComplete(c), Some(save)) => {
-                    let owner = self.asked.pop_front();
-                    if touched(&c)? == 0 {
-                        save.missed.extend(owner);
-                    }
-                }
-                (Message::ErrorResponse(e), Some(save)) => save.refused = Some(Refused::new(e.fields())),
-                (Message::ErrorResponse(e), None) => return Err(Refused::new(e.fields()).into()),
-                (Message::ReadyForQuery(_), save) => {
-                    self.asked.clear();
-                    let Some(save) = save.take() else {
-                        bail!("PostgreSQL answered what it was not asked");
-                    };
-                    done = Some(save.end());
-                }
-                _ => {}
+        let Some(answer) = self.pg.answered()? else { return Ok(None) };
+        self.saving = false;
+        let owners = self.owners.drain(..);
+        let done = match answer {
+            Ok(done) => done,
+            Err(why) => {
+                eprintln!("changes could not be saved. {why}");
+                return Ok(Some(Done::Refused));
             }
-        }
-        Ok(done)
-    }
-}
-
-impl Save {
-    fn end(self) -> Done {
-        if let Some(why) = self.refused {
-            eprintln!("changes could not be saved. {why}");
-            return Done::Refused;
-        }
-        for owner in &self.missed {
+        };
+        let missed = owners.zip(done).filter(|(_, outcome)| outcome.touched == 0);
+        let missed: Vec<u128> = missed.map(|(owner, _)| owner).collect();
+        for owner in &missed {
             let who = uuid_text(*owner);
             eprintln!("a change to the account {who} was not saved: its data is not as this server left it");
         }
-        Done::Saved(self.missed)
+        Ok(Some(Done::Saved(missed)))
     }
 }
 
 /// As long as session lasts. Lost session's lock is free only once all it began has happened or never will.
-fn lock(pg: &mut Pg, to: &Target) -> Result<()> {
+fn lock(pg: &mut Session, to: &Target) -> Result<()> {
     const LOCK: i64 = i64::from_be_bytes(*b"nuthatch");
     for _ in 0..20 {
-        if pg.rows(&format!("SELECT pg_try_advisory_lock({LOCK})"))?[0][0][..] == [1] {
+        if pg.run(&format!("SELECT pg_try_advisory_lock({LOCK})"))?[0][0][..] == [1] {
             return Ok(());
         }
         // perhaps PostgreSQL has yet to notice that our last session is over
         std::thread::sleep(Duration::from_millis(50));
     }
     eprintln!("another server is using {to}; waiting for it to stop");
-    pg.rows(&format!("SELECT pg_advisory_lock({LOCK})")).map(drop)
+    pg.run(&format!("SELECT pg_advisory_lock({LOCK})"))?;
+    Ok(())
 }
 
 pub fn number(b: &[u8]) -> Result<u64> {

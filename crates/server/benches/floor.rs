@@ -110,7 +110,7 @@ fn floor(database: &str, request: usize, answer: Vec<u8>, logged: usize) -> Floo
     let (task, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
     let log = (logged > 0).then(|| {
         let mut db = common::database(database);
-        db.rows("CREATE TABLE IF NOT EXISTS floor (at bigserial PRIMARY KEY, block bytea STORAGE EXTERNAL NOT NULL)")
+        db.run("CREATE TABLE IF NOT EXISTS floor (at bigserial PRIMARY KEY, block bytea STORAGE EXTERNAL NOT NULL)")
             .unwrap();
         db.prepare("append", "INSERT INTO floor (block) VALUES ($1)").unwrap();
         db
@@ -131,7 +131,7 @@ fn bare(
     stop: &AtomicBool,
     request: usize,
     answer: &[u8],
-    mut log: Option<pg::Pg>,
+    mut log: Option<Session>,
     logged: usize,
 ) {
     let block = vec![1; logged];
@@ -166,9 +166,9 @@ fn bare(
             }
         }
         if let Some(db) = log.as_mut().filter(|_| !ready.is_empty()) {
-            db.bind("append", &[&vec![&block[..]; ready.len()]]).unwrap();
-            db.sync().unwrap();
-            db.finish().unwrap();
+            db.ask("append", &[&vec![&block[..]; ready.len()]]).unwrap();
+            db.send().unwrap();
+            db.wait().unwrap().unwrap();
         }
         for i in ready {
             let mut sent = 0;
