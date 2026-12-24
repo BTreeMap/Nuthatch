@@ -1,0 +1,1235 @@
+# Before sign-in.
+
+> nobody GET /
+200
+content-type: text/html; charset=utf-8
+etag: of these contents
+cache-control: no-cache
+content-encoding: br
+content-security-policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+cross-origin-opener-policy: same-origin
+referrer-policy: no-referrer
+x-content-type-options: nosniff
+
+> nobody POST /
+404
+refused: The server could not find this. Sync and try again.
+
+> nobody GET /api/config
+200
+{
+  "communication": null
+  "environment": {
+    "api": "https://vault.example.org/api"
+    "cloudRegion": null
+    "identity": "https://vault.example.org/identity"
+    "notifications": "https://vault.example.org/notifications"
+    "sso": ""
+    "vault": "https://vault.example.org"
+  }
+  "featureStates": {"phishing-detection":true,"pm-35928-premium-user-health-reports":true}
+  "gitHash": ""
+  "object": "config"
+  "push": {"pushTechnology":0,"vapidPublicKey":null}
+  "server": {"name":"Nuthatch","url":"https://github.com/BTreeMap/Nuthatch"}
+  "settings": {"disableUserRegistration":true,"suppressOnboardingInterstitials":true}
+  "version": "2026.10.1"
+}
+
+> nobody GET /api/alive
+200
+"a date"
+
+> nobody GET /alive
+200
+
+> nobody GET /api/devices/knowndevice
+200
+true
+
+> nobody POST /identity/accounts/prelogin {"email": "a@example.org"}
+200
+{
+  "kdf": 0
+  "kdfIterations": 600000
+  "kdfMemory": null
+  "kdfParallelism": null
+  "kdfSettings": {"iterations":600000,"kdfType":0,"memory":null,"parallelism":null}
+  "salt": null
+}
+
+> nobody POST /identity/accounts/prelogin/password {"email": "a@example.org"}
+200
+{
+  "kdf": 0
+  "kdfIterations": 600000
+  "kdfMemory": null
+  "kdfParallelism": null
+  "kdfSettings": {"iterations":600000,"kdfType":0,"memory":null,"parallelism":null}
+  "salt": null
+}
+
+> nobody GET /api/sync
+401
+refused: You are signed out. Sign in again.
+
+> nobody GET /api/nothing/here
+401
+refused: You are signed out. Sign in again.
+
+> nobody GET /a/b/c/d/e/f/g
+404
+refused: The server could not find this. Sync and try again.
+
+> nobody GET /identity/nothing
+404
+refused: The server could not find this. Sync and try again.
+
+> nobody POST /identity/connect/token grant_type=password&username=a%40example.org&password=hunter2&deviceIdentifier=00000000-0000-4000-8000-000000000005
+400
+refused: This server does not use passwords. Log in with a passkey or with another device.
+
+> nobody POST /identity/connect/token grant_type=password&username=a%40example.org&password=x&authRequest=00000000-0000-4000-8000-000000000001&deviceIdentifier=00000000-0000-4000-8000-000000000005
+400
+refused: This sign-in request was not approved. Start again and approve it on another device.
+
+> nobody POST /identity/connect/token grant_type=password
+400
+refused: The server could not read this request. It may not support this version of the app.
+
+> nobody GET /notifications/hub
+400
+refused: The server could not read this request. It may not support this version of the app.
+
+> nobody POST /notifications/hub
+404
+refused: The server could not find this. Sync and try again.
+
+> nobody POST /identity/connect/token grant_type=client_credentials
+400
+refused: The server could not read this request. It may not support this version of the app.
+
+> nobody POST /identity/connect/token grant_type=refresh_token&refresh_token=x
+401
+refused: You are signed out. Sign in again.
+
+> desktop OPTIONS /api/sync
+204
+access-control-allow-credentials: true
+access-control-allow-origin: bw-desktop-file://bundle
+access-control-allow-methods: GET, POST, PUT, DELETE
+access-control-allow-headers: authorization, content-type, device-type, device-identifier, bitwarden-client-name, bitwarden-client-version, is-prerelease, x-request-email, x-device-identifier
+access-control-max-age: 86400
+
+# An account and two devices.
+
+> nobody asks to join as a@example.org
+200
+{
+  "options": {
+    "attestation": "none"
+    "authenticatorSelection": {"requireResidentKey":true,"residentKey":"required","userVerification":"required"}
+    "challenge": "random"
+    "excludeCredentials": []
+    "pubKeyCredParams": [{"alg":-7,"type":"public-key"},{"alg":-8,"type":"public-key"},{"alg":-257,"type":"public-key"}]
+    "rp": {"id":"vault.example.org","name":"Nuthatch"}
+    "timeout": 120000
+    "user": {"displayName":"a@example.org","id":"random","name":"a@example.org"}
+  }
+  "userId": "id-1"
+}
+
+> nobody joins
+200
+
+> nobody GET /identity/accounts/webauthn/assertion-options
+200
+{
+  "object": "webAuthnLoginAssertionOptions"
+  "options": {
+    "allowCredentials": []
+    "challenge": "random"
+    "extensions": null
+    "rpId": "vault.example.org"
+    "timeout": 120000
+    "userVerification": "required"
+  }
+  "token": "random"
+}
+
+> browser signs in
+200
+{
+  "AccountKeys": {
+    "publicKeyEncryptionKeyPair": {"publicKey":"cHVi","signedPublicKey":"c3Bi","wrappedPrivateKey":"7.cHJpdg=="}
+    "securityState": {"securityState":"c3Rh","securityVersion":2}
+    "signatureKeyPair": {"verifyingKey":"dmVy","wrappedSigningKey":"7.c2ln"}
+  }
+  "ForcePasswordReset": false
+  "Kdf": 0
+  "KdfIterations": 600000
+  "KdfMemory": null
+  "KdfParallelism": null
+  "MasterPasswordPolicy": null
+  "PrivateKey": "7.cHJpdg=="
+  "ResetMasterPassword": false
+  "UserDecryptionOptions": {
+    "HasMasterPassword": false
+    "Object": "userDecryptionOptions"
+    "TrustedDeviceOption": {
+      "EncryptedPrivateKey": null
+      "EncryptedUserKey": null
+      "HasAdminApproval": false
+      "HasLoginApprovingDevice": true
+      "HasManageResetPasswordPermission": false
+      "IsTdeOffboarding": false
+    }
+    "UserKeyId": "a1b2"
+    "WebAuthnPrfOption": {
+      "CredentialId": "random"
+      "EncryptedPrivateKey": "2.cHJp|a|b"
+      "EncryptedUserKey": "4.dXNlcg=="
+      "Transports": []
+    }
+  }
+  "access_token": {
+    "head": {"alg":"BLAKE3","typ":"JWT"}
+    "lasts": 3600
+    "says": {
+      "amr": ["Application"]
+      "client_id": "browser"
+      "device": "00000000-0000-4000-8000-000000000001"
+      "email": "a@example.org"
+      "email_verified": true
+      "iss": "https://vault.example.org"
+      "name": "a@example.org"
+      "premium": true
+      "scope": ["api","offline_access"]
+      "sub": "id-1"
+    }
+  }
+  "expires_in": 3600
+  "refresh_token": "random"
+  "scope": "api offline_access"
+  "token_type": "Bearer"
+  "unofficialServer": true
+}
+
+> phone signs in
+200
+{
+  "AccountKeys": {
+    "publicKeyEncryptionKeyPair": {"publicKey":"cHVi","signedPublicKey":"c3Bi","wrappedPrivateKey":"7.cHJpdg=="}
+    "securityState": {"securityState":"c3Rh","securityVersion":2}
+    "signatureKeyPair": {"verifyingKey":"dmVy","wrappedSigningKey":"7.c2ln"}
+  }
+  "ForcePasswordReset": false
+  "Kdf": 0
+  "KdfIterations": 600000
+  "KdfMemory": null
+  "KdfParallelism": null
+  "MasterPasswordPolicy": null
+  "PrivateKey": "7.cHJpdg=="
+  "ResetMasterPassword": false
+  "UserDecryptionOptions": {
+    "HasMasterPassword": false
+    "KeyConnectorOption": {"KeyConnectorUrl":""}
+    "Object": "userDecryptionOptions"
+    "UserKeyId": "a1b2"
+    "WebAuthnPrfOption": {
+      "CredentialId": "random"
+      "EncryptedPrivateKey": "2.cHJp|a|b"
+      "EncryptedUserKey": "4.dXNlcg=="
+      "Transports": []
+    }
+  }
+  "access_token": {
+    "head": {"alg":"BLAKE3","typ":"JWT"}
+    "lasts": 3600
+    "says": {
+      "amr": ["Application"]
+      "client_id": "browser"
+      "device": "00000000-0000-4000-8000-000000000002"
+      "email": "a@example.org"
+      "email_verified": true
+      "iss": "https://vault.example.org"
+      "name": "a@example.org"
+      "premium": true
+      "scope": ["api","offline_access"]
+      "sub": "id-1"
+    }
+  }
+  "expires_in": 3600
+  "refresh_token": "random"
+  "scope": "api offline_access"
+  "token_type": "Bearer"
+  "unofficialServer": true
+}
+
+> desktop signs in
+200
+{
+  "AccountKeys": {
+    "publicKeyEncryptionKeyPair": {"publicKey":"cHVi","signedPublicKey":"c3Bi","wrappedPrivateKey":"7.cHJpdg=="}
+    "securityState": {"securityState":"c3Rh","securityVersion":2}
+    "signatureKeyPair": {"verifyingKey":"dmVy","wrappedSigningKey":"7.c2ln"}
+  }
+  "ForcePasswordReset": false
+  "Kdf": 0
+  "KdfIterations": 600000
+  "KdfMemory": null
+  "KdfParallelism": null
+  "MasterPasswordPolicy": null
+  "PrivateKey": "7.cHJpdg=="
+  "ResetMasterPassword": false
+  "UserDecryptionOptions": {
+    "HasMasterPassword": false
+    "Object": "userDecryptionOptions"
+    "TrustedDeviceOption": {
+      "EncryptedPrivateKey": null
+      "EncryptedUserKey": null
+      "HasAdminApproval": false
+      "HasLoginApprovingDevice": true
+      "HasManageResetPasswordPermission": false
+      "IsTdeOffboarding": false
+    }
+    "UserKeyId": "a1b2"
+    "WebAuthnPrfOption": {
+      "CredentialId": "random"
+      "EncryptedPrivateKey": "2.cHJp|a|b"
+      "EncryptedUserKey": "4.dXNlcg=="
+      "Transports": []
+    }
+  }
+  "access_token": {
+    "head": {"alg":"BLAKE3","typ":"JWT"}
+    "lasts": 3600
+    "says": {
+      "amr": ["Application"]
+      "client_id": "browser"
+      "device": "00000000-0000-4000-8000-000000000003"
+      "email": "a@example.org"
+      "email_verified": true
+      "iss": "https://vault.example.org"
+      "name": "a@example.org"
+      "premium": true
+      "scope": ["api","offline_access"]
+      "sub": "id-1"
+    }
+  }
+  "expires_in": 3600
+  "refresh_token": "random"
+  "scope": "api offline_access"
+  "token_type": "Bearer"
+  "unofficialServer": true
+}
+
+> browser POST /identity/connect/token grant_type=refresh_token&refresh_token=my-refresh-token&client_id=browser
+200
+{
+  "access_token": {
+    "head": {"alg":"BLAKE3","typ":"JWT"}
+    "lasts": 3600
+    "says": {
+      "amr": ["Application"]
+      "client_id": "browser"
+      "device": "00000000-0000-4000-8000-000000000001"
+      "email": "a@example.org"
+      "email_verified": true
+      "iss": "https://vault.example.org"
+      "name": "a@example.org"
+      "premium": true
+      "scope": ["api","offline_access"]
+      "sub": "id-1"
+    }
+  }
+  "expires_in": 3600
+  "refresh_token": "random"
+  "scope": "api offline_access"
+  "token_type": "Bearer"
+}
+
+> browser GET /api/accounts/profile
+200
+{
+  "accountKeys": {
+    "publicKeyEncryptionKeyPair": {"publicKey":"cHVi","signedPublicKey":"c3Bi","wrappedPrivateKey":"7.cHJpdg=="}
+    "securityState": {"securityState":"c3Rh","securityVersion":2}
+    "signatureKeyPair": {"verifyingKey":"dmVy","wrappedSigningKey":"7.c2ln"}
+  }
+  "avatarColor": null
+  "creationDate": "2000-01-01T00:00:00Z"
+  "culture": "en-US"
+  "email": "a@example.org"
+  "emailVerified": true
+  "forcePasswordReset": false
+  "id": "id-1"
+  "key": null
+  "name": null
+  "object": "profile"
+  "organizations": []
+  "organizationsNew": [
+    {
+      "enabled": true
+      "id": "00000000-0000-4000-8000-000000000000"
+      "name": "Nuthatch"
+      "object": "profileOrganization"
+      "permissions": {}
+      "productTierType": 0
+      "status": 1
+      "type": 2
+      "usePolicies": true
+    }
+  ]
+  "premium": true
+  "premiumFromOrganization": false
+  "privateKey": "7.cHJpdg=="
+  "providerOrganizations": []
+  "providers": []
+  "securityStamp": "00000000-0000-0000-0000-000000000001"
+  "twoFactorEnabled": false
+  "usesKeyConnector": false
+}
+
+> phone GET /api/accounts/profile
+200
+{"id":"id-1","object":"profile","organizationsNew":[]}
+
+> desktop GET /api/accounts/profile
+200
+access-control-allow-credentials: true
+access-control-allow-origin: bw-desktop-file://bundle
+{
+  "id": "id-1"
+  "object": "profile"
+  "organizationsNew": [{"id":"00000000-0000-4000-8000-000000000000","object":"profileOrganization"}]
+}
+
+> browser PUT /api/accounts/profile {"name": "Joe"}
+200
+{"id":"id-1","name":"Joe","object":"profile"}
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","UserId":"id-1"},"Type":5,"UserId":"id-1"}]]
+
+> browser PUT /api/accounts/avatar {"avatarColor": "#aabbcc"}
+200
+{"avatarColor":"#aabbcc","id":"id-1","object":"profile"}
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","UserId":"id-1"},"Type":5,"UserId":"id-1"}]]
+
+> browser PUT /api/accounts/profile {"name": "A name of fifty-one characters is more than there is room"}
+400
+refused: This name is too long. It can have up to 50 characters.
+
+> browser GET /api/accounts/keys
+200
+{
+  "accountKeys": {
+    "publicKeyEncryptionKeyPair": {"publicKey":"cHVi","signedPublicKey":"c3Bi","wrappedPrivateKey":"7.cHJpdg=="}
+    "securityState": {"securityState":"c3Rh","securityVersion":2}
+    "signatureKeyPair": {"verifyingKey":"dmVy","wrappedSigningKey":"7.c2ln"}
+  }
+  "key": null
+  "object": "keys"
+  "privateKey": "7.cHJpdg=="
+  "publicKey": "cHVi"
+}
+
+> browser GET /api/accounts/revision-date
+200
+"milliseconds"
+
+> browser GET /api/devices
+200
+{
+  "continuationToken": null
+  "data": [
+    {
+      "creationDate": "a date"
+      "devicePendingAuthRequest": null
+      "encryptedPublicKey": null
+      "encryptedUserKey": null
+      "id": "00000000-0000-4000-8000-000000000001"
+      "identifier": "00000000-0000-4000-8000-000000000001"
+      "isTrusted": false
+      "lastActivityDate": null
+      "name": "chrome"
+      "object": "device"
+      "type": 2
+      "typeName": "Chrome Extension"
+    }
+    {
+      "creationDate": "a date"
+      "devicePendingAuthRequest": null
+      "encryptedPublicKey": null
+      "encryptedUserKey": null
+      "id": "00000000-0000-4000-8000-000000000002"
+      "identifier": "00000000-0000-4000-8000-000000000002"
+      "isTrusted": false
+      "lastActivityDate": null
+      "name": "chrome"
+      "object": "device"
+      "type": 0
+      "typeName": "Android"
+    }
+    {
+      "creationDate": "a date"
+      "devicePendingAuthRequest": null
+      "encryptedPublicKey": null
+      "encryptedUserKey": null
+      "id": "00000000-0000-4000-8000-000000000003"
+      "identifier": "00000000-0000-4000-8000-000000000003"
+      "isTrusted": false
+      "lastActivityDate": null
+      "name": "chrome"
+      "object": "device"
+      "type": 8
+      "typeName": "Linux"
+    }
+  ]
+  "object": "list"
+}
+
+> browser GET /api/devices/identifier/00000000-0000-4000-8000-000000000002
+200
+{"id":"00000000-0000-4000-8000-000000000002","object":"device"}
+
+> browser GET /api/devices/00000000-0000-4000-8000-000000000009
+404
+refused: The server could not find this. Sync and try again.
+
+> browser POST /api/devices/identifier/x/web-push-auth {}
+200
+
+> phone PUT /api/devices/identifier/x/token {"pushToken": "x"}
+404
+refused: The server could not find this. Sync and try again.
+
+> phone PUT /api/devices/identifier/x/clear-token
+200
+
+# What this server leaves out.
+
+> browser GET /api/collections
+200
+{"continuationToken":null,"data":[],"object":"list"}
+
+> browser GET /api/emergency-access/trusted
+200
+{"continuationToken":null,"data":[],"object":"list"}
+
+> browser GET /api/settings/domains
+200
+{"equivalentDomains":[],"globalEquivalentDomains":[],"object":"domains"}
+
+> browser POST /api/sends {}
+400
+refused: This server does not support Send.
+
+> browser GET /api/organizations/id
+404
+refused: The server could not find this. Sync and try again.
+
+# Folders and items.
+
+> browser POST /api/folders {"name": "2.f|o|l"}
+200
+{"id":"id-2","name":"2.f|o|l","object":"folder","revisionDate":"a date"}
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","Id":"id-2","RevisionDate":"a date","UserId":"id-1"},"Type":7,"UserId":"id-1"}]]
+
+> browser PUT /api/folders/id-2 {"name": "2.f|o|m"}
+200
+{"id":"id-2","name":"2.f|o|m","object":"folder"}
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","Id":"id-2","RevisionDate":"a date","UserId":"id-1"},"Type":8,"UserId":"id-1"}]]
+
+> browser GET /api/folders/id-2
+200
+{"id":"id-2","object":"folder"}
+
+> browser GET /api/folders
+200
+{"continuationToken":null,"data":[{"id":"id-2","object":"folder"}],"object":"list"}
+
+> browser POST /api/ciphers {"type": 1, "encryptedFor": "x", "folderId": "id-2", "name": "2.a|b|c", "favorite": true, "reprompt": 1, "login": {"username": "2.u|v|w"}, "newInAFutureRelease": [1]}
+200
+{
+  "archivedDate": null
+  "attachments": null
+  "bankAccount": null
+  "card": null
+  "collectionIds": []
+  "creationDate": "a date"
+  "data": null
+  "deletedDate": null
+  "driversLicense": null
+  "edit": true
+  "favorite": true
+  "fields": null
+  "folderId": "id-2"
+  "id": "id-3"
+  "identity": null
+  "key": null
+  "login": {"username":"2.u|v|w"}
+  "name": "2.a|b|c"
+  "newInAFutureRelease": [1]
+  "notes": null
+  "object": "cipherDetails"
+  "organizationId": null
+  "organizationUseTotp": true
+  "passport": null
+  "passwordHistory": null
+  "permissions": {"delete":true,"restore":true}
+  "reprompt": 1
+  "revisionDate": "a date"
+  "secureNote": null
+  "sshKey": null
+  "type": 1
+  "viewPassword": true
+}
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","Id":"id-3","RevisionDate":"a date","UserId":"id-1"},"Type":1,"UserId":"id-1"}]]
+
+> phone POST /api/ciphers/create {"cipher": {"type": 2, "name": "2.s|e|c", "secureNote": {"type": 0}}, "collectionIds": []}
+200
+{
+  "archivedDate": null
+  "attachments": null
+  "bankAccount": null
+  "card": null
+  "collectionIds": []
+  "creationDate": "a date"
+  "data": null
+  "deletedDate": null
+  "driversLicense": null
+  "edit": true
+  "favorite": false
+  "fields": null
+  "folderId": null
+  "id": "id-4"
+  "identity": null
+  "key": null
+  "login": null
+  "name": "2.s|e|c"
+  "notes": null
+  "object": "cipherDetails"
+  "organizationId": null
+  "organizationUseTotp": true
+  "passport": null
+  "passwordHistory": null
+  "permissions": {"delete":true,"restore":true}
+  "reprompt": 0
+  "revisionDate": "a date"
+  "secureNote": {"type":0}
+  "sshKey": null
+  "type": 2
+  "viewPassword": true
+}
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000002","Payload":{"Date":"a date","Id":"id-4","RevisionDate":"a date","UserId":"id-1"},"Type":1,"UserId":"id-1"}]]
+
+> phone GET /api/ciphers/id-3/details
+200
+{"id":"id-3","object":"cipherDetails"}
+
+> browser PUT /api/ciphers/id-3 {"type": 1, "name": "2.late|b|c"}
+400
+refused: Another device changed this item. Sync and try again.
+
+> browser PUT /api/ciphers/id-4/partial {"folderId": "id-2", "favorite": true}
+200
+{"favorite":true,"folderId":"id-2","id":"id-4","object":"cipherDetails"}
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","Id":"id-4","RevisionDate":"a date","UserId":"id-1"},"Type":0,"UserId":"id-1"}]]
+
+> browser PUT /api/ciphers/id-4/archive
+200
+{"archivedDate":"a date","id":"id-4","object":"cipherDetails"}
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","Id":"id-4","RevisionDate":"a date","UserId":"id-1"},"Type":0,"UserId":"id-1"}]]
+
+> browser PUT /api/ciphers/id-4/unarchive
+200
+{"archivedDate":null,"id":"id-4","object":"cipherDetails"}
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","Id":"id-4","RevisionDate":"a date","UserId":"id-1"},"Type":0,"UserId":"id-1"}]]
+
+> browser PUT /api/ciphers/id-4/delete
+200
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","Id":"id-4","RevisionDate":"a date","UserId":"id-1"},"Type":0,"UserId":"id-1"}]]
+
+> browser GET /api/ciphers/id-4
+200
+{"deletedDate":"a date","id":"id-4","object":"cipherDetails"}
+
+> browser PUT /api/ciphers/id-4/restore
+200
+{"deletedDate":null,"id":"id-4","object":"cipherDetails"}
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","Id":"id-4","RevisionDate":"a date","UserId":"id-1"},"Type":0,"UserId":"id-1"}]]
+
+> browser PUT /api/ciphers/move {"ids": ["id-3", "id-4"], "folderId": null}
+200
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","UserId":"id-1"},"Type":5,"UserId":"id-1"}]]
+
+> browser PUT /api/ciphers/archive {"ids": ["id-3", "id-4"]}
+200
+{
+  "continuationToken": null
+  "data": [
+    {"archivedDate":"a date","folderId":null,"id":"id-3","object":"cipherDetails"}
+    {"archivedDate":"a date","folderId":null,"id":"id-4","object":"cipherDetails"}
+  ]
+  "object": "list"
+}
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","UserId":"id-1"},"Type":5,"UserId":"id-1"}]]
+
+> browser PUT /api/ciphers/unarchive {"ids": ["id-3", "id-4"]}
+200
+{
+  "continuationToken": null
+  "data": [
+    {"archivedDate":null,"id":"id-3","object":"cipherDetails"}
+    {"archivedDate":null,"id":"id-4","object":"cipherDetails"}
+  ]
+  "object": "list"
+}
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","UserId":"id-1"},"Type":5,"UserId":"id-1"}]]
+
+> browser PUT /api/ciphers/delete {"ids": ["id-3", "id-4"]}
+200
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","UserId":"id-1"},"Type":5,"UserId":"id-1"}]]
+
+> browser PUT /api/ciphers/restore {"ids": ["id-3", "id-4"]}
+200
+{
+  "continuationToken": null
+  "data": [{"id":"id-3","object":"cipherDetails"},{"id":"id-4","object":"cipherDetails"}]
+  "object": "list"
+}
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","UserId":"id-1"},"Type":5,"UserId":"id-1"}]]
+
+> browser POST /api/ciphers/import {"ciphers": [{"type": 1, "name": "2.i|m|p"}], "folders": [{"name": "2.n|e|w"}], "folderRelationships": [{"key": 0, "value": 0}]}
+200
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","UserId":"id-1"},"Type":5,"UserId":"id-1"}]]
+
+> browser GET /api/ciphers
+200
+{
+  "continuationToken": null
+  "data": [
+    {"id":"id-3","object":"cipherDetails"}
+    {"id":"id-4","object":"cipherDetails"}
+    {
+      "archivedDate": null
+      "attachments": null
+      "bankAccount": null
+      "card": null
+      "collectionIds": []
+      "creationDate": "a date"
+      "data": null
+      "deletedDate": null
+      "driversLicense": null
+      "edit": true
+      "favorite": false
+      "fields": null
+      "folderId": "id-5"
+      "id": "id-6"
+      "identity": null
+      "key": null
+      "login": null
+      "name": "2.i|m|p"
+      "notes": null
+      "object": "cipherDetails"
+      "organizationId": null
+      "organizationUseTotp": true
+      "passport": null
+      "passwordHistory": null
+      "permissions": {"delete":true,"restore":true}
+      "reprompt": 0
+      "revisionDate": "a date"
+      "secureNote": null
+      "sshKey": null
+      "type": 1
+      "viewPassword": true
+    }
+  ]
+  "object": "list"
+}
+
+> browser GET /api/sync
+200
+{
+  "ciphers": [
+    {"id":"id-3","object":"cipherDetails"}
+    {"id":"id-4","object":"cipherDetails"}
+    {"id":"id-6","object":"cipherDetails"}
+  ]
+  "collections": []
+  "domains": {"equivalentDomains":[],"globalEquivalentDomains":[],"object":"domains"}
+  "folders": [
+    {"id":"id-2","object":"folder"}
+    {"id":"id-5","name":"2.n|e|w","object":"folder","revisionDate":"a date"}
+  ]
+  "object": "sync"
+  "policies": []
+  "policiesNew": [
+    {
+      "canToggleState": false
+      "data": null
+      "enabled": true
+      "id": "00000000-0000-0000-0000-000000000006"
+      "object": "policy"
+      "organizationId": "00000000-0000-4000-8000-000000000000"
+      "revisionDate": "2026-01-01T00:00:00Z"
+      "type": 6
+    }
+    {
+      "canToggleState": false
+      "data": null
+      "enabled": true
+      "id": "00000000-0000-0000-0000-00000000000e"
+      "object": "policy"
+      "organizationId": "00000000-0000-4000-8000-000000000000"
+      "revisionDate": "2026-01-01T00:00:00Z"
+      "type": 14
+    }
+  ]
+  "profile": {"id":"id-1","object":"profile"}
+  "sends": []
+  "userDecryption": {
+    "masterPasswordUnlock": null
+    "object": "userDecryption"
+    "userKeyId": "a1b2"
+    "webAuthnPrfOptions": [
+      {
+        "credentialId": "random"
+        "encryptedPrivateKey": "2.cHJp|a|b"
+        "encryptedUserKey": "4.dXNlcg=="
+        "transports": []
+      }
+    ]
+  }
+}
+
+> browser DELETE /api/ciphers/id-4
+200
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","Id":"id-4","RevisionDate":"a date","UserId":"id-1"},"Type":2,"UserId":"id-1"}]]
+
+> browser DELETE /api/ciphers {"ids": ["id-6"]}
+200
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","Id":"id-6","RevisionDate":"a date","UserId":"id-1"},"Type":2,"UserId":"id-1"}]]
+
+> browser DELETE /api/folders/id-5
+200
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","Id":"id-5","RevisionDate":"a date","UserId":"id-1"},"Type":3,"UserId":"id-1"}]]
+
+> browser GET /api/ciphers/id-4
+404
+refused: The server could not find this. Sync and try again.
+
+> browser POST /api/ciphers not JSON
+400
+refused: The server could not read this request. It may not support this version of the app.
+
+# Attachments.
+
+> browser POST /api/ciphers/id-3/attachment/v2 {"key": "2.k|e|y", "fileName": null, "fileSize": 5}
+400
+refused: The server could not read this request. It may not support this version of the app.
+
+> browser POST /api/ciphers/id-4/attachment/v2 {"key": "2.k|e|y", "fileName": "2.f|n|m", "fileSize": 5}
+404
+refused: The server could not find this. Sync and try again.
+
+> browser POST /api/ciphers/id-3/attachment/v2 {"key": "2.k|e|y", "fileName": "2.f|n|m", "fileSize": 200000000}
+400
+refused: This file is too large. An attachment can have up to 100 MB.
+
+> browser POST /api/ciphers/id-3/attachment/v2 {"key": "2.k|e|y", "fileName": "2.f|n|m", "fileSize": 5}
+200
+{
+  "attachmentId": "id-7"
+  "cipherMiniResponse": null
+  "cipherResponse": {
+    "attachments": [
+      {
+        "fileName": "2.f|n|m"
+        "id": "id-7"
+        "key": "2.k|e|y"
+        "object": "attachment"
+        "size": "5"
+        "sizeName": "5 Bytes"
+        "url": "/api/ciphers/id-3/attachment/id-7"
+      }
+    ]
+    "id": "id-3"
+    "object": "cipherDetails"
+  }
+  "fileUploadType": 0
+  "object": "attachment-fileUpload"
+  "url": "https://vault.example.org"
+}
+
+> browser POST /api/ciphers/id-3/attachment/id-7 --x\r\ncontent-disposition: form-data; name="data"\r\n\r\nabcde\r\n--x--\r\n
+200
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","Id":"id-3","RevisionDate":"a date","UserId":"id-1"},"Type":0,"UserId":"id-1"}]]
+
+> phone GET /api/ciphers/id-3/attachment/id-7
+200
+{"id":"id-7","object":"attachment","url":"link-1"}
+
+> nobody GET link-1
+200
+content-type: application/octet-stream
+x-content-type-options: nosniff
+abcde
+
+> nobody GET /files/nothing
+404
+refused: The server could not find this. Sync and try again.
+
+> nobody POST link-1
+404
+refused: The server could not find this. Sync and try again.
+
+> phone DELETE /api/ciphers/id-3/attachment/id-7
+200
+{"cipher":{"attachments":null,"id":"id-3","object":"cipherDetails"},"object":"deleteAttachment"}
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000002","Payload":{"Date":"a date","Id":"id-3","RevisionDate":"a date","UserId":"id-1"},"Type":0,"UserId":"id-1"}]]
+
+# Another device asks to join.
+
+> nobody POST /api/auth-requests {"email": "a@example.org", "deviceIdentifier": "00000000-0000-4000-8000-000000000005", "publicKey": "cHVi", "accessCode": "secret", "type": 0}
+200
+{
+  "creationDate": "a date"
+  "id": "id-8"
+  "key": null
+  "masterPasswordHash": null
+  "object": "auth-request"
+  "origin": "https://vault.example.org"
+  "publicKey": "cHVi"
+  "requestApproved": false
+  "requestDeviceIdentifier": "00000000-0000-4000-8000-000000000005"
+  "requestDeviceType": "Unknown Browser"
+  "requestDeviceTypeValue": 14
+  "requestIpAddress": ""
+  "responseDate": null
+}
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":null,"Payload":{"Date":"a date","Id":"id-8","RevisionDate":"a date","UserId":"id-1"},"Type":15,"UserId":"id-1"}]]
+
+> browser GET /api/auth-requests/pending
+200
+{"continuationToken":null,"data":[{"id":"id-8","object":"auth-request"}],"object":"list"}
+
+> browser GET /api/devices
+200
+{
+  "continuationToken": null
+  "data": [
+    {"id":"00000000-0000-4000-8000-000000000001","object":"device"}
+    {"id":"00000000-0000-4000-8000-000000000002","object":"device"}
+    {"id":"00000000-0000-4000-8000-000000000003","object":"device"}
+  ]
+  "object": "list"
+}
+
+> browser GET /api/auth-requests/id-8
+200
+{"id":"id-8","object":"auth-request"}
+
+> nobody GET /api/auth-requests/id-8/response?code=secret
+200
+{"id":"id-8","object":"auth-request"}
+
+> nobody GET /api/auth-requests/id-8/response?code=wrong
+404
+refused: The server could not find this. Sync and try again.
+
+> browser PUT /api/auth-requests/id-8 {"key": "4.c2VhbGVk", "requestApproved": true}
+200
+{
+  "id": "id-8"
+  "key": "4.c2VhbGVk"
+  "object": "auth-request"
+  "requestApproved": true
+  "responseDate": "a date"
+}
+
+> nobody GET /api/auth-requests/id-8/response?code=secret
+200
+{"id":"id-8","object":"auth-request"}
+
+> browser GET /api/auth-requests/pending
+200
+{"continuationToken":null,"data":[],"object":"list"}
+
+> nobody POST /identity/connect/token grant_type=password&username=a%40example.org&password=secret&authRequest=id-8&deviceIdentifier=00000000-0000-4000-8000-000000000005&deviceType=1&deviceName=iPhone
+200
+{
+  "AccountKeys": {
+    "publicKeyEncryptionKeyPair": {"publicKey":"cHVi","signedPublicKey":"c3Bi","wrappedPrivateKey":"7.cHJpdg=="}
+    "securityState": {"securityState":"c3Rh","securityVersion":2}
+    "signatureKeyPair": {"verifyingKey":"dmVy","wrappedSigningKey":"7.c2ln"}
+  }
+  "ForcePasswordReset": false
+  "Kdf": 0
+  "KdfIterations": 600000
+  "KdfMemory": null
+  "KdfParallelism": null
+  "MasterPasswordPolicy": null
+  "PrivateKey": "7.cHJpdg=="
+  "ResetMasterPassword": false
+  "UserDecryptionOptions": {
+    "HasMasterPassword": false
+    "Object": "userDecryptionOptions"
+    "TrustedDeviceOption": {
+      "EncryptedPrivateKey": null
+      "EncryptedUserKey": null
+      "HasAdminApproval": false
+      "HasLoginApprovingDevice": true
+      "HasManageResetPasswordPermission": false
+      "IsTdeOffboarding": false
+    }
+    "UserKeyId": "a1b2"
+  }
+  "access_token": {
+    "head": {"alg":"BLAKE3","typ":"JWT"}
+    "lasts": 3600
+    "says": {
+      "amr": ["Application"]
+      "client_id": ""
+      "device": "00000000-0000-4000-8000-000000000005"
+      "email": "a@example.org"
+      "email_verified": true
+      "iss": "https://vault.example.org"
+      "name": "Joe"
+      "premium": true
+      "scope": ["api","offline_access"]
+      "sub": "id-1"
+    }
+  }
+  "expires_in": 3600
+  "refresh_token": "random"
+  "scope": "api offline_access"
+  "token_type": "Bearer"
+  "unofficialServer": true
+}
+
+> nobody POST /api/auth-requests {"email": "a@example.org", "deviceIdentifier": "00000000-0000-4000-8000-000000000002", "publicKey": "cHVi", "accessCode": "secret", "type": 0}
+200
+{
+  "creationDate": "a date"
+  "id": "id-9"
+  "key": null
+  "masterPasswordHash": null
+  "object": "auth-request"
+  "origin": "https://vault.example.org"
+  "publicKey": "cHVi"
+  "requestApproved": false
+  "requestDeviceIdentifier": "00000000-0000-4000-8000-000000000002"
+  "requestDeviceType": "Unknown Browser"
+  "requestDeviceTypeValue": 14
+  "requestIpAddress": ""
+  "responseDate": null
+}
+heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":null,"Payload":{"Date":"a date","Id":"id-9","RevisionDate":"a date","UserId":"id-1"},"Type":15,"UserId":"id-1"}]]
+
+> browser GET /api/devices
+200
+{
+  "continuationToken": null
+  "data": [
+    {"id":"00000000-0000-4000-8000-000000000001","object":"device"}
+    {
+      "devicePendingAuthRequest": {"creationDate":"a date","id":"id-9"}
+      "id": "00000000-0000-4000-8000-000000000002"
+      "object": "device"
+    }
+    {"id":"00000000-0000-4000-8000-000000000003","object":"device"}
+    {
+      "creationDate": "a date"
+      "devicePendingAuthRequest": null
+      "encryptedPublicKey": null
+      "encryptedUserKey": null
+      "id": "00000000-0000-4000-8000-000000000005"
+      "identifier": "00000000-0000-4000-8000-000000000005"
+      "isTrusted": false
+      "lastActivityDate": null
+      "name": "iPhone"
+      "object": "device"
+      "type": 1
+      "typeName": "iOS"
+    }
+  ]
+  "object": "list"
+}
+
+> browser PUT /api/auth-requests/id-9 {"key": "", "requestApproved": true}
+400
+refused: The server could not read this request. It may not support this version of the app.
+
+> browser PUT /api/auth-requests/id-9 {"requestApproved": false}
+200
+{"id":"id-9","object":"auth-request"}
+
+> browser GET /api/auth-requests/id-9
+404
+refused: The server could not find this. Sync and try again.
+
+> browser POST /api/devices/00000000-0000-4000-8000-000000000005/deactivate
+200
+
+> browser DELETE /api/devices/00000000-0000-4000-8000-000000000002
+200
+heard by phone: [1,{},null,"ReceiveMessage",[{"ContextId":null,"Payload":{"Date":"a date","UserId":"id-1"},"Type":11,"UserId":"id-1"}]]
+heard by phone: the end
+
+# Export codes, passkeys, the end.
+
+> browser POST /api/accounts/request-otp
+200
+
+> browser GET /api/accounts/code
+200
+{"code":"the-code"}
+
+> browser POST /api/accounts/verify-otp {"OTP": "the-code"}
+200
+
+> browser POST /api/accounts/verify-otp {"OTP": "no code"}
+400
+refused: This is not the current code. You can find it on the account page.
+
+> browser GET /api/webauthn
+200
+{
+  "continuationToken": null
+  "data": [
+    {
+      "creationDate": "a date"
+      "encryptedPublicKey": "2.cHVi|a|b"
+      "encryptedUserKey": "4.dXNlcg=="
+      "id": "id-10"
+      "name": "Key"
+      "object": "webauthnCredential"
+      "prfStatus": 0
+    }
+  ]
+  "object": "list"
+}
+
+> browser POST /api/webauthn/options
+200
+{
+  "options": {
+    "attestation": "none"
+    "authenticatorSelection": {"requireResidentKey":true,"residentKey":"required","userVerification":"required"}
+    "challenge": "random"
+    "excludeCredentials": [{"id":"random","type":"public-key"}]
+    "pubKeyCredParams": [{"alg":-7,"type":"public-key"},{"alg":-8,"type":"public-key"},{"alg":-257,"type":"public-key"}]
+    "rp": {"id":"vault.example.org","name":"Nuthatch"}
+    "timeout": 120000
+    "user": {"displayName":"a@example.org","id":"random","name":"a@example.org"}
+  }
+}
+
+> browser makes a second passkey
+200
+heard by browser, desktop: [1,{},null,"ReceiveMessage",[{"ContextId":null,"Payload":{"Date":"a date","UserId":"id-1"},"Type":5,"UserId":"id-1"}]]
+
+> browser GET /api/webauthn
+200
+{
+  "continuationToken": null
+  "data": [
+    {"id":"id-10","object":"webauthnCredential"}
+    {
+      "creationDate": "a date"
+      "encryptedPublicKey": "2.cHVi|a|b"
+      "encryptedUserKey": "4.dXNlcg=="
+      "id": "id-11"
+      "name": "Key"
+      "object": "webauthnCredential"
+      "prfStatus": 0
+    }
+  ]
+  "object": "list"
+}
+
+> desktop DELETE /api/webauthn/id-1
+403
+access-control-allow-credentials: true
+access-control-allow-origin: bw-desktop-file://bundle
+refused: Sign in with your passkey again, then repeat this within two minutes.
+
+> browser signs in with the second passkey
+200
+{
+  "AccountKeys": {
+    "publicKeyEncryptionKeyPair": {"publicKey":"cHVi","signedPublicKey":"c3Bi","wrappedPrivateKey":"7.cHJpdg=="}
+    "securityState": {"securityState":"c3Rh","securityVersion":2}
+    "signatureKeyPair": {"verifyingKey":"dmVy","wrappedSigningKey":"7.c2ln"}
+  }
+  "ForcePasswordReset": false
+  "Kdf": 0
+  "KdfIterations": 600000
+  "KdfMemory": null
+  "KdfParallelism": null
+  "MasterPasswordPolicy": null
+  "PrivateKey": "7.cHJpdg=="
+  "ResetMasterPassword": false
+  "UserDecryptionOptions": {
+    "HasMasterPassword": false
+    "Object": "userDecryptionOptions"
+    "TrustedDeviceOption": {
+      "EncryptedPrivateKey": null
+      "EncryptedUserKey": null
+      "HasAdminApproval": false
+      "HasLoginApprovingDevice": true
+      "HasManageResetPasswordPermission": false
+      "IsTdeOffboarding": false
+    }
+    "UserKeyId": "a1b2"
+    "WebAuthnPrfOption": {
+      "CredentialId": "random"
+      "EncryptedPrivateKey": "2.cHJp|a|b"
+      "EncryptedUserKey": "4.dXNlcg=="
+      "Transports": []
+    }
+  }
+  "access_token": {
+    "head": {"alg":"BLAKE3","typ":"JWT"}
+    "lasts": 3600
+    "says": {
+      "amr": ["Application"]
+      "client_id": "browser"
+      "device": "00000000-0000-4000-8000-000000000001"
+      "email": "a@example.org"
+      "email_verified": true
+      "iss": "https://vault.example.org"
+      "name": "Joe"
+      "premium": true
+      "scope": ["api","offline_access"]
+      "sub": "id-1"
+    }
+  }
+  "expires_in": 3600
+  "refresh_token": "random"
+  "scope": "api offline_access"
+  "token_type": "Bearer"
+  "unofficialServer": true
+}
+
+> browser DELETE /api/webauthn/id-10
+200
+heard by browser, desktop: [1,{},null,"ReceiveMessage",[{"ContextId":null,"Payload":{"Date":"a date","UserId":"id-1"},"Type":11,"UserId":"id-1"}]]
+heard by browser, desktop: the end
+
+> browser DELETE /api/webauthn/id-11
+401
+refused: You are signed out. Sign in again.
+
+> browser GET /api/webauthn
+401
+refused: You are signed out. Sign in again.
+
+> browser DELETE /api/accounts
+401
+refused: You are signed out. Sign in again.
+
+> browser GET /api/sync
+401
+refused: You are signed out. Sign in again.

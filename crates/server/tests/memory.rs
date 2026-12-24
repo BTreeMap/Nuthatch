@@ -1,6 +1,6 @@
-//! What is in memory changes no answer, and stays within its limit.
+//! What is in memory changes no answer, and stays within limit.
 //!
-//! `MEMORY_SECONDS` sets how long to try, `MEMORY_SEED` repeats a run, `MEMORY_MB` tries a larger server.
+//! `MEMORY_SECONDS`: how long to try. `MEMORY_SEED`: repeats a run. `MEMORY_MB`: larger server.
 
 mod common;
 
@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-/// Bytes of memory the process takes, or the most it ever took.
 fn resident(pid: u32, which: &str) -> usize {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
     let line = status.lines().find_map(|line| line.strip_prefix(which)).unwrap();
@@ -22,7 +21,7 @@ fn import(items: usize, note: usize) -> Value {
     json!({"ciphers": ciphers, "folders": [], "folderRelationships": []})
 }
 
-/// xorshift64*
+/// xorshift64
 struct Dice(u64);
 
 impl Dice {
@@ -34,13 +33,12 @@ impl Dice {
     }
 }
 
-/// One of two servers that get the same requests, with what it has given out so far.
 struct Side {
     server: Server,
     keys: Vec<Passkey>,
     /// two devices of each of two accounts
     apps: Vec<App>,
-    /// drawn by the server, in the order they first came
+    /// drawn by server, in order they came
     ids: Vec<String>,
 }
 
@@ -58,7 +56,7 @@ impl Side {
         self.ids.get(n).map_or("00000000-0000-4000-8000-000000000000", |id| id)
     }
 
-    /// The answer in words that both sides share: drawn ids by number, no times, no signatures.
+    /// Same on both sides: drawn ids by number, no times, no signatures.
     fn plain(&mut self, answer: Value) -> Value {
         match answer {
             Value::String(text) => {
@@ -93,7 +91,6 @@ impl Side {
         }
     }
 
-    /// Does the n-th kind of thing, and returns what came of it.
     fn act(&mut self, what: usize, app: usize, [one, two]: [usize; 2], text: &str) -> (u16, Value) {
         let (id, other) = (self.id(one).to_owned(), self.id(two).to_owned());
         let cipher_path = format!("/api/ciphers/{id}");
@@ -150,7 +147,6 @@ impl Side {
                 app.http.call("POST", "/identity/connect/token", &[], &form(&refresh))
             }
             23 => {
-                // a device asks to join, looks, is let in or not, and signs in
                 let email = text.strip_prefix("2.").unwrap();
                 let ask = json!({
                     "email": email, "deviceIdentifier": device_id(9), "publicKey": "key", "accessCode": "code", "type": 0,
@@ -187,7 +183,6 @@ impl Side {
     }
 }
 
-/// Where two answers differ first.
 fn differ(at: &str, a: &Value, b: &Value) -> Option<String> {
     match (a, b) {
         (Value::Object(a), Value::Object(b)) if a.len() == b.len() => {
@@ -200,7 +195,7 @@ fn differ(at: &str, a: &Value, b: &Value) -> Option<String> {
     }
 }
 
-/// The same requests to a server that forgets half of its users after every turn, and to one that forgets nobody.
+/// One server forgets half of its users after every turn, other forgets nobody.
 #[test]
 fn answers_do_not_tell_who_was_in_memory() {
     let seed = std::env::var("MEMORY_SEED").map_or_else(
@@ -234,8 +229,7 @@ fn seconds() -> u64 {
     std::env::var("MEMORY_SECONDS").map_or(5, |s| s.parse().unwrap())
 }
 
-/// The largest vault for so much memory, by default the least there can be: it fills up, is read back, changed as a
-/// whole and folded.
+/// By default least memory there can be. Vault fills up, is read back, changed whole and folded.
 #[test]
 fn a_full_vault_still_works() {
     let megabytes: usize = std::env::var("MEMORY_MB").map_or(192, |mb| mb.parse().unwrap());
@@ -243,8 +237,7 @@ fn a_full_vault_still_works() {
     s.env.push(("NUTHATCH_MEMORY", megabytes.to_string()));
     s.boot();
     let mut app = App::login(&s, &join(&s, "a@example.org"), 1);
-    app.http.stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
-    // nearly a quarter of the vault: with what is around it, an item counts as 12,300 bytes
+    // nearly a quarter of vault: item counts as 12,300 bytes with what is around it
     let items = (megabytes / 8).min(256) * (1 << 20) / 4 / 12_900;
     let quarter = import(items, 10_000);
     for _ in 0..4 {
@@ -269,7 +262,7 @@ fn a_full_vault_still_works() {
         }
         before.push(made.json()["id"].as_str().unwrap().to_owned());
     };
-    // less in the place of more is welcome, and what is gone makes room
+    // less in place of more is welcome
     let mut less = cipher("2.a|b|y");
     less["lastKnownRevisionDate"] = app.get(&format!("/api/ciphers/{last}"))["revisionDate"].clone();
     app.call("PUT", &format!("/api/ciphers/{last}"), less).ok();
@@ -282,7 +275,6 @@ fn a_full_vault_still_works() {
     s.kill();
     s.boot();
     app.reconnect(&s);
-    app.http.stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
     app.call("PUT", "/api/ciphers/delete", json!({"ids": before})).ok();
     eventually(|| first(&s) != old);
     before.sort();
@@ -292,7 +284,6 @@ fn a_full_vault_still_works() {
     assert!(most <= megabytes, "{most} MB");
 }
 
-/// More accounts than fit, answers nobody takes, and large requests, all at once.
 #[test]
 fn memory_stays_within_its_limit() {
     const MB: usize = 1 << 20;
@@ -302,7 +293,7 @@ fn memory_stays_within_its_limit() {
     s.boot();
     let keys: Vec<_> = (0..USERS).map(|i| join(&s, &format!("{i}@example.org"))).collect();
     let (busy, done, over) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicBool::new(false));
-    // whether it was done, or the server said that it has no room
+    // done, or refused for lack of room
     let settled = |answer: &Answer| match answer.status {
         200 => {
             done.fetch_add(1, Ordering::Relaxed);
@@ -316,11 +307,7 @@ fn memory_stays_within_its_limit() {
         status => panic!("{status}: {}", answer.message()),
     };
     let apps: Vec<_> = keys.iter().map(|key| App::login(&s, key, 1)).collect();
-    let connect = |s: &Server, user: usize| {
-        let app = apps[user % USERS].again(s);
-        app.http.stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
-        app
-    };
+    let connect = |s: &Server, user: usize| apps[user % USERS].again(s);
     let whole = import(1000, 14_000);
     for user in 0..USERS {
         connect(&s, user).call("POST", "/api/ciphers/import", whole.clone()).ok();
@@ -333,7 +320,7 @@ fn memory_stays_within_its_limit() {
 
     let end = Instant::now() + Duration::from_secs(seconds());
     let added = std::thread::scope(|scope| {
-        let (s, over) = (&s, &over);
+        let (s, all, over) = (&s, Ends(&over), &over);
         let (settled, connect) = (&settled, &connect);
         for n in 0..6 {
             scope.spawn(move || {
@@ -348,7 +335,7 @@ fn memory_stays_within_its_limit() {
                 }
             });
         }
-        // asks for as much and takes nothing
+        // asks for as much, takes nothing
         for n in 0..2 {
             scope.spawn(move || {
                 while !over.load(Ordering::Relaxed) {
@@ -389,7 +376,7 @@ fn memory_stays_within_its_limit() {
             most = most.max(resident(s.pid(), "VmRSS:"));
             std::thread::sleep(Duration::from_millis(20));
         }
-        over.store(true, Ordering::Relaxed);
+        drop(all);
         println!("most {} MB", most / MB);
         writers.into_iter().map(|writer| writer.join().unwrap()).collect::<Vec<usize>>()
     });
@@ -405,4 +392,42 @@ fn memory_stays_within_its_limit() {
         assert_eq!(items, 1000 + added.get(user).copied().unwrap_or(0));
     }
     assert!(most <= 192 * MB, "{} MB", most / MB);
+}
+
+/// Two devices need one user by different names: by id, by address. Second read must not bring back rows from before first one's change.
+#[test]
+fn nobody_comes_back_older_than_they_left() {
+    let mut s = Server::new();
+    let relay = Relay::to(&s.database);
+    s.env.extend([("DATABASE_URL", relay.url.clone()), ("NUTHATCH_TEST_FORGETFUL", "1".to_owned())]);
+    s.boot();
+    let keys = ["a@example.org", "b@example.org"].map(|email| join(&s, email));
+    let [mut a, mut b] = [0, 1].map(|n| App::login(&s, &keys[n], 1));
+    // each turn forgets every second user
+    let forget = |s: &mut Server| (0..20).for_each(|_| s.pass(0));
+    forget(&mut s);
+
+    relay.hold();
+    a.send("POST", "/api/ciphers", &cipher("2.new|x|y").to_string());
+    eventually(|| relay.holds());
+    let mut phone = Http::new(s.port);
+    let knock = json!({"email": "a@example.org", "deviceIdentifier": device_id(2), "publicKey": "k", "accessCode": "c", "type": 0});
+    phone.send("POST", "/api/auth-requests", &[], knock.to_string().as_bytes()).unwrap();
+    // read together with whoever else is needed
+    b.send("GET", "/api/sync", "");
+    s.pass(0);
+    // nothing is saved until that read is done
+    let mut slow = database(&s.database);
+    slow.rows("BEGIN").unwrap();
+    slow.rows("LOCK TABLE nuthatch_log IN SHARE MODE").unwrap();
+    relay.hold();
+    eventually(|| relay.holds());
+    slow.rows("COMMIT").unwrap();
+    a.http.read().unwrap().ok();
+    forget(&mut s);
+    relay.let_go();
+
+    phone.read().unwrap().ok();
+    b.http.read().unwrap().ok();
+    assert_eq!(a.sync()["ciphers"][0]["name"], "2.new|x|y");
 }

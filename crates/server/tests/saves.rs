@@ -1,4 +1,4 @@
-//! What is answered, and to whom, when PostgreSQL fails or refuses. The server goes on.
+//! What is answered, and to whom, when PostgreSQL fails or refuses.
 
 mod common;
 
@@ -6,13 +6,13 @@ use common::*;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 const IDLE: &str = "state <> 'active'";
 const WAITING: &str = "wait_event_type = 'Lock'";
 
-/// Ends the server's connections that are idle, or that wait for somebody's lock.
+/// Those idle, or waiting for somebody's lock.
 fn disconnect(s: &Server, which: &str) -> usize {
     s.sql(&format!(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() \
@@ -21,7 +21,7 @@ fn disconnect(s: &Server, which: &str) -> usize {
     .len()
 }
 
-/// The server's connections, each by its process in PostgreSQL.
+/// By process in PostgreSQL.
 fn connections(s: &Server) -> Vec<Vec<bytes::Bytes>> {
     s.sql(
         "SELECT pid FROM pg_stat_activity WHERE datname = current_database() \
@@ -29,7 +29,8 @@ fn connections(s: &Server) -> Vec<Vec<bytes::Bytes>> {
     )
 }
 
-/// How often each name is in the vault.
+const STALE: &str = "was not saved: its data is not as this server left it";
+
 fn names(app: &mut App) -> HashMap<String, usize> {
     let mut all = HashMap::new();
     for c in app.sync()["ciphers"].as_array().unwrap() {
@@ -38,7 +39,7 @@ fn names(app: &mut App) -> HashMap<String, usize> {
     all
 }
 
-/// Makes one account's saves fail in PostgreSQL.
+/// One account only.
 fn refuse(s: &Server, owner: &str) {
     s.sql("CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''the disk is full''; END'");
     s.sql(&format!(
@@ -51,13 +52,14 @@ fn owner(app: &mut App) -> String {
     app.sync()["profile"]["id"].as_str().unwrap().to_owned()
 }
 
-/// Eight devices of two accounts save as fast as they can while `trouble` goes on. Then every answer must be true.
-fn answers_are_true(trouble: impl Fn(&Server, &dyn Fn() -> usize)) {
-    let mut s = Server::start();
+/// Eight devices of two accounts save as fast as they can during `trouble`, which can ask how many were saved and refused. Then every answer must be true.
+fn answers_are_true(says: &[&'static str], trouble: impl Fn(&Server, &dyn Fn() -> [usize; 2])) {
+    let mut s = Server::start().may_say(says);
     let keys = ["a@example.org", "b@example.org"].map(|email| join(&s, email));
     let pid = s.pid();
     let (saved, refused, over) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()), AtomicBool::new(false));
     std::thread::scope(|scope| {
+        let _end = Ends(&over);
         for n in 0..8 {
             let mut app = App::login(&s, &keys[n % 2], 10 + n as u32);
             let (saved, refused, over) = (&saved, &refused, &over);
@@ -78,8 +80,7 @@ fn answers_are_true(trouble: impl Fn(&Server, &dyn Fn() -> usize)) {
                 }
             });
         }
-        trouble(&s, &|| saved.lock().unwrap().len());
-        over.store(true, Ordering::Relaxed);
+        trouble(&s, &|| [&saved, &refused].map(|all| all.lock().unwrap().len()));
     });
     let mut apps = [0, 1].map(|n| App::login(&s, &keys[n], 1));
     for restarted in [false, true] {
@@ -99,13 +100,24 @@ fn answers_are_true(trouble: impl Fn(&Server, &dyn Fn() -> usize)) {
             apps.iter_mut().for_each(|app| app.reconnect(&s));
         }
     }
-    assert!(!refused.into_inner().unwrap().is_empty(), "nothing went wrong during a save");
+}
+
+/// Each one starts clock again: slow is not stuck.
+#[track_caller]
+fn more(count: impl Fn() -> usize, by: usize) {
+    let before = count();
+    (1..=by).for_each(|n| eventually(|| count() >= before + n));
 }
 
 #[test]
 fn every_answer_is_true_while_connections_are_lost() {
-    answers_are_true(|s, saved| {
-        for _ in 0..12 {
+    answers_are_true(&LOST, |s, saved| {
+        // a dozen times, and until it hit a save
+        for round in 0.. {
+            if round >= 12 && saved()[1] > 0 {
+                break;
+            }
+            assert!(round < 100, "no save was hit");
             std::thread::sleep(Duration::from_millis(150));
             let old = connections(s);
             while disconnect(s, IDLE) == 0 {}
@@ -114,46 +126,35 @@ fn every_answer_is_true_while_connections_are_lost() {
                 let new = connections(s);
                 new.len() == 3 && !new.iter().any(|one| old.contains(one))
             });
-            // it saves again soon after
-            let before = saved();
-            let late = Instant::now() + Duration::from_secs(20);
-            while saved() < before + 50 {
-                assert!(Instant::now() < late, "no more saves");
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            more(|| saved()[0], 50);
         }
     });
 }
 
 #[test]
 fn every_answer_is_true_while_saves_are_refused() {
-    answers_are_true(|s, saved| {
+    answers_are_true(&["the disk is full"], |s, saved| {
         s.sql(
             "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS \
              'BEGIN IF random() < 0.2 THEN RAISE EXCEPTION ''the disk is full''; END IF; RETURN NEW; END'",
         );
         s.sql("CREATE TRIGGER refuse BEFORE INSERT ON nuthatch_log FOR EACH ROW EXECUTE FUNCTION refuse()");
-        let before = saved();
-        let late = Instant::now() + Duration::from_secs(60);
-        while saved() < before + 1000 {
-            assert!(Instant::now() < late, "no more saves");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        // the end has to be told apart from the trouble
+        more(|| saved()[0], 1000);
+        assert!(saved()[1] > 0);
         s.sql("DROP TRIGGER refuse ON nuthatch_log");
     });
 }
 
 #[test]
 fn a_save_of_unknown_outcome_is_looked_up() {
-    let mut s = Server::new();
+    let mut s = Server::new().may_say(&LOST);
     let relay = Relay::to(&s.database);
     s.env.push(("DATABASE_URL", relay.url.clone()));
     s.boot();
     let keys = ["a@example.org", "b@example.org"].map(|email| join(&s, email));
     let (mut app, mut other) = (App::login(&s, &keys[0], 1), App::login(&s, &keys[1], 1));
     let mut socket = listen(&s, &app);
-    assert_eq!(socket.frame(), b"{}\x1e");
+    assert_eq!(socket.hears(), b"{}\x1e");
     for round in 0..5 {
         for when in [Cut::Before, Cut::After] {
             let name = format!("2.{round} {}|x|y", when as u8);
@@ -164,12 +165,11 @@ fn a_save_of_unknown_outcome_is_looked_up() {
                 assert!(answer.message().contains("could not save this change"), "{}", answer.message());
                 assert_eq!(names(&mut app).get(&name), None);
             } else {
-                // what the app is told is what a restart would find
+                // app is told what restart would find
                 let made = answer.ok().json();
                 assert_eq!(app.get(&format!("/api/ciphers/{}", made["id"].as_str().unwrap())), made);
                 assert_eq!(names(&mut app).get(&name), Some(&1));
             }
-            // everyone else had to wait at most, and all can save
             other.call("POST", "/api/ciphers", cipher(&name)).ok();
             app.call("POST", "/api/ciphers", cipher(&format!("2.{round} then {}|x|y", when as u8))).ok();
         }
@@ -177,8 +177,7 @@ fn a_save_of_unknown_outcome_is_looked_up() {
     let before = names(&mut app);
     assert_eq!(before.len(), 15);
     assert_eq!(names(&mut other).len(), 10);
-    // its device was told to look
-    assert!(!socket.rest().is_empty());
+    assert!(!socket.heard().is_empty());
     s.kill();
     s.boot();
     app.reconnect(&s);
@@ -187,7 +186,7 @@ fn a_save_of_unknown_outcome_is_looked_up() {
 
 #[test]
 fn a_refused_save_undoes_itself_and_shuts_nobody_out() {
-    let mut s = Server::start();
+    let mut s = Server::start().may_say(&["the disk is full"]);
     let keys = ["a@example.org", "b@example.org"].map(|email| join(&s, email));
     let [mut a, mut b] = [0, 1].map(|n| App::login(&s, &keys[n], 1));
     let made = a.call("POST", "/api/ciphers", cipher("2.one|x|y")).ok().json();
@@ -207,7 +206,7 @@ fn a_refused_save_undoes_itself_and_shuts_nobody_out() {
         assert_eq!(a.sync(), before, "{method} {path}");
         b.call("POST", "/api/ciphers", cipher("2.b|x|y")).ok();
     }
-    // a sign-in that is not saved is none
+    // sign-in that is not saved is none
     let options = b.http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json();
     let body = login_body(&keys[0], &options, &device_id(7), "2");
     let refused = b.http.call("POST", "/identity/connect/token", &[], &body);
@@ -216,7 +215,7 @@ fn a_refused_save_undoes_itself_and_shuts_nobody_out() {
     assert!(s.line().contains("the disk is full"));
 
     s.sql("DROP TRIGGER refuse ON nuthatch_log");
-    // the passkey did not use up the challenge either
+    // nor is challenge used up
     b.http.call("POST", "/identity/connect/token", &[], &body).ok();
     a.call("POST", "/api/ciphers", cipher("2.new|x|y")).ok();
     a.call("DELETE", "/api/accounts", Value::Null).ok();
@@ -225,7 +224,7 @@ fn a_refused_save_undoes_itself_and_shuts_nobody_out() {
 
 #[test]
 fn whose_joining_is_not_saved_can_join_again() {
-    let s = Server::start();
+    let s = Server::start().may_say(&["changes could not be saved. PostgreSQL: no"]);
     s.sql("CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''no''; END'");
     s.sql("CREATE TRIGGER refuse BEFORE INSERT ON nuthatch_log EXECUTE FUNCTION refuse()");
     let (invite, email) = s.invite("a@example.org");
@@ -244,7 +243,7 @@ fn whose_joining_is_not_saved_can_join_again() {
     assert_eq!(s.sql("SELECT FROM nuthatch_address").len(), 0);
     s.sql("DROP TRIGGER refuse ON nuthatch_log");
     join(200);
-    // an address is whose the database says, whether this server knows of it or not
+    // database says whose an address is, whether server knows of it or not
     s.sql("INSERT INTO nuthatch_address VALUES ('b@example.org', uuidv4())");
     let (invite, email) = s.invite("b@example.org");
     let body = json!({"invite": invite, "email": email}).to_string();
@@ -254,18 +253,17 @@ fn whose_joining_is_not_saved_can_join_again() {
 
 #[test]
 fn an_old_copy_saves_nothing() {
-    let s = Server::steady();
+    let s = Server::steady().may_say(&LOST).may_say(&[STALE, "is damaged at version"]);
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
     for i in 0..3 {
         app.call("POST", "/api/ciphers", cipher(&format!("2.{i}|x|y"))).ok();
     }
     let whose = owner(&mut app);
-    // as if the server had been away while another one wrote and folded: its next version is free again
+    // as if another server wrote and folded meanwhile: next version is free again
     s.sql("CREATE TABLE copy AS SELECT * FROM nuthatch_log");
     let newest = "(SELECT max(version) FROM nuthatch_log)";
     for change in [
-        // another row in the place of the next one
         format!(
             "INSERT INTO nuthatch_log SELECT owner, version + 1, body FROM nuthatch_log WHERE version = {newest}"
         ),
@@ -278,14 +276,11 @@ fn an_old_copy_saves_nothing() {
         assert_eq!(s.sql("SELECT version, body FROM nuthatch_log ORDER BY version"), rows, "{change}");
         s.sql("DELETE FROM nuthatch_log");
         s.sql("INSERT INTO nuthatch_log SELECT * FROM copy");
-        // those rows were damage, and an account that is shut stays so until the server starts again
+        // account shut by damage stays shut until server starts again
         disconnect(&s, IDLE);
-        let late = Instant::now() + Duration::from_secs(10);
-        while app.call("GET", "/api/sync", Value::Null).status != 200 {
-            assert!(Instant::now() < late);
-        }
+        eventually(|| app.call("GET", "/api/sync", Value::Null).status == 200);
     }
-    // rows that were there before, as after a restore: this one goes on from them
+    // as after restore: it goes on from old rows
     let old = s.sql("SELECT FROM nuthatch_log").len();
     app.call("POST", "/api/ciphers", cipher("2.undone|x|y")).ok();
     app.call("POST", "/api/ciphers", cipher("2.undone too|x|y")).ok();
@@ -295,7 +290,6 @@ fn an_old_copy_saves_nothing() {
     app.call("POST", "/api/ciphers", cipher("2.next|x|y")).ok();
     assert_eq!(names(&mut app).len(), 4);
 
-    // rows that another server wrote and folded: the version this one would write next is free, and still refused
     let mut other = Server::new();
     other.boot();
     other.kill();
@@ -320,18 +314,19 @@ fn an_old_copy_saves_nothing() {
     assert_eq!(app.call("POST", "/api/ciphers", cipher("2.late|x|y")).status, 503);
     assert_eq!(app.sync(), theirs);
     app.call("POST", "/api/ciphers", cipher("2.next|x|y")).ok();
-    // six of its own, "next" twice among them, and five of the other's
+    // six of its own, "next" twice among them, five of other's
     assert_eq!(names(&mut app).values().sum::<usize>(), 10);
 }
 
 #[test]
 fn one_accounts_refused_save_is_nobody_elses() {
-    let s = Server::steady();
+    let s = Server::steady().may_say(&[STALE]);
     let keys = ["a@example.org", "b@example.org"].map(|email| join(&s, email));
     let over = AtomicBool::new(false);
     let mut a = App::login(&s, &keys[0], 1);
     let whose = owner(&mut a);
     let total = std::thread::scope(|scope| {
+        let end = Ends(&over);
         let others: Vec<_> = (0..4)
             .map(|n| {
                 let mut b = App::login(&s, &keys[1], 10 + n);
@@ -355,7 +350,7 @@ fn one_accounts_refused_save_is_nobody_elses() {
             assert_eq!(a.call("POST", "/api/ciphers", cipher("2.late|x|y")).status, 503);
             assert_eq!(names(&mut a).len(), 0);
         }
-        over.store(true, Ordering::Relaxed);
+        drop(end);
         others.into_iter().map(|t| t.join().unwrap()).sum::<usize>()
     });
     let mut b = App::login(&s, &keys[1], 1);
@@ -364,7 +359,7 @@ fn one_accounts_refused_save_is_nobody_elses() {
 
 #[test]
 fn requests_wait_for_the_database_and_not_for_ever() {
-    let mut s = Server::new();
+    let mut s = Server::new().may_say(&LOST).may_say(&["another server is using", "waiting for"]);
     let relay = Relay::to(&s.database);
     s.env.push(("DATABASE_URL", relay.url.clone()));
     s.boot();
@@ -372,49 +367,45 @@ fn requests_wait_for_the_database_and_not_for_ever() {
     let mut app = App::login(&s, &key, 1);
     app.call("POST", "/api/ciphers", cipher("2.one|x|y")).ok();
     let before = app.sync();
-    // the server's lock is taken by the time it comes back
+    // server's lock is taken when it comes back
     let lock = i64::from_be_bytes(*b"nuthatch");
     let mut holder = database(&s.database);
-    let mut take = |s: &Server| {
-        let held = std::thread::scope(|scope| {
-            let waits = scope.spawn(|| holder.rows(&format!("SELECT pg_advisory_lock({lock})")).map(drop));
-            std::thread::sleep(Duration::from_millis(200));
-            disconnect(s, IDLE);
-            waits.join().unwrap()
-        });
-        held.unwrap();
-    };
-    take(&s);
-    // through the relay the news takes a moment
-    std::thread::sleep(Duration::from_millis(100));
-    let start = Instant::now();
-    app.http.stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let waiting = "SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+    std::thread::scope(|scope| {
+        let holds = scope.spawn(|| holder.rows(&format!("SELECT pg_advisory_lock({lock})")).map(drop));
+        eventually(|| s.sql(waiting).len() == 1);
+        disconnect(&s, IDLE);
+        holds.join().unwrap().unwrap();
+    });
+    s.says("is lost, and requests wait for it");
     let mut second = App::from(Http::new(s.port), app.login.clone(), 1);
-    second.http.stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
-    std::thread::scope(|scope| {
-        let get = scope.spawn(|| second.call("GET", "/api/sync", Value::Null));
-        let put = app.call("POST", "/api/ciphers", cipher("2.two|x|y"));
-        for answer in [get.join().unwrap(), put] {
-            assert_eq!((answer.status, answer.message().contains("cannot reach its database")), (503, true));
-        }
-    });
-    assert!((10..=17).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
-    // even if it is thrown out while it waits its turn
+    second.send("GET", "/api/sync", "");
+    app.send("POST", "/api/ciphers", &cipher("2.two|x|y").to_string());
+    // it has read them
+    s.pass(0);
+    s.pass(2);
+    assert!(second.http.waits() && app.http.waits());
+    s.pass(10);
+    for http in [&mut second.http, &mut app.http] {
+        let answer = http.read().unwrap();
+        assert_eq!((answer.status, answer.message().contains("cannot reach its database")), (503, true));
+    }
+    // even if thrown out while it waits its turn
+    eventually(|| s.sql(waiting).len() == 1);
     assert_eq!(disconnect(&s, WAITING), 1);
-    // what needs nobody's data is there all the time
+    // needs nobody's data
     assert_eq!(app.http.call("GET", "/alive", &[], b"").status, 200);
-    std::thread::scope(|scope| {
-        let get = scope.spawn(|| second.call("GET", "/api/sync?excludeDomains=true", Value::Null));
-        std::thread::sleep(Duration::from_millis(500));
-        assert!(!get.is_finished());
-        holder.rows(&format!("SELECT pg_advisory_unlock({lock})")).unwrap();
-        assert_eq!(get.join().unwrap().ok().json(), before);
-    });
+    second.send("GET", "/api/sync?excludeDomains=true", "");
+    s.pass(0);
+    assert!(second.http.waits());
+    holder.rows(&format!("SELECT pg_advisory_unlock({lock})")).unwrap();
+    assert_eq!(second.http.read().unwrap().ok().json(), before);
 }
 
 #[test]
 fn an_upload_ends_with_the_connection_and_can_be_repeated() {
-    let s = Server::start();
+    let s = Server::start().may_say(&LOST);
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
     let item =
@@ -426,7 +417,7 @@ fn an_upload_ends_with_the_connection_and_can_be_repeated() {
     let body = [&head[..], &vec![7; 700_000], b"\r\n--b--\r\n"].concat();
     let bearer = format!("Bearer {}", app.token);
     let headers = [("authorization", &*bearer), ("content-type", "multipart/form-data; boundary=b")];
-    // all of it has come, and none is saved
+    // all has come, none is saved
     let mut slow = database(&s.database);
     slow.rows("BEGIN").unwrap();
     slow.rows("LOCK TABLE nuthatch_file IN EXCLUSIVE MODE").unwrap();
@@ -447,26 +438,22 @@ fn an_upload_ends_with_the_connection_and_can_be_repeated() {
 
 #[test]
 fn an_answer_that_waits_too_long_says_that_it_does_not_know() {
-    let s = Server::start();
+    let mut s = Server::start();
     let keys = ["a@example.org", "b@example.org"].map(|email| join(&s, email));
     let [mut a, mut b] = [0, 1].map(|n| App::login(&s, &keys[n], 1));
     let before = b.sync();
     let mut slow = database(&s.database);
     slow.rows("BEGIN").unwrap();
     slow.rows("LOCK TABLE nuthatch_log IN EXCLUSIVE MODE").unwrap();
-    a.http.stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
-    let start = Instant::now();
-    std::thread::scope(|scope| {
-        let put = scope.spawn(|| a.call("POST", "/api/ciphers", cipher("2.slow|x|y")));
-        while !put.is_finished() {
-            // who changes nothing does not wait
-            assert_eq!(b.sync(), before);
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        let answer = put.join().unwrap();
-        assert_eq!((answer.status, answer.message().contains("cannot tell yet")), (503, true));
-    });
-    assert!((10..=17).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
+    a.send("POST", "/api/ciphers", &cipher("2.slow|x|y").to_string());
+    s.pass(0);
+    s.pass(2);
+    assert!(a.http.waits());
+    assert_eq!(b.sync(), before);
+    s.pass(10);
+    let answer = a.http.read().unwrap();
+    assert_eq!((answer.status, answer.message().contains("cannot tell yet")), (503, true));
+    assert_eq!(b.sync(), before);
     slow.rows("COMMIT").unwrap();
     assert_eq!(names(&mut a).get("2.slow|x|y"), Some(&1));
 }
@@ -484,7 +471,7 @@ fn a_made_up_account_is_looked_for_and_forgotten() {
         let refresh = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, secret);
         let body =
             form(&[("grant_type", "refresh_token"), ("client_id", "browser"), ("refresh_token", &refresh)]);
-        // several at once in one connection are answered one after the other
+        // several at once in one connection: one after the other
         let head = format!(
             "POST /identity/connect/token HTTP/1.1\r\nhost: x\r\ncontent-length: {}\r\n\r\n",
             body.len()
@@ -497,11 +484,12 @@ fn a_made_up_account_is_looked_for_and_forgotten() {
     }
     app.sync();
 
-    // a flood of them holds up nobody's saves
-    let over = AtomicBool::new(false);
+    // save that waits too long is refused
+    let (over, lookups) = (AtomicBool::new(false), AtomicUsize::new(0));
     std::thread::scope(|scope| {
+        let _end = Ends(&over);
         for n in 0..8_u8 {
-            let (s, secret, over) = (&s, &secret, &over);
+            let (s, secret, over, lookups) = (&s, &secret, &over, &lookups);
             scope.spawn(move || {
                 let (mut http, mut secret, mut i) = (Http::new(s.port), secret.clone(), 0_u64);
                 while !over.load(Ordering::Relaxed) {
@@ -516,14 +504,15 @@ fn a_made_up_account_is_looked_for_and_forgotten() {
                         ("refresh_token", &refresh),
                     ]);
                     assert_eq!(http.call("POST", "/identity/connect/token", &[], &body).status, 401);
+                    lookups.fetch_add(1, Ordering::Relaxed);
                 }
             });
         }
-        let start = Instant::now();
+        eventually(|| lookups.load(Ordering::Relaxed) > 100);
+        let before = lookups.load(Ordering::Relaxed);
         for i in 0..200 {
             app.call("POST", "/api/ciphers", cipher(&format!("2.{i}|x|y"))).ok();
         }
-        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
-        over.store(true, Ordering::Relaxed);
+        assert!(lookups.load(Ordering::Relaxed) > before + 100, "the flood was over too soon");
     });
 }

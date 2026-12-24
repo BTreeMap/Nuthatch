@@ -247,13 +247,28 @@ impl App {
         }
     }
 
+    /// Whether a request for them finds them in memory.
+    pub fn finds(&self, who: &Who) -> bool {
+        match who {
+            Who::Id(uid) => self.is_here(*uid),
+            Who::Address(email) | Who::Seat(_, email) => self.emails.contains_key(email),
+            Who::Start(start) => self.begins(*start).is_some(),
+        }
+    }
+
+    fn begins(&self, start: u64) -> Option<u128> {
+        let first = u128::from(start) << 64;
+        let mut all = self.kept.range(first..=first | u128::from(u64::MAX)).map(|(uid, _)| *uid);
+        all.find(|uid| self.peek(*uid).is_some())
+    }
+
     /// Its id begins like theirs.
     pub fn asked(&self, rq: u128) -> Answer<Option<u128>> {
-        let mut all = self.kept.range(rq >> 64 << 64..=rq | u128::from(u64::MAX)).map(|(uid, _)| *uid);
-        if let Some(uid) = all.find(|uid| self.peek(*uid).is_some()) {
+        let start = (rq >> 64) as u64;
+        if let Some(uid) = self.begins(start) {
             return Ok(Some(uid));
         }
-        let who = Who::Start((rq >> 64) as u64);
+        let who = Who::Start(start);
         match self.looked.get(&who) {
             Some(found) => Ok(*found),
             None => self.lacks(Need::Who(who)),
@@ -576,6 +591,11 @@ impl App {
     /// If second comes late, it may undo what user just did.
     pub fn arrives(&self, dev: u128) -> bool {
         self.arriving.get(&dev).is_some_and(|at| self.now.abs_diff(*at) < ARRIVAL)
+    }
+
+    /// Handshake is answered: later syncs are no sign-in.
+    pub fn arrived(&mut self, dev: u128) {
+        self.arriving.remove(&dev);
     }
 
     pub fn approved(&self, uid: u128, rq: u128) -> bool {

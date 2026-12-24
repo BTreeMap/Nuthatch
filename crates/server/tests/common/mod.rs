@@ -1,6 +1,4 @@
-//! A server process with a database of its own, an app, and a passkey, all as small as the tests need.
-//!
-//! `DATABASE_URL` names a PostgreSQL 18 whose user may create databases.
+//! `DATABASE_URL` names PostgreSQL 18 whose user may create databases.
 #![allow(dead_code, reason = "each test file uses a part")]
 
 use aws_lc_rs::digest::{SHA256, digest};
@@ -13,7 +11,7 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 #[path = "../../src/pg.rs"]
@@ -22,9 +20,11 @@ pub mod pg;
 pub const ORIGIN: &str = "https://vault.example.org";
 pub const SECRET: &str = "a secret for tests only, 32 characters or more";
 
+/// Longer than anything takes on busy machine: only what never comes takes this long.
+pub const LATE: Duration = Duration::from_secs(60);
+
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
-/// The databases' server, by its database `name`.
 fn url(name: &str) -> String {
     let given = std::env::var("DATABASE_URL").expect("DATABASE_URL names a PostgreSQL 18 for tests");
     let (server, _) = given.rsplit_once('/').unwrap();
@@ -35,7 +35,6 @@ pub fn database(name: &str) -> pg::Pg {
     pg::Pg::connect(&pg::Target::parse(&url(name)).unwrap()).unwrap()
 }
 
-/// Copies the tables' rows, those that `which` names.
 pub fn copy(from: &mut pg::Pg, to: &Server, which: &str) {
     let mut to = database(&to.database);
     for (table, columns, places) in [
@@ -60,7 +59,7 @@ pub struct Process {
 }
 
 impl Process {
-    /// The next line it says; empty once it has ended.
+    /// Empty: it has ended.
     pub fn line(&mut self) -> String {
         let mut line = String::new();
         self.said.read_line(&mut line).unwrap();
@@ -68,17 +67,32 @@ impl Process {
     }
 }
 
-/// Waits for something the server does in its own time.
 #[track_caller]
 pub fn eventually(mut done: impl FnMut() -> bool) {
-    let late = Instant::now() + Duration::from_secs(30);
+    let late = Instant::now() + LATE;
     while !done() {
-        assert!(Instant::now() < late, "not after 30 seconds");
+        assert!(Instant::now() < late, "not after {LATE:?}");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
 
-/// An answer with its lists by id. The server gives them in any order.
+/// Of a lost session, attachments too.
+pub const LOST: [&str; 3] = [
+    "is lost, and requests wait for it",
+    "an attachment could not be saved or read. PostgreSQL: terminating connection",
+    "connected to",
+];
+
+/// Dropped = threads hear that test is over. Else they keep a failed test from ending.
+pub struct Ends<'a>(pub &'a AtomicBool);
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Server gives lists in any order.
 pub fn ordered(mut answer: Value) -> Value {
     if let Value::Object(all) = &mut answer {
         for list in all.values_mut().filter_map(Value::as_array_mut) {
@@ -92,10 +106,13 @@ pub struct Server {
     process: Option<Process>,
     pub database: String,
     pub port: u16,
-    /// more variables for the process
     pub env: Vec<(&'static str, String)>,
-    /// what it said before it served
     pub said: String,
+    /// Any other line fails test.
+    known: Vec<&'static str>,
+    /// seconds, and file that says so
+    ahead: u64,
+    clock: std::path::PathBuf,
 }
 
 impl Server {
@@ -105,7 +122,7 @@ impl Server {
         s
     }
 
-    /// One that drops nobody from memory by itself, for tests that change rows behind its back.
+    /// Drops nobody from memory by itself: for tests that change rows behind its back.
     pub fn steady() -> Server {
         let mut s = Server::new();
         s.env.push(("NUTHATCH_TEST_FORGETFUL", "0".to_owned()));
@@ -113,17 +130,32 @@ impl Server {
         s
     }
 
-    /// How many parts of files the database holds.
+    /// For test that makes trouble.
+    pub fn may_say(mut self, what: &[&'static str]) -> Server {
+        self.known.extend(what);
+        self
+    }
+
     pub fn parts(&self) -> usize {
         self.sql("SELECT FROM nuthatch_file").len()
     }
 
-    /// Not started, on a database that exists.
+    /// Not started.
     pub fn on(database: String) -> Server {
-        Server { process: None, database, port: 0, env: Vec::new(), said: String::new() }
+        let clock = std::env::temp_dir().join(format!("{database}.clock"));
+        Server {
+            process: None,
+            database,
+            port: 0,
+            env: Vec::new(),
+            said: String::new(),
+            known: Vec::new(),
+            ahead: 0,
+            clock,
+        }
     }
 
-    /// Not started, on an empty database.
+    /// Not started.
     pub fn new() -> Server {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let database = format!("nuthatch_test_{}_{n}", std::process::id());
@@ -141,12 +173,12 @@ impl Server {
         c
     }
 
-    /// Starts a server process, which may not listen yet.
     pub fn spawn(&self) -> Process {
         let mut child = Self::command(&self.database)
             .arg("serve")
-            // it takes a free port itself and says which
+            // it takes free port and says which
             .env("NUTHATCH_LISTEN", "127.0.0.1:0")
+            .env("NUTHATCH_TEST_CLOCK", &self.clock)
             .envs(self.env.iter().cloned())
             .env_remove("HTTPS_PROXY")
             .env_remove("https_proxy")
@@ -158,7 +190,7 @@ impl Server {
         Process { child, said }
     }
 
-    /// Makes this process the server once it says where it listens, or returns its last words.
+    /// Process is server once it says where it listens. Err: its last words.
     pub fn adopt(&mut self, mut process: Process) -> Result<(), String> {
         let mut said = String::new();
         loop {
@@ -191,16 +223,52 @@ impl Server {
         self.process.as_ref().unwrap().child.id()
     }
 
-    /// The next line it says.
     pub fn line(&mut self) -> String {
         self.process.as_mut().unwrap().line()
     }
 
-    /// Without warning, as a power cut would.
+    #[track_caller]
+    pub fn says(&mut self, what: &str) -> String {
+        loop {
+            let line = self.line();
+            assert!(!line.is_empty(), "it ended and never said: {what}");
+            if line.contains(what) {
+                return line;
+            }
+            self.accept(&line);
+        }
+    }
+
+    /// Server sees it when next request wakes it.
+    pub fn jump(&mut self, seconds: u64) {
+        self.ahead += seconds;
+        let next = self.clock.with_extension("next");
+        std::fs::write(&next, self.ahead.to_string()).unwrap();
+        std::fs::rename(&next, &self.clock).unwrap();
+    }
+
+    /// Returns once server has done all that is due by then.
+    pub fn pass(&mut self, seconds: u64) {
+        self.jump(seconds);
+        // first answer may leave before end of its turn
+        let mut http = Http::new(self.port);
+        for _ in 0..2 {
+            http.call("GET", "/api/alive", &[], b"").ok();
+        }
+    }
+
+    #[track_caller]
+    fn accept(&self, line: &str) {
+        let known = self.known.iter().any(|known| line.contains(known));
+        assert!(known || std::thread::panicking(), "the server said: {line}");
+    }
+
+    #[track_caller]
     pub fn kill(&mut self) {
-        if let Some(Process { mut child, .. }) = self.process.take() {
+        if let Some(Process { mut child, said }) = self.process.take() {
             child.kill().unwrap();
             child.wait().unwrap();
+            said.lines().for_each(|line| self.accept(&line.unwrap()));
         }
     }
 
@@ -208,7 +276,7 @@ impl Server {
         Self::command(&self.database).args(args).output().unwrap()
     }
 
-    /// What the page sends of a new link: the invitation and the address in it.
+    /// Invitation and address in it.
     pub fn invite(&self, email: &str) -> (String, String) {
         let out = self.command_line(&["invite", email]);
         let said = String::from_utf8(out.stdout).unwrap();
@@ -217,7 +285,6 @@ impl Server {
         (fields.next().unwrap(), fields.next().unwrap())
     }
 
-    /// Runs a statement in the server's database.
     pub fn sql(&self, sql: &str) -> Vec<Vec<bytes::Bytes>> {
         database(&self.database).rows(sql).unwrap()
     }
@@ -226,21 +293,29 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.kill();
+        let _ = std::fs::remove_file(&self.clock);
         let _ = database("postgres").rows(&format!("DROP DATABASE {} WITH (FORCE)", self.database));
     }
 }
 
-/// Stands between a server and PostgreSQL, and hangs up when told to.
+/// Between server and PostgreSQL. Hangs up, or holds back rows of users, when told to.
 pub struct Relay {
     pub url: String,
-    cut: Arc<AtomicU8>,
+    orders: Arc<Orders>,
+}
+
+struct Orders {
+    cut: AtomicU8,
+    /// answers with rows: how many came, how many may go on
+    came: AtomicUsize,
+    may: AtomicUsize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Cut {
-    /// PostgreSQL never hears of the save
+    /// PostgreSQL never hears of save
     Before = 1,
-    /// the server never hears that it is saved
+    /// server never hears that it is saved
     After = 2,
 }
 
@@ -252,37 +327,62 @@ impl Relay {
         let place = place.to_owned();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let cut = Arc::new(AtomicU8::new(0));
-        let shared = cut.clone();
+        let orders = Arc::new(Orders {
+            cut: AtomicU8::new(0),
+            came: AtomicUsize::new(0),
+            may: AtomicUsize::new(usize::MAX),
+        });
+        let shared = orders.clone();
         std::thread::spawn(move || {
             for server in listener.incoming() {
                 let (server, postgres) = (server.unwrap(), TcpStream::connect(&place).unwrap());
                 let ways = [(&server, &postgres), (&postgres, &server)]
                     .map(|(from, to)| (from.try_clone().unwrap(), to.try_clone().unwrap()));
+                let asked = Arc::new(AtomicBool::new(false));
                 for (saves, (from, to)) in [true, false].into_iter().zip(ways) {
-                    let cut = shared.clone();
-                    std::thread::spawn(move || carry(saves, from, to, &cut));
+                    let (orders, asked) = (shared.clone(), asked.clone());
+                    std::thread::spawn(move || carry(saves, from, to, &orders, &asked));
                 }
             }
         });
-        Relay { url: format!("{user}@127.0.0.1:{port}/{database}"), cut }
+        Relay { url: format!("{user}@127.0.0.1:{port}/{database}"), orders }
     }
 
-    /// Hangs up at the next save.
     pub fn cut(&self, when: Cut) {
-        self.cut.store(when as u8, Ordering::SeqCst);
+        self.orders.cut.store(when as u8, Ordering::SeqCst);
+    }
+
+    /// Next rows wait here, those that wait already go on.
+    pub fn hold(&self) {
+        self.orders.may.store(self.orders.came.load(Ordering::SeqCst), Ordering::SeqCst);
+    }
+
+    pub fn holds(&self) -> bool {
+        self.orders.came.load(Ordering::SeqCst) > self.orders.may.load(Ordering::SeqCst)
+    }
+
+    pub fn let_go(&self) {
+        self.orders.may.store(usize::MAX, Ordering::SeqCst);
     }
 }
 
-fn carry(saves: bool, mut from: TcpStream, mut to: TcpStream, cut: &AtomicU8) {
+/// `asked`: next answer on this connection has rows.
+fn carry(saves: bool, mut from: TcpStream, mut to: TcpStream, orders: &Orders, asked: &AtomicBool) {
     const SAVED: u8 = 3;
+    let cut = &orders.cut;
     let mut chunk = [0; 65536];
     while let Ok(n) = from.read(&mut chunk)
         && n > 0
     {
         let when = cut.load(Ordering::SeqCst);
-        // the statement's name in the message that runs it
-        let save = saves && chunk[..n].windows(8).any(|w| w == b"\0append\0");
+        let runs = |statement: &[u8]| saves && chunk[..n].windows(statement.len()).any(|w| w == statement);
+        let save = runs(b"\0append\0");
+        if runs(b"\0load\0") {
+            asked.store(true, Ordering::SeqCst);
+        } else if !saves && asked.swap(false, Ordering::SeqCst) {
+            let number = orders.came.fetch_add(1, Ordering::SeqCst) + 1;
+            eventually(|| number <= orders.may.load(Ordering::SeqCst));
+        }
         if save && when == Cut::Before as u8 || !saves && when == SAVED {
             cut.store(0, Ordering::SeqCst);
             break;
@@ -320,7 +420,6 @@ impl Answer {
     }
 }
 
-/// One keep-alive connection.
 pub struct Http {
     pub stream: TcpStream,
     buf: Vec<u8>,
@@ -330,7 +429,7 @@ impl Http {
     pub fn new(port: u16) -> Http {
         let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream.set_nodelay(true).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        stream.set_read_timeout(Some(LATE)).unwrap();
         Http { stream, buf: Vec::new() }
     }
 
@@ -380,36 +479,84 @@ impl Http {
                     self.buf.extend_from_slice(&chunk[..n]);
                     return Ok(());
                 }
-                // a program that another test started has ended; with a timeout set, the system does not go on by itself
+                // another test's program ended: with timeout set, system does not go on by itself
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) => return Err(e),
             }
         }
     }
 
-    /// All that comes until nothing has for half a second.
-    pub fn rest(&mut self) -> Vec<u8> {
-        self.stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
-        while self.fill().is_ok() {}
-        std::mem::take(&mut self.buf)
+    pub fn is_over(&mut self) -> bool {
+        self.stream.set_nonblocking(true).unwrap();
+        let why = loop {
+            if let Err(e) = self.fill() {
+                break e.kind();
+            }
+        };
+        self.stream.set_nonblocking(false).unwrap();
+        why != ErrorKind::WouldBlock
     }
 
-    /// The next WebSocket frame's contents.
-    pub fn frame(&mut self) -> Vec<u8> {
+    /// No answer yet.
+    pub fn waits(&mut self) -> bool {
+        !self.is_over() && self.buf.is_empty()
+    }
+
+    /// Kind, contents. None: server hung up.
+    pub fn frame(&mut self) -> Option<(u8, Vec<u8>)> {
         loop {
-            if self.buf.len() > 4 {
+            if self.buf.len() >= 2 {
                 let (head, len) = match self.buf[1] {
+                    126 if self.buf.len() < 4 => (4, 0),
                     126 => (4, usize::from(u16::from_be_bytes([self.buf[2], self.buf[3]]))),
                     n => (2, usize::from(n)),
                 };
+                // server masks nothing, and writes length in fewest bytes
+                assert!(self.buf[1] <= 126 && (head == 2 || self.buf.len() < 4 || len > 125));
                 if self.buf.len() >= head + len {
-                    let body = self.buf[head..head + len].to_vec();
+                    let (kind, body) = (self.buf[0] & 15, self.buf[head..head + len].to_vec());
                     self.buf.drain(..head + len);
-                    return body;
+                    return Some((kind, body));
                 }
             }
-            self.fill().unwrap();
+            match self.fill() {
+                Ok(()) => {}
+                Err(e) if matches!(e.kind(), ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset) => {
+                    return None;
+                }
+                Err(e) => panic!("no frame comes: {e}"),
+            }
         }
+    }
+
+    #[track_caller]
+    pub fn hears(&mut self) -> Vec<u8> {
+        loop {
+            match self.frame() {
+                // SignalR's own ping
+                Some((2, body)) if body != b"\x02\x91\x06" => return body,
+                Some(_) => {}
+                None => panic!("the server hung up"),
+            }
+        }
+    }
+
+    /// All until now, without guess how long one takes: server writes news of an answered request before pong. Second ping: turn that read first is over.
+    pub fn heard(&mut self) -> Vec<Vec<u8>> {
+        let mut all = Vec::new();
+        for _ in 0..2 {
+            // it may have hung up
+            let _ = self.stream.write_all(b"\x89\x80\0\0\0\0");
+            loop {
+                match self.frame() {
+                    Some((2, body)) if body != b"\x02\x91\x06" => all.push(body),
+                    Some((10, _)) => break,
+                    Some(_) => {}
+                    None => return all,
+                }
+            }
+        }
+        all
     }
 
     pub fn call(&mut self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Answer {
@@ -418,7 +565,6 @@ impl Http {
     }
 }
 
-/// A passkey that always finds its user present and verified.
 pub struct Passkey {
     key: EcdsaKeyPair,
     pub id: Vec<u8>,
@@ -462,7 +608,7 @@ impl Passkey {
     }
 
     pub fn assert(&self, options: &Value) -> Value {
-        // no hand is faster, and a challenge must be newer than the last one answered
+        // challenge must be newer than last one answered
         std::thread::sleep(std::time::Duration::from_millis(2));
         let auth = self.auth(options["rpId"].as_str().unwrap(), self.flags);
         let client = self.client("webauthn.get", options["challenge"].as_str().unwrap());
@@ -512,7 +658,6 @@ pub fn keys() -> Value {
     json!({"userKeyId": "a1b2", "accountKeys": account_keys()})
 }
 
-/// A signed-in app.
 pub struct App {
     pub http: Http,
     pub device: String,
@@ -525,7 +670,7 @@ pub fn device_id(n: u32) -> String {
     format!("00000000-0000-4000-8000-{n:012x}")
 }
 
-/// Makes an account and gives its passkey.
+/// New account.
 pub fn join(s: &Server, email: &str) -> Passkey {
     let mut http = Http::new(s.port);
     let (invite, email) = s.invite(email);
@@ -558,7 +703,7 @@ impl App {
         App::login_as(s, key, n, "2")
     }
 
-    /// kind: 0 is Android, 1 is iOS, 2 the extension for Chrome
+    /// kind: 0 Android, 1 iOS, 2 Chrome extension
     pub fn login_as(s: &Server, key: &Passkey, n: u32, kind: &str) -> App {
         let mut http = Http::new(s.port);
         let options = http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json();
@@ -588,6 +733,11 @@ impl App {
         self.http.read()
     }
 
+    pub fn send(&mut self, method: &str, path: &str, body: &str) {
+        let bearer = format!("Bearer {}", self.token);
+        self.http.send(method, path, &[("authorization", &bearer)], body.as_bytes()).unwrap();
+    }
+
     pub fn get(&mut self, path: &str) -> Value {
         self.call("GET", path, Value::Null).ok().json()
     }
@@ -596,7 +746,7 @@ impl App {
         ordered(self.get("/api/sync?excludeDomains=true"))
     }
 
-    /// The same device over another connection.
+    /// Same device, new connection.
     pub fn again(&self, s: &Server) -> App {
         let (device, token, refresh) = (self.device.clone(), self.token.clone(), self.refresh.clone());
         App { http: Http::new(s.port), device, token, refresh, login: Value::Null }
@@ -607,7 +757,6 @@ impl App {
     }
 }
 
-/// As the extension sends a login.
 pub fn cipher(name: &str) -> Value {
     json!({
         "type": 1, "encryptedFor": "x", "folderId": null, "organizationId": null, "name": name, "notes": null,
@@ -617,7 +766,6 @@ pub fn cipher(name: &str) -> Value {
     })
 }
 
-/// A device's socket for live updates.
 pub fn listen(s: &Server, app: &App) -> Http {
     let mut socket = connect(s, &format!("hub?access_token={}", app.token));
     greet(&mut socket);
@@ -635,7 +783,7 @@ pub fn connect(s: &Server, hub: &str) -> Http {
     socket
 }
 
-/// SignalR's handshake as one masked frame; the mask is zero.
+/// One frame, mask zero.
 pub fn greet(socket: &mut Http) {
     use std::io::Write;
     socket.stream.write_all(b"\x81\x83\0\0\0\0{}\x1e").unwrap();

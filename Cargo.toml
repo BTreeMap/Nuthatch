@@ -14,3 +14,9 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Handshake with PostgreSQL hashes 4,096 times: unoptimized, that is most of what tests do.
+[profile.dev.package.postgres-protocol]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3

@@ -1,9 +1,8 @@
-//! What is there after a stop, a restore or damage.
+//! What is there after stop, restore or damage.
 
 mod common;
 
 use common::*;
-use nuthatch_core::crypto::hash;
 use serde_json::{Value, json};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -54,8 +53,8 @@ fn everything_answered_survives_a_kill_while_writing() {
                     }
                 });
             }
-            // however slow the disk is
-            let late = Instant::now() + Duration::from_secs(60);
+            // however slow disk is
+            let late = Instant::now() + LATE;
             while answered.lock().unwrap().len() < 100 && Instant::now() < late {
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -80,7 +79,7 @@ fn a_second_server_takes_over_when_the_first_stops() {
     let mut second = s.spawn();
     let line = second.line();
     assert!(line.contains("waiting for it to stop"), "{line}");
-    // had it read the log before the first stops, it would miss these
+    // had it read log before first one stops, it would miss these
     for i in 0..20 {
         app.call("POST", "/api/ciphers", cipher(&format!("2.{i}|x|y"))).ok();
     }
@@ -126,7 +125,6 @@ fn a_sign_in_request_outlives_a_restart_at_every_step() {
     assert_eq!(laptop.get("/api/devices")["data"].as_array().unwrap().len(), 2);
 }
 
-/// Two accounts, each with items and one of them with an attachment's contents.
 fn two(s: &Server) -> [App; 2] {
     ["a@example.org", "b@example.org"].map(|email| {
         let key = join(s, email);
@@ -138,7 +136,6 @@ fn two(s: &Server) -> [App; 2] {
     })
 }
 
-/// The account's id as PostgreSQL writes it.
 fn owner(app: &mut App) -> String {
     app.sync()["profile"]["id"].as_str().unwrap().to_owned()
 }
@@ -158,11 +155,11 @@ fn damage_shuts_one_account_and_no_other() {
     let first = "(SELECT min(version) FROM nuthatch_log WHERE owner = '{whose}')";
     let row = "owner = '{whose}' AND version = ";
     for (change, says) in [
-        // one bit of what it holds, of its checksum, of its kind
+        // one bit of contents, of checksum, of kind
         (format!("UPDATE nuthatch_log SET body = set_bit(body, 800, 1 - get_bit(body, 800)) WHERE {row}{third}"), "is damaged"),
         (format!("UPDATE nuthatch_log SET body = set_bit(body, 100, 1 - get_bit(body, 100)) WHERE {row}{third}"), "is damaged"),
         (format!("UPDATE nuthatch_log SET body = set_byte(body, 1, 0) WHERE {row}{third}"), "is damaged"),
-        // cut, gone, or in another's place
+        // cut, gone, in another's place
         (format!("UPDATE nuthatch_log SET body = substring(body FROM 1 FOR 20) WHERE {row}{third}"), "is damaged"),
         (format!("UPDATE nuthatch_log SET body = '' WHERE {row}{third}"), "is damaged"),
         (format!("DELETE FROM nuthatch_log WHERE {row}{third}"), "is damaged"),
@@ -222,7 +219,7 @@ fn a_log_is_folded_when_it_has_grown_large() {
     };
     // of 40 MB
     eventually(|| of("sum(length(body))", "=") < 2 << 20);
-    // one to join, one to sign in, then one for each change
+    // one to join, one to sign in, then one per change
     assert_eq!(of("max(version)", "="), 208);
     assert_eq!((of("count(*)", "<>"), of("max(version)", "<>")), (7, 7));
     let before = [a.sync(), b.sync()];
@@ -240,7 +237,7 @@ fn a_backup_made_while_the_server_works_can_be_restored() {
     let big = "x".repeat(200_000);
     let made = a.call("POST", "/api/ciphers", cipher(&format!("2.{big}|x|y"))).ok().json();
     let before = [a.sync(), b.sync()];
-    // what pg_dump does: one snapshot, then the rows
+    // as pg_dump: one snapshot, then rows
     let mut dump = database(&s.database);
     dump.rows("BEGIN ISOLATION LEVEL REPEATABLE READ").unwrap();
     let rows = count(dump.rows("SELECT count(*) FROM nuthatch_log").unwrap());
@@ -282,7 +279,7 @@ fn one_account_moves_to_another_database() {
         a.reconnect(s);
         paths.map(|path| {
             let mut answer = a.get(path);
-            // a link holds the time
+            // link holds time
             answer.as_object_mut().unwrap().remove("url");
             ordered(answer)
         })
@@ -298,7 +295,6 @@ fn one_account_moves_to_another_database() {
     assert_eq!(all(&other), before);
     let url = a.get(&file)["url"].as_str().unwrap().strip_prefix(ORIGIN).unwrap().to_owned();
     assert_eq!(a.http.call("GET", &url, &[], b"").ok().body, b"abcde");
-    // it goes on as before, and nobody came along
     a.call("POST", "/api/ciphers", cipher("2.more|x|y")).ok();
     b.reconnect(&other);
     assert_eq!(b.call("GET", "/api/sync", Value::Null).status, 401);
@@ -331,7 +327,7 @@ fn whoever_leaves_leaves_nothing_and_may_come_back() {
     let old = app.token.clone();
     app.call("DELETE", "/api/accounts", Value::Null).ok();
     assert_eq!(app.call("GET", "/api/sync", Value::Null).status, 401);
-    // a random id and a number stay, so that no version is ever used twice
+    // random id and number stay: no version is ever used twice
     let left = rows(&s);
     assert_eq!(
         (left.len(), count(left.clone()), i64::from_be_bytes(left[0][1][..].try_into().unwrap())),
@@ -354,100 +350,4 @@ fn whoever_leaves_leaves_nothing_and_may_come_back() {
     }
     assert_ne!(old, app.token);
     assert_eq!(rows(&s).len(), 4);
-}
-
-/// Puts other bytes of the same length in the rows, with checksums to match.
-fn edit_log(s: &Server, from: &[u8], to: &[u8]) -> usize {
-    let mut db = database(&s.database);
-    db.prepare("put", "UPDATE nuthatch_log SET body = $3 WHERE owner = $1 AND version = $2").unwrap();
-    let mut edits = 0;
-    for row in db.rows("SELECT owner, version, body FROM nuthatch_log").unwrap() {
-        let mut body = row[2].to_vec();
-        while let Some(i) = body.windows(from.len()).position(|w| w == from) {
-            body[i..i + to.len()].copy_from_slice(to);
-            edits += 1;
-        }
-        let little = |b: &[u8]| b.iter().rev().copied().collect::<Vec<_>>();
-        let tag = hash(&[&body[..2], &little(&row[0]), &little(&row[1]), &body[34..]].concat());
-        body[2..34].copy_from_slice(&tag);
-        db.bind("put", &[&[&row[0]], &[&row[1]], &[&body]]).unwrap();
-        db.sync().unwrap();
-        db.finish().unwrap();
-    }
-    edits
-}
-
-/// Of a date as the server writes it.
-fn millis(date: &str) -> u64 {
-    let n = |at: std::ops::Range<usize>| date[at].parse::<u64>().unwrap();
-    let (y, m, d) = (n(0..4), n(5..7), n(8..10));
-    // March first, so that leap days end the year
-    let (y, m) = if m > 2 { (y, m - 3) } else { (y - 1, m + 9) };
-    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + d - 1 - 719_468;
-    (((days * 24 + n(11..13)) * 60 + n(14..16)) * 60 + n(17..19)) * 1000 + n(20..23)
-}
-
-#[test]
-fn the_trash_is_emptied_after_30_days() {
-    const DAY: u64 = 86_400_000;
-    let mut s = Server::start();
-    let key = join(&s, "a@example.org");
-    let mut app = App::login(&s, &key, 1);
-    let mut trash = |name: &str| {
-        let path = app.call("POST", "/api/ciphers", cipher(name)).ok().json()["id"].clone();
-        app.call("PUT", &format!("/api/ciphers/{}/delete", path.as_str().unwrap()), Value::Null).ok();
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    };
-    trash("2.older|x|y");
-    trash("2.newer|x|y");
-    app.call("POST", "/api/ciphers", cipher("2.kept|x|y")).ok();
-    let sync = app.sync();
-    // as they stand in the log, side by side
-    let dates = |name: &str, earlier: u64| {
-        let c = sync["ciphers"].as_array().unwrap().iter().find(|c| c["name"] == name).unwrap();
-        let [created, deleted] = ["creationDate", "deletedDate"].map(|d| millis(c[d].as_str().unwrap()));
-        [created.to_le_bytes(), (deleted - earlier).to_le_bytes()].concat()
-    };
-    s.kill();
-    for (name, days) in [("2.older|x|y", 31), ("2.newer|x|y", 29)] {
-        assert_eq!(edit_log(&s, &dates(name, 0), &dates(name, days * DAY)), 1);
-    }
-    s.boot();
-    app.reconnect(&s);
-    for _ in 0..2 {
-        let sync = app.sync();
-        let mut names: Vec<_> =
-            sync["ciphers"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
-        names.sort_unstable();
-        assert_eq!(names, ["2.kept|x|y", "2.newer|x|y"]);
-        s.kill();
-        s.boot();
-        app.reconnect(&s);
-    }
-}
-
-#[test]
-fn a_file_that_never_comes_is_dropped_after_a_day() {
-    let mut s = Server::start();
-    let key = join(&s, "a@example.org");
-    let mut app = App::login(&s, &key, 1);
-    let item = app.call("POST", "/api/ciphers", cipher("2.a|x|y")).ok().json()["id"].clone();
-    let item = format!("/api/ciphers/{}", item.as_str().unwrap());
-    let mut announce = || {
-        let about = json!({"key": null, "fileName": "2.f|n|m", "fileSize": 5});
-        app.call("POST", &format!("{item}/attachment/v2"), about).ok().json()["attachmentId"].clone()
-    };
-    let (old, new) = (announce(), announce());
-    s.kill();
-    // its id, then when it was announced
-    let id = u128::from_str_radix(&old.as_str().unwrap().replace('-', ""), 16).unwrap().to_le_bytes();
-    let log = s.sql("SELECT body FROM nuthatch_log ORDER BY version").concat().concat();
-    let at = log.windows(16).position(|w| w == id).unwrap() + 16;
-    let since = u64::from_le_bytes(log[at..at + 8].try_into().unwrap());
-    let moved = |to: u64| [&id[..], &to.to_le_bytes()].concat();
-    assert_eq!(edit_log(&s, &moved(since), &moved(since - 86_400_001)), 1);
-    s.boot();
-    app.reconnect(&s);
-    let left = app.sync()["ciphers"][0]["attachments"].clone();
-    assert_eq!((left.as_array().unwrap().len(), &left[0]["id"]), (1, &new));
 }

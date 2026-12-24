@@ -1,4 +1,4 @@
-//! Live updates for phones, with a stand-in for Bitwarden's relay.
+//! Stand-in for Bitwarden's relay.
 
 mod common;
 
@@ -15,13 +15,12 @@ const ID: &str = "11111111-2222-4333-8444-555555555555";
 #[derive(Clone, Copy, PartialEq)]
 enum Mood {
     Fine,
-    /// answers every call with this
+    /// every call
     Refuses(u16),
-    /// takes requests and never answers
     Hangs,
 }
 
-/// A request the relay got: path, what admits it, body.
+/// path, authorization, body
 type Call = (String, String, String);
 
 struct Relay {
@@ -30,23 +29,24 @@ struct Relay {
     port: u16,
 }
 
-fn serve(stream: TcpStream, mood: Mood, calls: &Sender<Call>, tokens: &Mutex<u32>) {
+/// None: server went away.
+fn serve(stream: TcpStream, mood: Mood, calls: &Sender<Call>, tokens: &Mutex<u32>) -> Option<()> {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut head = String::new();
-    while reader.read_line(&mut head).unwrap() > 2 {}
+    while reader.read_line(&mut head).ok()? > 2 {}
     let field = |name: &str| {
         let line = head.lines().find(|l| l.to_lowercase().starts_with(name)).unwrap_or_default();
         line.split_once(": ").map(|(_, v)| v.to_owned()).unwrap_or_default()
     };
-    let mut body = vec![0; field("content-length:").parse().unwrap()];
-    reader.read_exact(&mut body).unwrap();
+    let mut body = vec![0; field("content-length:").parse().ok()?];
+    reader.read_exact(&mut body).ok()?;
     let path = head.split(' ').nth(1).unwrap().to_owned();
     let token = path == "/connect/token";
-    calls.send((path, field("authorization:"), String::from_utf8(body).unwrap())).unwrap();
+    calls.send((path, field("authorization:"), String::from_utf8(body).unwrap())).ok()?;
     let (status, answer) = match mood {
         Mood::Hangs => {
-            std::thread::sleep(Duration::from_secs(60));
-            return;
+            std::thread::sleep(LATE);
+            return None;
         }
         Mood::Refuses(status) if status != 401 || !token => (status, String::new()),
         _ if token => {
@@ -62,7 +62,7 @@ fn serve(stream: TcpStream, mood: Mood, calls: &Sender<Call>, tokens: &Mutex<u32
     };
     let head =
         format!("HTTP/1.1 {status} x\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", answer.len());
-    let _ = (&stream).write_all((head + &answer).as_bytes());
+    (&stream).write_all((head + &answer).as_bytes()).ok()
 }
 
 impl Relay {
@@ -87,21 +87,26 @@ impl Relay {
 
     #[track_caller]
     fn next(&self) -> (String, Value) {
-        let (path, by, body) = self.calls.recv_timeout(Duration::from_secs(20)).expect("no call came");
+        let (path, by, body) = self.take();
         assert!(by.starts_with("Bearer token"), "{path} {by}");
         (path, serde_json::from_str(&body).unwrap())
     }
 
     #[track_caller]
+    fn take(&self) -> Call {
+        self.calls.recv_timeout(LATE).expect("no call came")
+    }
+
+    /// News of a vault waits five seconds at most.
+    #[track_caller]
     fn quiet(&self) {
-        let call = self.calls.recv_timeout(Duration::from_millis(400));
+        let call = self.calls.recv_timeout(Duration::from_secs(7));
         assert!(call.is_err(), "{call:?}");
     }
 
-    /// What it was asked for a token with.
     #[track_caller]
     fn asked_for_a_token(&self) {
-        let (path, by, body) = self.calls.recv_timeout(Duration::from_secs(20)).expect("no call came");
+        let (path, by, body) = self.take();
         let form = "grant_type=client_credentials&scope=api.push&client_id=installation.".to_owned()
             + ID
             + "&client_secret=a+key%2B";
@@ -111,7 +116,7 @@ impl Relay {
 
 fn start(mood: Mood) -> (Relay, Server, Passkey) {
     let relay = Relay::start(mood);
-    let mut s = Server::start();
+    let mut s = Server::start().may_say(&["phone push works"]);
     s.kill();
     let url = format!("http://127.0.0.1:{}/", relay.port);
     s.env = vec![
@@ -136,9 +141,8 @@ fn a_phone_is_registered_told_and_forgotten() {
     relay.asked_for_a_token();
     let mut browser = App::login(&s, &key, 1);
     let made = browser.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json();
-    // nobody to tell yet, and browsers are not for the relay
+    // browsers are not for relay
     assert_eq!(register(&mut browser, "x").status, 404);
-    relay.quiet();
 
     let mut phone = App::login_as(&s, &key, 2, "1");
     register(&mut phone, "apple's address").ok();
@@ -155,7 +159,7 @@ fn a_phone_is_registered_told_and_forgotten() {
     );
     assert_ne!(name, json!(device_id(2)));
 
-    // an edit elsewhere, with the revision the phone will find
+    // with revision that phone will find
     let mut edit = cipher("2.d|e|f");
     edit["lastKnownRevisionDate"] = made["revisionDate"].clone();
     let path = format!("/api/ciphers/{}", made["id"].as_str().unwrap());
@@ -174,25 +178,33 @@ fn a_phone_is_registered_told_and_forgotten() {
         })
     );
 
-    // its own edits are no news to it
+    // own edits are no news, else next news would be of two changes
     phone.call("POST", "/api/ciphers", cipher("2.g|h|i")).ok();
-    relay.quiet();
+    let more = browser.call("POST", "/api/ciphers", cipher("2.j|k|l")).ok().json();
+    let (_, body) = relay.next();
+    assert_eq!((&body["type"], &body["payload"]["id"]), (&json!(1), &more["id"]));
 
-    // somebody asks to be let in
     let knock = json!({"email": "a@example.org", "deviceIdentifier": device_id(3), "publicKey": "cHVi", "accessCode": "code", "type": 0});
     let asked =
         Http::new(s.port).call("POST", "/api/auth-requests", &[], knock.to_string().as_bytes()).ok().json();
     let (_, body) = relay.next();
     assert_eq!((&body["type"], &body["payload"]), (&json!(15), &json!({"id": asked["id"], "userId": user})));
+    // Android forgets its address when its user signs out
+    phone.call("PUT", &format!("/api/devices/identifier/{}/clear-token", phone.device), Value::Null).ok();
+    assert_eq!(relay.next(), ("/push/delete".into(), json!({"id": name})));
+    register(&mut phone, "a new address").ok();
+    assert_eq!(relay.next().0, "/push/register");
+    // answer is news for that device alone, which asks for it itself: next call is another one
+    let yes = json!({"key": "4.c2VhbGVk", "requestApproved": true});
+    browser.call("PUT", &format!("/api/auth-requests/{}", asked["id"].as_str().unwrap()), yes).ok();
 
-    // signed out, the relay forgets its address
     browser.call("DELETE", &format!("/api/devices/{}", device_id(2)), Value::Null).ok();
     assert_eq!(relay.next(), ("/push/delete".into(), json!({"id": name})));
-    browser.call("POST", "/api/ciphers", cipher("2.j|k|l")).ok();
-    relay.quiet();
+    browser.call("POST", "/api/ciphers", cipher("2.m|n|o")).ok();
     browser.call("DELETE", "/api/accounts", Value::Null).ok();
     let (_, body) = relay.next();
     assert_eq!((&body["type"], &body["payload"]["userId"]), (&json!(11), &user));
+    relay.quiet();
 }
 
 #[test]
@@ -202,16 +214,21 @@ fn a_burst_becomes_two_calls() {
     let mut browser = App::login(&s, &key, 1);
     let _phone = App::login_as(&s, &key, 2, "0");
     let start = Instant::now();
-    // what comes before the first call is made would be in it
+    // before first call: would be in it
     browser.call("POST", "/api/ciphers", cipher("2.first|b|c")).ok();
     assert_eq!(relay.next().1["type"], 1);
+    // as many as fit well into pause
+    let began = Instant::now();
     for i in 0..100 {
         browser.call("POST", "/api/ciphers", cipher(&format!("2.{i}|b|c"))).ok();
+        if i > 1 && began.elapsed() > Duration::from_secs(2) {
+            break;
+        }
     }
     let rev = browser.get("/api/accounts/revision-date").as_u64().unwrap();
     let (_, body) = relay.next();
     assert!(start.elapsed() > Duration::from_secs(4));
-    // look at everything, as of the last change
+    // 5 = look at everything
     assert_eq!((&body["type"], &body["identifier"]), (&json!(5), &json!(device_id(1))));
     let date = body["payload"]["date"].as_str().unwrap().to_owned();
     assert_eq!(
@@ -225,7 +242,6 @@ fn a_burst_becomes_two_calls() {
             .unwrap(),
         "{rev}"
     );
-    std::thread::sleep(Duration::from_secs(5));
     relay.quiet();
 }
 
@@ -233,17 +249,19 @@ fn a_burst_becomes_two_calls() {
 fn a_relay_that_is_away_costs_nothing_and_loses_nothing_that_matters() {
     for mood in [Mood::Hangs, Mood::Refuses(503)] {
         let (relay, s, key) = start(mood);
+        let s = s.may_say(&["phone push does not work now"]);
         let mut browser = App::login(&s, &key, 1);
         let mut phone = App::login_as(&s, &key, 2, "0");
-        let start = Instant::now();
         register(&mut phone, "google's address").ok();
-        for i in 0..200 {
+        // one that waited for relay would take five seconds or more
+        let slowest = (0..200).map(|i| {
+            let start = Instant::now();
             browser.call("POST", "/api/ciphers", cipher(&format!("2.{i}|b|c"))).ok();
-        }
-        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+            start.elapsed()
+        });
+        assert!(slowest.max() < Some(Duration::from_secs(5)));
         relay.becomes(Mood::Fine);
-        // back again, it is told where the phone is, then once that there is news
-        let calls: Vec<_> = std::iter::from_fn(|| relay.calls.recv_timeout(Duration::from_secs(35)).ok())
+        let calls: Vec<_> = std::iter::repeat_with(|| relay.take())
             .filter(|(path, ..)| path != "/connect/token")
             .take(2)
             .collect();
@@ -256,16 +274,16 @@ fn a_relay_that_is_away_costs_nothing_and_loses_nothing_that_matters() {
 #[test]
 fn a_token_that_no_longer_counts_is_replaced() {
     let (relay, s, key) = start(Mood::Fine);
+    let s = s.may_say(&["phone push does not work now"]);
     relay.asked_for_a_token();
     let mut phone = App::login_as(&s, &key, 2, "0");
     relay.becomes(Mood::Refuses(401));
     register(&mut phone, "address").ok();
-    let take = || relay.calls.recv_timeout(Duration::from_secs(20)).unwrap();
-    assert_eq!(take().1, "Bearer token1");
+    assert_eq!(relay.take().1, "Bearer token1");
     relay.asked_for_a_token();
-    assert_eq!(take().1, "Bearer token2");
+    assert_eq!(relay.take().1, "Bearer token2");
     relay.becomes(Mood::Fine);
-    let (path, by, _) = take();
+    let (path, by, _) = relay.take();
     assert_eq!((&*path, by.starts_with("Bearer token")), ("/push/register", true));
 }
 

@@ -44,6 +44,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 
 - PostgreSQL 18 or later, nothing else. `nuthatch_log` = users, row = `(owner, version, body)`, versions one apart. First row = whole user, each later one = changes of one save. Layout in `engine.rs`, records in `wire.rs`. SQL only in `db.rs` (saves), `reader.rs` (reads, folds), `parts.rs` (attachments).
 - Rows = truth, memory = copies. User may leave memory any time between saves, comes in only through `engine::open`. Missing copy changes speed, never answer: proved for core. Rest of server = `tests/memory.rs`: same requests to two servers, one of which drops half of its users after every turn (`NUTHATCH_TEST_FORGETFUL=1`, debug build only). CI runs every server test that way too. Lists in answers have no order: page and apps sort.
+- Reader reads only who is not in memory: checked right before each read, and only finished read brings users in. So nobody writes rows while they are read. Same user can be wanted under several names (`Who`).
 - Never hold index over all users. Address and sign-in request lead to user through database (`Who`); indexes cover users in memory only.
 - Permanent, add but never change: record tags and field order (`wire::fields`), first byte of item, `Head` and `Entry` layout, `PART`, `KNOWN` order (`vault.rs`), public key first byte (`webauthn.rs`), field names of structs kept in `info`, `profile`, `keys`, `wrapped`. Other row layout = other `FORMAT`, old one stays readable.
 - Rows hold deltas, not requests: code of `decide` may change, meaning of old delta may not.
@@ -100,6 +101,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - 403 to signed-in app signs it out. Use only on page's own calls.
 - App syncs once SignalR handshake is answered. Device signing in: answer 3 seconds after its last sync. Sooner = two syncs meet, extension 2026.11 shows empty list. Later = sync takes back what user just saved. Any other device: answer at once.
 - Push carries item's revision, never clock: apps skip news no newer than own copy.
+- Input: take all that standard allows, and some drift: longer, padded, other case. Refuse only what no honest client sends, such as NUL, which PostgreSQL text cannot hold: 4xx, never 500, and honest requests pay nothing for check. Output: exactly as standard says.
 
 ## 6. Request costs little more than its system calls
 
@@ -129,6 +131,10 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - Incoming = plain HTTP/1.1. TLS, client certificates = proxy's work, never trust what proxy checked. Proofs hold without it.
 - First check problem exists, then simplest design. Prefer deleting to adding. One implementation per concern. Abstraction only for second real use.
 - Files small, single-purpose.
+- Test waits for event, never for time: slow machine must not fail it. `eventually`, `hears`, `heard`, `says` wait; `LATE` is one limit for all, only hang reaches it. Rule about time = `pass` moves server's clock (file in `NUTHATCH_TEST_CLOCK`, debug builds only), once just before its end, once just after.
+- Server line that no test expects fails that test. Test makes trouble = it names line with `may_say`.
+- `tests/answers/session.txt` = every route, whole answer, what other devices hear. New route or field = new lines there: `ANSWERS=write cargo test --test answers`, then read diff as app would.
+- New assertion: put defect in, see test fail, then keep it.
 - Dependencies latest stable. Official actions pinned to `v{major}`. Other CI downloads pinned by version and SHA-256.
 - Icons = redirect to icon server (`icon.rs`): app fetches, server does not. Private names, and names next to vault's own, never leave: globe.
 - Only outbound requests = phone push to Bitwarden's relay, off unless ID and key are set. Relay gets ids, times, kind of change, phone's address: nothing more, ever. It keeps addresses, server does not. Be polite to it: one call per user and 5 seconds, back off up to an hour. Phone registers once a day (iOS) or a week (Android): refuse address when push is off, or turning it on later does nothing for a week.
