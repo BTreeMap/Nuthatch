@@ -110,4 +110,4 @@ The proofs rely on Verus, the Rust compiler and standard library, [AWS-LC](https
 
 The red-breasted nuthatch, *Sitta canadensis*, stores seeds under bark and puts resin around the entrance of its nest to keep other animals out.
 
-Not affiliated with Bitwarden, Inc. MIT licensed. The account page includes [Bitwarden's SDK](https://github.com/bitwarden/sdk-internal), which is GPL-3.0. Nuthatch has three siblings: [Lynx](https://github.com/BTreeMap/Lynx) shortens links, [Serval](https://github.com/BTreeMap/Serval) serves text from stable URLs, and [Eider](https://github.com/BTreeMap/Eider) keeps a list of your DuckDuckGo aliases.
+Not affiliated with Bitwarden, Inc. MIT licensed. The account page includes [Bitwarden's SDK](https://github.com/bitwarden/sdk-internal), which is GPL-3.0.
