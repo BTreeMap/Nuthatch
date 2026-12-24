@@ -1,0 +1,15 @@
+[package]
+name = "nuthatch-http"
+description = "HTTP/1.1 and WebSocket messages for a server that owns its sockets."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+httparse = "1"
+memchr = "2"
+
+[lints.rust]
+unsafe_code = "forbid"

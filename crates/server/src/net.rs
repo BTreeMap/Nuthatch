@@ -13,7 +13,7 @@ mod saves;
 use crate::api::{self, Next};
 use crate::app::{App, Refusal, Shown, UNREADABLE};
 use crate::file;
-use crate::http::{MAX_OPEN_BODY, Parsed, Reply, parse};
+use crate::http::{MAX_OPEN_BODY, Manner, Parsed, Reply, parse};
 use crate::hub::{self, Push, Seat, Socket, Topic};
 use crate::memory::{self, BODY};
 use crate::page;
@@ -21,7 +21,7 @@ use crate::parts::{CHUNK, Done, Name, Ticket};
 use crate::pg::Target;
 use crate::reader::Who;
 use crate::store::Store;
-use crate::transfer::{Download, Manner, Step, Transfer, Upload};
+use crate::transfer::{Download, Step, Transfer, Upload};
 use anyhow::{Context, Result};
 use conn::{Conn, EMPTY, READ};
 use copies::{Folding, Wanted};
@@ -347,8 +347,8 @@ impl Loop {
         };
         if let Some(socket) = &mut conn.socket {
             match hub::receive(socket, &mut conn.input, &mut conn.output) {
-                Ok(n) => drop(conn.input.drain(..n)),
-                Err(()) => conn.last = true,
+                Some(n) => drop(conn.input.drain(..n)),
+                None => conn.last = true,
             }
             if socket.waits() && !self.asking.contains(&i) {
                 self.asking.push(i);
@@ -372,7 +372,7 @@ impl Loop {
             match parse(&conn.input[used..], most) {
                 Parsed::Whole(r, n) => {
                     let manner = Manner { origin: api::cors(r.headers.origin), close: r.close };
-                    let mut re = Reply::new(&mut conn.output, manner.origin, manner.close);
+                    let mut re = Reply::new(&mut conn.output, manner);
                     if !page::serve(&r, &mut re) {
                         let next = api::route(&mut self.app, &r, &mut re);
                         need = self.app.need().filter(|_| !tired);
@@ -383,7 +383,7 @@ impl Loop {
                         match next {
                             Next::Done => {}
                             Next::Socket(seat) => {
-                                page::upgrade(&mut re, &hub::accept(r.headers.socket_key));
+                                hub::upgrade(re.out, r.headers.socket_key);
                                 conn.socket = Some(Socket::new(seat));
                                 conn.pinged = self.time;
                             }
@@ -410,7 +410,7 @@ impl Loop {
                     let purpose = match sent {
                         // not signed in: need not send it at all
                         Err(refusal) if refusal.0 == 401 => {
-                            Reply::new(&mut conn.output, None, true).error(refusal.0, refusal.1);
+                            Reply::new(&mut conn.output, Manner::LAST).error(refusal.0, refusal.1);
                             conn.last = true;
                             Err(refusal)
                         }
@@ -442,9 +442,8 @@ impl Loop {
                         if let Err(refusal) = sender.and_then(|()| self.app.allow(total + more)) {
                             need = self.app.need().filter(|_| !tired);
                             if need.is_none() {
-                                Reply::new(&mut conn.output, None, true).error(refusal.0, refusal.1);
-                                let manner = Manner { origin: None, close: true };
-                                conn.wait_for(self.app.shown(), from, manner, self.time);
+                                Reply::new(&mut conn.output, Manner::LAST).error(refusal.0, refusal.1);
+                                conn.wait_for(self.app.shown(), from, Manner::LAST, self.time);
                                 conn.last = true;
                             }
                             break;
@@ -468,7 +467,7 @@ impl Loop {
                         413 => "This request is too large.",
                         _ => UNREADABLE.1,
                     };
-                    Reply::new(&mut conn.output, None, true).error(status, why);
+                    Reply::new(&mut conn.output, Manner::LAST).error(status, why);
                     conn.last = true;
                 }
             }
@@ -529,7 +528,7 @@ impl Loop {
         }
         let Some(Transfer::Up(up)) = conn.transfer.take().map(|t| *t) else { return false };
         let from = conn.output.len();
-        let mut re = Reply::new(&mut conn.output, up.manner.origin, up.manner.close);
+        let mut re = Reply::new(&mut conn.output, up.manner);
         match &result {
             Ok(()) => re.empty(),
             Err(Refusal(status, message)) => re.error(*status, message),

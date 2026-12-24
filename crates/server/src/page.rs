@@ -90,13 +90,3 @@ pub fn serve(r: &Request, re: &mut Reply) -> bool {
     );
     true
 }
-
-pub fn upgrade(re: &mut Reply, accept: &str) {
-    for part in [
-        "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: upgrade\r\nsec-websocket-accept: ",
-        accept,
-        "\r\n\r\n",
-    ] {
-        re.out.extend_from_slice(part.as_bytes());
-    }
-}

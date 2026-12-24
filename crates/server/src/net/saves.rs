@@ -2,7 +2,7 @@ use super::conn::Conn;
 use super::{DATABASE, Loop, OPENED, PARTS, READER};
 use crate::app::{Need, Refusal, Shown};
 use crate::db::Done;
-use crate::http::Reply;
+use crate::http::{Manner, Reply};
 use crate::hub::{Push, Topic};
 use crate::pg::Pg;
 use crate::reader::Who;
@@ -95,7 +95,8 @@ impl Loop {
         conn.output.truncate(hold.from);
         // what was to follow answer does not
         conn.last |= conn.socket.is_some() || conn.transfer.is_some();
-        Reply::new(&mut conn.output, hold.manner.origin, conn.last).error(status, message);
+        let manner = Manner { close: conn.last, ..hold.manner };
+        Reply::new(&mut conn.output, manner).error(status, message);
         self.ready.push(i);
     }
 

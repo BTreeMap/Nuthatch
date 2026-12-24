@@ -1,11 +1,11 @@
 //! One file through one connection, chunk by chunk: neither side makes server hold more than two.
 
 use crate::app::{Refusal, UNREADABLE};
-use crate::form::Form;
-use crate::http::Reply;
+use crate::http::{Manner, Reply};
 use crate::parts::{CHUNK, Name, PART};
 use bytes::Bytes;
 use nuthatch_core::state::Claims;
+use nuthatch_http::multipart::Form;
 
 /// Two chunks here, two on their way to or from PostgreSQL.
 pub const ROOM: usize = 4 * CHUNK;
@@ -13,12 +13,6 @@ pub const ROOM: usize = 4 * CHUNK;
 pub enum Transfer {
     Up(Upload),
     Down(Download),
-}
-
-#[derive(Clone, Copy)]
-pub struct Manner {
-    pub origin: Option<&'static str>,
-    pub close: bool,
 }
 
 const UNSAVED: Refusal = Refusal(500, "The server could not save this file. Try again.");
@@ -53,7 +47,7 @@ pub enum Step {
 impl Upload {
     pub fn new(purpose: Purpose, manner: Manner, length: usize) -> Upload {
         let name = purpose.as_ref().ok().map(|(_, _, name)| *name);
-        let (form, chunk) = (Form::new(), Vec::new());
+        let (form, chunk) = (Form::default(), Vec::new());
         Upload { purpose, name, manner, form, left: length, chunk, size: 0, writing: false }
     }
 
@@ -126,7 +120,7 @@ impl Download {
         let parts = parts.unwrap_or_default();
         let whole = parts.iter().map(Bytes::len).sum::<usize>() == CHUNK.min(self.size - self.given);
         if self.given == 0 {
-            let mut re = Reply::new(out, self.manner.origin, self.manner.close);
+            let mut re = Reply::new(out, self.manner);
             if !whole {
                 re.error(MISSING.0, MISSING.1);
                 return Ok(true);

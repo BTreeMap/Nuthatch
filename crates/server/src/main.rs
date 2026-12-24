@@ -3,7 +3,6 @@ mod api;
 mod app;
 mod db;
 mod file;
-mod form;
 mod http;
 mod hub;
 mod icon;
