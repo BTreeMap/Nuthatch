@@ -163,7 +163,7 @@ fn contents_go_with_what_they_belong_to() {
     app.call("DELETE", "/api/ciphers", json!({"ids": [two]})).ok();
     eventually(|| s.parts() == 3);
     assert_eq!(app.sync()["ciphers"].as_array().unwrap().len(), 1);
-    app.call("DELETE", "/api/accounts", Value::Null).ok();
+    app.call("DELETE", &format!("/api/ciphers/{three}"), Value::Null).ok();
     eventually(|| s.parts() == 0);
 }
 
@@ -188,10 +188,10 @@ fn files_survive_a_kill_and_leftovers_do_not() {
     eventually(|| s.parts() == whole + 32);
     s.kill();
     // as if server stopped between dropping file and deleting contents
-    s.sql("INSERT INTO nuthatch_file VALUES (uuidv4(), uuidv4(), 0, 'x')");
+    s.sql("INSERT INTO nuthatch_file SELECT owner, uuidv4(), 0, 'x' FROM nuthatch_address");
     s.boot();
     app.reconnect(&s);
-    eventually(|| s.parts() == whole + 32);
+    assert_eq!(s.parts(), whole + 33);
     eventually(|| {
         app.sync();
         s.parts() == whole

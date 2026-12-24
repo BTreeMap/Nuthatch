@@ -84,6 +84,7 @@ fn a_passkey_response_works_once_and_only_as_made() {
     let s = Server::start();
     let mut key = join(&s, "a@example.org");
     let mut http = Http::new(s.port);
+    let from = |key: &Passkey, o: &Value, origin: &str| login_body_at(key, o, &device_id(1), "2", origin);
     let options =
         |http: &mut Http| http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").json();
     let send = |http: &mut Http, body: &[u8]| http.call("POST", "/identity/connect/token", &[], body).status;
@@ -98,9 +99,9 @@ fn a_passkey_response_works_once_and_only_as_made() {
     key.flags = 1;
     assert_eq!(send(&mut http, &login_body(&key, &o, &device_id(1), "2")), 400, "user not verified");
     key.flags = 5;
-    key.origin = "https://evil.example.org".into();
-    assert_eq!(send(&mut http, &login_body(&key, &o, &device_id(1), "2")), 400, "another site");
-    key.origin = "chrome-extension://nngceckbapebfimnlniiiahkandclblb".into();
+    for origin in ["https://evil.example.org", "https://x.vault.example.org", "chrome-extension://aaaa"] {
+        assert_eq!(send(&mut http, &from(&key, &o, origin)), 400, "{origin}");
+    }
     let mut o2 = o.clone();
     o2["options"]["rpId"] = json!("example.org");
     assert_eq!(send(&mut http, &login_body(&key, &o2, &device_id(1), "2")), 400, "another rp id");
@@ -111,6 +112,9 @@ fn a_passkey_response_works_once_and_only_as_made() {
     o2["options"]["challenge"] = json!("AAAA");
     assert_eq!(send(&mut http, &login_body(&key, &o2, &device_id(1), "2")), 400, "not our challenge");
     assert_eq!(send(&mut http, &login_body(&key, &o, &device_id(1), "2")), 200, "the extension");
+    let o = options(&mut http);
+    let body = from(&key, &o, ORIGIN);
+    assert_eq!((send(&mut http, &body), send(&mut http, &body)), (200, 400), "the account page, once");
 }
 
 #[test]
@@ -221,7 +225,7 @@ fn a_long_address_is_one() {
 fn passkeys_have_ids_of_any_length() {
     let s = Server::start();
     let first = join(&s, "a@example.org");
-    let mut app = App::login(&s, &first, 1);
+    let mut app = App::page(&s, &first);
     for length in [8, 16, 1023, 2000] {
         let mut key = Passkey::new(first.user.clone());
         key.id = (0..length).map(|i| (i ^ length) as u8).collect();
@@ -230,7 +234,7 @@ fn passkeys_have_ids_of_any_length() {
 
         let mut http = Http::new(s.port);
         let options = http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json();
-        let mut said = key.assert(&options["options"]);
+        let mut said = key.assert_at(&options["options"], EXTENSION);
         let pad = |text: &Value| {
             let text = text.as_str().unwrap().to_owned();
             json!(format!("{text}{}", "=".repeat((4 - text.len() % 4) % 4)))
@@ -318,13 +322,6 @@ fn another_device_joins_by_approval() {
     let mut phone = App::from(phone, login, 2);
     assert_eq!(phone.sync()["profile"]["email"], "a@example.org");
     assert_eq!(laptop.get("/api/devices")["data"].as_array().unwrap().len(), 2);
-
-    // approved by another device: no passkey
-    let refused = phone.call("DELETE", "/api/accounts", Value::Null);
-    assert_eq!(
-        (refused.status, &*refused.message()),
-        (400, "You can delete your account only on the account page.")
-    );
 }
 
 #[test]
@@ -639,49 +636,88 @@ fn a_socket_ends_with_a_frame_no_app_sends() {
 }
 
 #[test]
-fn second_passkey_and_removal() {
+fn only_the_account_page_changes_passkeys() {
     let s = Server::start();
     let key = join(&s, "a@example.org");
-    let mut app = App::login(&s, &key, 1);
-    let first = app.get("/api/webauthn")["data"][0]["id"].as_str().unwrap().to_owned();
-    assert_eq!(
-        app.call("DELETE", &format!("/api/webauthn/{first}"), Value::Null).status,
-        400,
-        "the only one"
-    );
+    let (mut page, mut app) = (App::page(&s, &key), App::login(&s, &key, 1));
+    let first = page.get("/api/webauthn")["data"][0]["id"].as_str().unwrap().to_owned();
+    let first = format!("/api/webauthn/{first}");
+    assert_eq!(page.call("DELETE", &first, Value::Null).status, 400, "the only one");
 
-    let options = app.call("POST", "/api/webauthn/options", Value::Null).ok().json();
-    assert_eq!(options["options"]["excludeCredentials"].as_array().unwrap().len(), 1);
+    let options = page.call("POST", "/api/webauthn/options", Value::Null).ok().json()["options"].clone();
+    assert_eq!(options["excludeCredentials"].as_array().unwrap().len(), 1);
     let spare = Passkey::new(key.user.clone());
-    app.call("POST", "/api/webauthn", new_passkey(&spare, &options["options"])).ok();
+    let new = new_passkey(&spare, &options);
+    let mut elsewhere = new.clone();
+    elsewhere["registration"] = spare.register_at(&options, EXTENSION);
+    assert_eq!(page.call("POST", "/api/webauthn", elsewhere).status, 400, "made in the extension");
+    assert_eq!(
+        app.call("POST", "/api/webauthn", new.clone()).status,
+        403,
+        "a passkey opened this app just now"
+    );
+    page.call("POST", "/api/webauthn", new).ok();
+
     let mut other = App::login(&s, &spare, 2);
-
-    // renewed token: no passkey behind it
-    let body =
-        form(&[("grant_type", "refresh_token"), ("refresh_token", &other.refresh), ("client_id", "browser")]);
-    let renewed = other.http.call("POST", "/identity/connect/token", &[], &body).ok().json();
-    other.token = renewed["access_token"].as_str().unwrap().into();
-    other.sync();
-    assert_eq!(other.call("DELETE", &format!("/api/webauthn/{first}"), Value::Null).status, 403);
-
-    app.call("DELETE", &format!("/api/webauthn/{first}"), Value::Null).ok();
-    assert_eq!(app.call("GET", "/api/sync", Value::Null).status, 401, "every session ends");
-    assert_eq!(other.call("GET", "/api/sync", Value::Null).status, 401);
-    assert_eq!(other.http.call("POST", "/identity/connect/token", &[], &body).status, 401);
-    App::login(&s, &spare, 3).sync();
+    assert_eq!(app.call("DELETE", &first, Value::Null).status, 403);
+    page.call("DELETE", &first, Value::Null).ok();
+    // sessions go on, passkey opens no more
+    for open in [&mut page, &mut app, &mut other] {
+        open.sync();
+    }
+    let refresh = form(&[("grant_type", "refresh_token"), ("refresh_token", &app.refresh)]);
+    app.http.call("POST", "/identity/connect/token", &[], &refresh).ok();
+    let options = |http: &mut Http| {
+        http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json()
+    };
+    for origin in [ORIGIN, EXTENSION] {
+        let body = login_body_at(&key, &options(&mut app.http), &device_id(3), "2", origin);
+        assert_eq!(app.http.call("POST", "/identity/connect/token", &[], &body).status, 400, "{origin}");
+    }
 }
 
 #[test]
-fn signing_a_device_out_and_leaving() {
+fn the_account_page_is_no_device() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    let mut pages = [0; 3].map(|_| App::page(&s, &key));
+    let about = &pages[0].login;
+    assert_eq!(
+        (&about["expires_in"], about["UserDecryptionOptions"]["WebAuthnPrfOption"].is_object()),
+        (&json!(900), true)
+    );
+    for page in &mut pages {
+        let devices = page.get("/api/devices")["data"].clone();
+        assert_eq!((devices.as_array().unwrap().len(), &devices[0]["identifier"]), (1, &json!(device_id(1))));
+        assert_eq!(page.sync()["profile"]["email"], "a@example.org");
+    }
+    // its token opens no socket, which would outlive it
+    let hub = format!("/notifications/hub?access_token={}", pages[0].token);
+    let upgrade = [("upgrade", "websocket"), ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")];
+    assert_eq!(Http::new(s.port).call("GET", &hub, &upgrade, b"").status, 404);
+    // page signs app out, not itself
+    pages[1].call("DELETE", &format!("/api/devices/{}", device_id(1)), Value::Null).ok();
+    assert_eq!(app.call("GET", "/api/sync", Value::Null).status, 401);
+    pages[1].sync();
+}
+
+#[test]
+fn a_device_signed_out_is_out_and_an_account_stays() {
     let s = Server::start();
     let key = join(&s, "a@example.org");
     let (mut a, mut b) = (App::login(&s, &key, 1), App::login(&s, &key, 2));
     let b_id = b.device.clone();
     a.call("POST", &format!("/api/devices/{b_id}/deactivate"), Value::Null).ok();
     assert_eq!(b.call("GET", "/api/sync", Value::Null).status, 401);
-    a.call("DELETE", "/api/accounts", Value::Null).ok();
-    assert_eq!(a.call("GET", "/api/sync", Value::Null).status, 401);
-    join(&s, "a@example.org");
+    for session in [&mut a, &mut App::page(&s, &key)] {
+        let refused = session.call("DELETE", "/api/accounts", Value::Null);
+        assert_eq!(
+            (refused.status, &*refused.message()),
+            (400, "This server does not support deleting accounts.")
+        );
+        session.sync();
+    }
 }
 
 #[test]

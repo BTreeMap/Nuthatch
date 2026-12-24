@@ -22,7 +22,7 @@ interface Token extends api.Tokens {
 }
 
 let state: State = {};
-let held: { user: User; vaultKey: string; opener: Opener; passkey: ArrayBuffer; touched: number } | undefined;
+let held: { user: User; vaultKey: string; opener: Opener; passkey?: ArrayBuffer; touched: number } | undefined;
 const screens = new Set<() => void>();
 
 export const get = () => state;
@@ -41,9 +41,6 @@ const mine = () => {
 };
 
 export const opener = () => mine().opener;
-
-// Page is a device of account while open.
-export const DEVICE = crypto.randomUUID();
 
 let sdk: Promise<keys.Sdk> | undefined;
 // At page load: here before passkey is asked for.
@@ -64,11 +61,7 @@ function userIn(token: string): User {
 async function enter({ key, answer }: passkey.Touched): Promise<void> {
     const form = new URLSearchParams({
         grant_type: "webauthn",
-        scope: "api offline_access",
         client_id: "web",
-        deviceType: "9",
-        deviceIdentifier: DEVICE,
-        deviceName: "This page",
         deviceResponse: JSON.stringify(answer),
     });
     const token = await write<Token>("POST", "identity/connect/token", form);
@@ -80,7 +73,7 @@ async function enter({ key, answer }: passkey.Touched): Promise<void> {
     const vaultKey = keys.unwrap(s, option, key);
     const opener = held?.opener ?? new Opener(s, vaultKey, await keys.unlock(s, user, vaultKey, token.AccountKeys));
     held = { user, vaultKey, opener, passkey: unb64(option.CredentialId).buffer, touched: Date.now() };
-    api.begin(token, () => forget("Your session has ended. Sign in again."));
+    api.begin(token, () => signOut("Your session has ended. Sign in again."));
     if (!state.user) become({ user });
 }
 
@@ -95,17 +88,13 @@ export async function recently(): Promise<void> {
     if (Date.now() - touched > 100_000) await enter(await passkey.touch(await options(), id));
 }
 
-function forget(why?: string): void {
+// Server keeps no session of page: nothing to tell it.
+export function signOut(why?: string): void {
     held?.opener.close();
     held = undefined;
     api.end();
     forgetAll();
     become({ why });
-}
-
-export function signOut(why?: string): void {
-    if (held) api.leave(`api/devices/${DEVICE}`);
-    forget(why);
 }
 
 // Also if browser brings page back.
@@ -141,19 +130,14 @@ export async function addPasskey(name: string, onSecond: () => void): Promise<vo
 export async function removePasskey(id: string): Promise<void> {
     await recently();
     await write("DELETE", `api/webauthn/${id}`);
-    forget("The passkey is removed, and all your devices are signed out.");
+    // may be the one that signed in: next prompt takes any
+    if (held) held.passkey = undefined;
 }
 
 // Lets device in by sealing vault key to it, or turns it away.
 export async function answer(request: { id: string; publicKey: string }, approve: boolean): Promise<void> {
     const key = approve ? keys.sealTo(await loadSdk(), request.publicKey, mine().vaultKey) : "";
-    await write("PUT", `api/auth-requests/${request.id}`, { deviceIdentifier: DEVICE, key, requestApproved: approve });
-}
-
-export async function deleteAccount(): Promise<void> {
-    await recently();
-    await write("DELETE", "api/accounts");
-    forget("Your account is deleted.");
+    await write("PUT", `api/auth-requests/${request.id}`, { key, requestApproved: approve });
 }
 
 export function explain(e: unknown): string {

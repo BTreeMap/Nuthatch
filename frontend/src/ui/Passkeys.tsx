@@ -20,8 +20,12 @@ export function Passkeys() {
     const [adding, setAdding] = useState(false);
 
     const remove = async ({ id, name }: Passkey) => {
-        const ask = { tile: <Tile id={id} icon={KeyRound} large />, title: `Remove ${name}?`, body: "This also signs out all your devices.", action: "Remove", danger: true };
-        if (await confirm(ask)) void run(() => removePasskey(id));
+        const ask = { tile: <Tile id={id} icon={KeyRound} large />, title: `Remove ${name}?`, body: "This passkey will no longer unlock your vault.", action: "Remove", danger: true };
+        if (await confirm(ask))
+            void run(async () => {
+                await removePasskey(id);
+                await again(PASSKEYS).catch(() => {});
+            });
     };
     return (
         <section className="group">

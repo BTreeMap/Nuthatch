@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 pub mod pg;
 
 pub const ORIGIN: &str = "https://vault.example.org";
+/// as Chrome names it
+pub const EXTENSION: &str = "chrome-extension://nngceckbapebfimnlniiiahkandclblb";
 pub const SECRET: &str = "a secret for tests only, 32 characters or more";
 
 /// Longer than anything takes on busy machine: only what never comes takes this long.
@@ -570,27 +572,27 @@ pub struct Passkey {
     pub id: Vec<u8>,
     pub user: Vec<u8>,
     pub flags: u8,
-    pub origin: String,
 }
 
 impl Passkey {
     pub fn new(user: Vec<u8>) -> Passkey {
         let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_ASN1_SIGNING).unwrap();
         let id = digest(&SHA256, key.public_key().as_ref()).as_ref()[..20].to_vec();
-        Passkey { key, id, user, flags: 5, origin: ORIGIN.into() }
+        Passkey { key, id, user, flags: 5 }
     }
 
     fn auth(&self, rp: &str, flags: u8) -> Vec<u8> {
         [digest(&SHA256, rp.as_bytes()).as_ref(), &[flags, 0, 0, 0, 0]].concat()
     }
 
-    fn client(&self, kind: &str, challenge: &str) -> Vec<u8> {
-        json!({"type": kind, "challenge": challenge, "origin": self.origin, "crossOrigin": false})
+    fn client(kind: &str, challenge: &str, origin: &str) -> Vec<u8> {
+        json!({"type": kind, "challenge": challenge, "origin": origin, "crossOrigin": false})
             .to_string()
             .into()
     }
 
-    pub fn register(&self, options: &Value) -> Value {
+    /// `origin`: where browser says this is
+    pub fn register_at(&self, options: &Value, origin: &str) -> Value {
         let mut auth = self.auth(options["rp"]["id"].as_str().unwrap(), self.flags | 64);
         auth.extend([0; 16]);
         auth.extend((self.id.len() as u16).to_be_bytes());
@@ -601,17 +603,17 @@ impl Passkey {
         .unwrap();
         json!({
             "authenticatorData": B64.encode(auth),
-            "clientDataJSON": B64.encode(self.client("webauthn.create", options["challenge"].as_str().unwrap())),
+            "clientDataJSON": B64.encode(Self::client("webauthn.create", options["challenge"].as_str().unwrap(), origin)),
             "publicKey": B64.encode(spki.as_ref()),
             "publicKeyAlgorithm": -7,
         })
     }
 
-    pub fn assert(&self, options: &Value) -> Value {
+    pub fn assert_at(&self, options: &Value, origin: &str) -> Value {
         // challenge must be newer than last one answered
         std::thread::sleep(std::time::Duration::from_millis(2));
         let auth = self.auth(options["rpId"].as_str().unwrap(), self.flags);
-        let client = self.client("webauthn.get", options["challenge"].as_str().unwrap());
+        let client = Self::client("webauthn.get", options["challenge"].as_str().unwrap(), origin);
         let signed = [&auth, digest(&SHA256, &client).as_ref()].concat();
         let signature = self.key.sign(&SystemRandom::new(), &signed).unwrap();
         json!({
@@ -643,7 +645,7 @@ fn merge(mut a: Value, b: Value) -> Value {
 }
 
 pub fn new_passkey(key: &Passkey, options: &Value) -> Value {
-    merge(json!({"registration": key.register(options), "name": "Key"}), wrapped())
+    merge(json!({"registration": key.register_at(options, ORIGIN), "name": "Key"}), wrapped())
 }
 
 pub fn account_keys() -> Value {
@@ -686,6 +688,10 @@ pub fn join(s: &Server, email: &str) -> Passkey {
 }
 
 pub fn login_body(key: &Passkey, options: &Value, device: &str, kind: &str) -> Vec<u8> {
+    login_body_at(key, options, device, kind, EXTENSION)
+}
+
+pub fn login_body_at(key: &Passkey, options: &Value, device: &str, kind: &str, origin: &str) -> Vec<u8> {
     form(&[
         ("grant_type", "webauthn"),
         ("scope", "api offline_access"),
@@ -694,7 +700,7 @@ pub fn login_body(key: &Passkey, options: &Value, device: &str, kind: &str) -> V
         ("deviceIdentifier", device),
         ("deviceName", "chrome"),
         ("token", options["token"].as_str().unwrap()),
-        ("deviceResponse", &key.assert(&options["options"]).to_string()),
+        ("deviceResponse", &key.assert_at(&options["options"], origin).to_string()),
     ])
 }
 
@@ -710,6 +716,23 @@ impl App {
         let body = login_body(key, &options, &device_id(n), kind);
         let login = http.call("POST", "/identity/connect/token", &[], &body).ok().json();
         App::from(http, login, n)
+    }
+
+    /// Account page.
+    pub fn page(s: &Server, key: &Passkey) -> App {
+        let mut http = Http::new(s.port);
+        let options = http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json();
+        let answer = key.assert_at(&options["options"], ORIGIN).to_string();
+        let body = form(&[("grant_type", "webauthn"), ("client_id", "web"), ("deviceResponse", &answer)]);
+        let login = http.call("POST", "/identity/connect/token", &[], &body).ok().json();
+        assert_eq!(login.get("refresh_token"), None);
+        App {
+            http,
+            device: String::new(),
+            token: login["access_token"].as_str().unwrap().into(),
+            refresh: String::new(),
+            login,
+        }
     }
 
     pub fn from(http: Http, login: Value, n: u32) -> App {

@@ -10,6 +10,8 @@ broadcast use vstd::map::group_map_lemmas;
 
 /// ms
 pub const TOKEN_LIFE: u64 = 3_600_000;
+/// account page: from passkey to end of session
+pub const PAGE_LIFE: u64 = 900_000;
 pub const TOUCH_LIFE: u64 = 120_000;
 /// From challenge to its answer. New passkey can take two prompts.
 pub const ANSWER_LIFE: u64 = 600_000;
@@ -63,14 +65,20 @@ pub struct User {
 
 pub type State = Map<u128, User>;
 
-/// access token's content. `strong`: when a passkey opened the session
+/// Page is no device: nothing of it is stored. `touched`: when its passkey was used
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Client {
+    App { dev: u128 },
+    Page { touched: u64 },
+}
+
+/// access token's content
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Claims {
     pub uid: u128,
-    pub dev: u128,
     pub epoch: u64,
     pub exp: u64,
-    pub strong: Option<u64>,
+    pub client: Client,
 }
 
 /// response whose signature, origin, rp id, user verification checked out
@@ -79,6 +87,8 @@ pub struct Asserted {
     pub cred: u128,
     pub public: Seq<u8>,
     pub issued: u64,
+    /// its origin is account page, not an app
+    pub page: bool,
 }
 
 #[allow(inconsistent_fields)]
@@ -99,10 +109,9 @@ pub enum Op {
     Profile { profile: Seq<u8> },
     Answer { rq: u128, key: Option<Seq<u8>> },
     AddPasskey { cred: u128, passkey: Passkey },
-    DropPasskey { cred: u128 },
+    RemovePasskey { cred: u128 },
     DropDevice { dev: u128 },
     Rekey { keys: Seq<u8>, items: Map<u128, (u64, Seq<u8>)>, wrapped: Map<u128, Seq<u8>> },
-    Leave,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -123,12 +132,17 @@ pub enum Delta {
     Put { rev: u64, id: u128, item: Item },
     Cut { rev: u64, id: u128 },
     Login { dev: u128, device: Device, cred: u128, used: u64 },
+    /// sign-in on account page
+    Touch { cred: u128, used: u64 },
     Enter { dev: u128, device: Device, rq: u128 },
     DropDevice { dev: u128 },
     AddPasskey { cred: u128, passkey: Passkey },
+    RemovePasskey { cred: u128 },
+    /// only read, never written: ends every session too
     DropPasskey { cred: u128 },
     Rekey { rev: u64, keys: Seq<u8> },
     Rewrap { cred: u128, wrapped: Seq<u8> },
+    /// only read, never written
     Leave,
     Ask { rq: u128, ask: Ask, now: u64 },
     Answer { rq: u128, key: Option<Seq<u8>> },
@@ -141,11 +155,14 @@ pub enum Change {
 }
 
 pub open spec fn live(u: User, c: Claims, now: u64) -> bool {
-    c.epoch == u.epoch && now < c.exp && u.devices.contains_key(c.dev)
+    c.epoch == u.epoch && now < c.exp && match c.client {
+        Client::App { dev } => u.devices.contains_key(dev),
+        Client::Page { .. } => true,
+    }
 }
 
 pub open spec fn fresh(c: Claims, now: u64) -> bool {
-    c.strong is Some && now <= c.strong->0 + TOUCH_LIFE
+    c.client is Page && now <= c.client->touched + TOUCH_LIFE
 }
 
 pub open spec fn tick(u: User, now: u64) -> u64 {
@@ -197,8 +214,15 @@ pub open spec fn complete(u: User, items: Map<u128, (u64, Seq<u8>)>, wrapped: Ma
     &&& forall|i: u128| #[trigger] items.contains_key(i) ==> same_second(items[i].0, u.items[i].rev)
 }
 
-pub open spec fn grant(uid: u128, dev: u128, u: User, now: u64, strong: Option<u64>) -> Resp {
-    Resp::Token(Claims { uid, dev, epoch: u.epoch, exp: (now + TOKEN_LIFE) as u64, strong })
+pub open spec fn life(client: Client) -> u64 {
+    match client {
+        Client::App { .. } => TOKEN_LIFE,
+        Client::Page { .. } => PAGE_LIFE,
+    }
+}
+
+pub open spec fn grant(uid: u128, u: User, now: u64, client: Client) -> Resp {
+    Resp::Token(Claims { uid, epoch: u.epoch, exp: (now + life(client)) as u64, client })
 }
 
 pub open spec fn decide_op(u: User, c: Claims, op: Op, now: u64) -> (Change, Resp) {
@@ -229,8 +253,8 @@ pub open spec fn decide_op(u: User, c: Claims, op: Op, now: u64) -> (Change, Res
         } else {
             deny
         },
-        Op::DropPasskey { cred } => if fresh(c, now) && u.passkeys.contains_key(cred) && u.passkeys.dom().len() > 1 {
-            (Change::One(Delta::DropPasskey { cred }), Resp::Done)
+        Op::RemovePasskey { cred } => if fresh(c, now) && u.passkeys.contains_key(cred) && u.passkeys.dom().len() > 1 {
+            (Change::One(Delta::RemovePasskey { cred }), Resp::Done)
         } else {
             deny
         },
@@ -250,11 +274,6 @@ pub open spec fn decide_op(u: User, c: Claims, op: Op, now: u64) -> (Change, Res
                 },
                 Resp::Rev(t),
             )
-        },
-        Op::Leave => if fresh(c, now) {
-            (Change::One(Delta::Leave), Resp::Done)
-        } else {
-            deny
         },
     }
 }
@@ -278,17 +297,22 @@ pub open spec fn decide(u: Option<User>, r: Req, now: u64) -> (Change, Resp) {
             } else {
                 match r {
                     Req::Join { .. } => deny,
-                    Req::Login { by, dev, device } => if good(u, by, now) {
+                    Req::Login { by, dev, device } => if !good(u, by, now) {
+                        deny
+                    } else if by.page {
                         (
-                            Change::One(Delta::Login { dev, device, cred: by.cred, used: by.issued }),
-                            grant(by.uid, dev, u, now, Some(now)),
+                            Change::One(Delta::Touch { cred: by.cred, used: by.issued }),
+                            grant(by.uid, u, now, Client::Page { touched: now }),
                         )
                     } else {
-                        deny
+                        (
+                            Change::One(Delta::Login { dev, device, cred: by.cred, used: by.issued }),
+                            grant(by.uid, u, now, Client::App { dev }),
+                        )
                     },
                     Req::Refresh { uid, dev, secret } => if u.devices.contains_key(dev) && u.devices[dev].secret
                         == secret {
-                        (Change::Keep, grant(uid, dev, u, now, None))
+                        (Change::Keep, grant(uid, u, now, Client::App { dev }))
                     } else {
                         deny
                     },
@@ -300,7 +324,7 @@ pub open spec fn decide(u: Option<User>, r: Req, now: u64) -> (Change, Resp) {
                     },
                     Req::Enter { uid, rq, code, device } => if admitted(u, rq, code, now) {
                         let dev = u.asks[rq].dev;
-                        (Change::One(Delta::Enter { dev, device, rq }), grant(uid, dev, u, now, None))
+                        (Change::One(Delta::Enter { dev, device, rq }), grant(uid, u, now, Client::App { dev }))
                     } else {
                         deny
                     },
@@ -361,11 +385,17 @@ pub open spec fn alter(u: Option<User>, d: Delta) -> Option<User> {
                     ..u
                 },
             ),
+            Delta::Touch { cred, used } => if u.passkeys.contains_key(cred) {
+                Some(User { passkeys: u.passkeys.insert(cred, Passkey { used, ..u.passkeys[cred] }), ..u })
+            } else {
+                Some(u)
+            },
             Delta::Enter { dev, device, rq } => Some(
                 User { devices: u.devices.insert(dev, device), asks: u.asks.remove(rq), ..u },
             ),
             Delta::DropDevice { dev } => Some(User { devices: u.devices.remove(dev), ..u }),
             Delta::AddPasskey { cred, passkey } => Some(User { passkeys: u.passkeys.insert(cred, passkey), ..u }),
+            Delta::RemovePasskey { cred } => Some(User { passkeys: u.passkeys.remove(cred), ..u }),
             Delta::DropPasskey { cred } => Some(ended(User { passkeys: u.passkeys.remove(cred), ..u })),
             Delta::Rekey { rev, keys } => Some(ended(User { rev, keys, ..u })),
             Delta::Rewrap { cred, wrapped } => if u.passkeys.contains_key(cred) {

@@ -95,7 +95,7 @@ refused: This sign-in request was not approved. Start again and approve it on an
 
 > nobody POST /identity/connect/token grant_type=password
 400
-refused: The server could not read this request. It may not support this version of the app.
+refused: This server does not use passwords. Log in with a passkey or with another device.
 
 > nobody GET /notifications/hub
 400
@@ -107,7 +107,7 @@ refused: The server could not find this. Sync and try again.
 
 > nobody POST /identity/connect/token grant_type=client_credentials
 400
-refused: The server could not read this request. It may not support this version of the app.
+refused: This server does not support this way to sign in.
 
 > nobody POST /identity/connect/token grant_type=refresh_token&refresh_token=x
 401
@@ -1089,7 +1089,74 @@ heard by phone: the end
 400
 refused: This is not the current code. You can find it on the account page.
 
-> browser GET /api/webauthn
+> page signs in
+200
+{
+  "AccountKeys": {
+    "publicKeyEncryptionKeyPair": {"publicKey":"cHVi","signedPublicKey":"c3Bi","wrappedPrivateKey":"7.cHJpdg=="}
+    "securityState": {"securityState":"c3Rh","securityVersion":2}
+    "signatureKeyPair": {"verifyingKey":"dmVy","wrappedSigningKey":"7.c2ln"}
+  }
+  "ForcePasswordReset": false
+  "Kdf": 0
+  "KdfIterations": 600000
+  "KdfMemory": null
+  "KdfParallelism": null
+  "MasterPasswordPolicy": null
+  "PrivateKey": "7.cHJpdg=="
+  "ResetMasterPassword": false
+  "UserDecryptionOptions": {
+    "HasMasterPassword": false
+    "Object": "userDecryptionOptions"
+    "TrustedDeviceOption": {
+      "EncryptedPrivateKey": null
+      "EncryptedUserKey": null
+      "HasAdminApproval": false
+      "HasLoginApprovingDevice": true
+      "HasManageResetPasswordPermission": false
+      "IsTdeOffboarding": false
+    }
+    "UserKeyId": "a1b2"
+    "WebAuthnPrfOption": {
+      "CredentialId": "random"
+      "EncryptedPrivateKey": "2.cHJp|a|b"
+      "EncryptedUserKey": "4.dXNlcg=="
+      "Transports": []
+    }
+  }
+  "access_token": {
+    "head": {"alg":"BLAKE3","typ":"JWT"}
+    "lasts": 900
+    "says": {
+      "amr": ["Application"]
+      "client_id": "web"
+      "email": "a@example.org"
+      "email_verified": true
+      "iss": "https://vault.example.org"
+      "name": "Joe"
+      "premium": true
+      "scope": ["api","offline_access"]
+      "sub": "id-1"
+    }
+  }
+  "expires_in": 900
+  "scope": "api offline_access"
+  "token_type": "Bearer"
+  "unofficialServer": true
+}
+
+> page GET /api/devices
+200
+{
+  "continuationToken": null
+  "data": [
+    {"id":"00000000-0000-4000-8000-000000000001","object":"device"}
+    {"id":"00000000-0000-4000-8000-000000000003","object":"device"}
+  ]
+  "object": "list"
+}
+
+> page GET /api/webauthn
 200
 {
   "continuationToken": null
@@ -1107,7 +1174,7 @@ refused: This is not the current code. You can find it on the account page.
   "object": "list"
 }
 
-> browser POST /api/webauthn/options
+> page POST /api/webauthn/options
 200
 {
   "options": {
@@ -1122,11 +1189,11 @@ refused: This is not the current code. You can find it on the account page.
   }
 }
 
-> browser makes a second passkey
+> page makes a second passkey
 200
 heard by browser, desktop: [1,{},null,"ReceiveMessage",[{"ContextId":null,"Payload":{"Date":"a date","UserId":"id-1"},"Type":5,"UserId":"id-1"}]]
 
-> browser GET /api/webauthn
+> page GET /api/webauthn
 200
 {
   "continuationToken": null
@@ -1149,7 +1216,7 @@ heard by browser, desktop: [1,{},null,"ReceiveMessage",[{"ContextId":null,"Paylo
 403
 access-control-allow-credentials: true
 access-control-allow-origin: bw-desktop-file://bundle
-refused: Sign in with your passkey again, then repeat this within two minutes.
+refused: You can do this only on the account page, within two minutes of using your passkey.
 
 > browser signs in with the second passkey
 200
@@ -1210,22 +1277,51 @@ refused: Sign in with your passkey again, then repeat this within two minutes.
 }
 
 > browser DELETE /api/webauthn/id-10
+403
+refused: You can do this only on the account page, within two minutes of using your passkey.
+
+> page DELETE /api/webauthn/id-10
 200
-heard by browser, desktop: [1,{},null,"ReceiveMessage",[{"ContextId":null,"Payload":{"Date":"a date","UserId":"id-1"},"Type":11,"UserId":"id-1"}]]
-heard by browser, desktop: the end
+heard by browser, desktop: [1,{},null,"ReceiveMessage",[{"ContextId":null,"Payload":{"Date":"a date","UserId":"id-1"},"Type":5,"UserId":"id-1"}]]
 
-> browser DELETE /api/webauthn/id-11
-401
-refused: You are signed out. Sign in again.
+> page DELETE /api/webauthn/id-11
+400
+refused: This is your last passkey. Add another one before you remove it.
 
-> browser GET /api/webauthn
-401
-refused: You are signed out. Sign in again.
+> page GET /api/webauthn
+200
+{"continuationToken":null,"data":[{"id":"id-11","object":"webauthnCredential"}],"object":"list"}
 
 > browser DELETE /api/accounts
-401
-refused: You are signed out. Sign in again.
+400
+refused: This server does not support deleting accounts.
 
 > browser GET /api/sync
-401
-refused: You are signed out. Sign in again.
+200
+{
+  "ciphers": [{"id":"id-3","object":"cipherDetails"}]
+  "collections": []
+  "domains": {"equivalentDomains":[],"globalEquivalentDomains":[],"object":"domains"}
+  "folders": [{"id":"id-2","object":"folder"}]
+  "object": "sync"
+  "policies": []
+  "policiesNew": [
+    {"id":"00000000-0000-0000-0000-000000000006","object":"policy"}
+    {"id":"00000000-0000-0000-0000-00000000000e","object":"policy"}
+  ]
+  "profile": {"id":"id-1","object":"profile"}
+  "sends": []
+  "userDecryption": {
+    "masterPasswordUnlock": null
+    "object": "userDecryption"
+    "userKeyId": "a1b2"
+    "webAuthnPrfOptions": [
+      {
+        "credentialId": "random"
+        "encryptedPrivateKey": "2.cHJp|a|b"
+        "encryptedUserKey": "4.dXNlcg=="
+        "transports": []
+      }
+    ]
+  }
+}

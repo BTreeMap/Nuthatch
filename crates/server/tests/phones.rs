@@ -201,9 +201,6 @@ fn a_phone_is_registered_told_and_forgotten() {
     browser.call("DELETE", &format!("/api/devices/{}", device_id(2)), Value::Null).ok();
     assert_eq!(relay.next(), ("/push/delete".into(), json!({"id": name})));
     browser.call("POST", "/api/ciphers", cipher("2.m|n|o")).ok();
-    browser.call("DELETE", "/api/accounts", Value::Null).ok();
-    let (_, body) = relay.next();
-    assert_eq!((&body["type"], &body["payload"]["userId"]), (&json!(11), &user));
     relay.quiet();
 }
 

@@ -135,11 +135,8 @@ impl Row {
 
 pub struct Sealed {
     pub row: Row,
-    /// Empty row of a user who left: replaces `row` and all before it.
-    pub whole: Option<Row>,
-    /// user existed before, exists after
-    pub before: bool,
-    pub after: bool,
+    /// new user: address is saved with it
+    pub joins: bool,
 }
 
 pub struct Fault {
@@ -350,11 +347,7 @@ impl Engine {
                 None => out.0.rows(uid) == self.rows(uid),
                 Some(s) => {
                     &&& self.known(uid) ==> out.0.saves(uid, self@.get(uid))
-                    &&& out.0.rows(uid) == match s.whole {
-                        None => self.rows(uid).push(s.row@),
-                        Some(whole) => seq![whole@],
-                    }
-                    &&& s.whole is Some ==> s.whole->0.version == s.row.version
+                    &&& out.0.rows(uid) == self.rows(uid).push(s.row@)
                 },
             },
     {
@@ -377,12 +370,12 @@ impl Engine {
         let version = log.version + 1;
         let first = log.version == 0;
         let row = enclose(uid, version, first, log.payload);
-        let user = self.state.user(uid);
-        let after = user.is_some();
+        let there = self.state.user(uid).is_some();
+        let joins = there && !log.there;
         let (base, grown) = if first { (row.size(), 0) } else { (log.base, log.grown.saturating_add(row.size())) };
         let ghost known = log.known@;
-        let ghost mut now_rows = rows.push(row@);
-        let ghost mut now_runs = runs.push(fresh);
+        let ghost now_rows = rows.push(row@);
+        let ghost now_runs = runs.push(fresh);
         proof {
             assert(now_runs.drop_last() =~= runs);
             if known {
@@ -398,30 +391,12 @@ impl Engine {
                 }
             }
         }
-        let (whole, base, grown) = if !after {
-            let whole = enclose(uid, version, true, Vec::new());
-            proof {
-                now_rows = seq![whole@];
-                now_runs = seq![Seq::empty()];
-                reveal_with_fuel(replay, 2);
-                assert(now_runs.drop_last() =~= Seq::empty());
-            }
-            let size = whole.size();
-            (Some(whole), size, 0)
-        } else {
-            (None, base, grown)
-        };
-        let tip = match &whole {
-            Some(whole) => whole.head.clone(),
-            None => row.head.clone(),
-        };
-        let before = log.there;
         let log = Log {
             version,
-            tip,
+            tip: row.head.clone(),
             base,
             grown,
-            there: after,
+            there,
             payload: Vec::new(),
             fresh: Ghost(Seq::empty()),
             then: Ghost(u),
@@ -431,7 +406,7 @@ impl Engine {
         };
         assert(replay(now_runs) == u || !known);
         assert(log.rebuilds(uid, u));
-        (Engine { state: self.state, logs: logs.insert(uid, log) }, Some(Sealed { row, whole, before, after }))
+        (Engine { state: self.state, logs: logs.insert(uid, log) }, Some(Sealed { row, joins }))
     }
 
     /// Only way into memory. Rows oldest first, none = no such user.

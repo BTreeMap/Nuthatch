@@ -9,7 +9,7 @@
 use crate::pg::{Pg, Refused, Target, touched};
 use crate::text::uuid_text;
 use anyhow::{Result, bail};
-use nuthatch_core::engine::{HEAD, Row, Sealed};
+use nuthatch_core::engine::{HEAD, Row};
 use postgres_protocol::message::backend::Message;
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -21,7 +21,7 @@ const TABLES: [&str; 2] = [
 ];
 
 /// Each does all or nothing, then says it touched no row.
-const STATEMENTS: [(&str, &str); 4] = [
+const STATEMENTS: [(&str, &str); 2] = [
     // lock keeps row before from being folded away
     (
         "append",
@@ -33,13 +33,6 @@ const STATEMENTS: [(&str, &str); 4] = [
         "WITH a AS (INSERT INTO nuthatch_address VALUES ($4, $1) ON CONFLICT DO NOTHING RETURNING owner) \
          INSERT INTO nuthatch_log SELECT owner, $2, $3 FROM a",
     ),
-    (
-        "leave",
-        "WITH l AS (INSERT INTO nuthatch_log SELECT owner, version + 1, $3 FROM nuthatch_log \
-         WHERE owner = $1 AND version = $2::bigint - 1 FOR KEY SHARE ON CONFLICT DO NOTHING RETURNING owner) \
-         DELETE FROM nuthatch_address a USING l WHERE a.owner = l.owner",
-    ),
-    SNAPSHOT,
 ];
 
 const SNAPSHOT: (&str, &str) = (
@@ -112,21 +105,14 @@ impl Db {
     }
 
     /// `email`: for user who joins.
-    pub fn append(&mut self, owner: u128, sealed: &Sealed, email: Option<&str>) -> Result<()> {
-        let (row, email) = (&sealed.row, email.unwrap_or_default());
+    pub fn append(&mut self, owner: u128, row: &Row, email: Option<&str>) -> Result<()> {
         let (id, version) = (owner.to_be_bytes(), row.version.to_be_bytes());
-        let values: [&[&[u8]]; 4] = [&[&id], &[&version], &[&row.head, &row.payload], &[email.as_bytes()]];
+        let values: [&[&[u8]]; 3] = [&[&id], &[&version], &[&row.head, &row.payload]];
         self.asked.push_back(owner);
-        match (sealed.before, sealed.after) {
-            (false, true) => self.pg.bind("join", &values)?,
-            (true, false) => self.pg.bind("leave", &values[..3])?,
-            _ => self.pg.bind("append", &values[..3])?,
+        match email {
+            Some(email) => self.pg.bind("join", &[values[0], values[1], values[2], &[email.as_bytes()]]),
+            None => self.pg.bind("append", &values),
         }
-        if let Some(whole) = &sealed.whole {
-            self.asked.push_back(owner);
-            snapshot(&mut self.pg, owner, &row.head, whole)?;
-        }
-        Ok(())
     }
 
     pub fn save(&mut self) -> Result<()> {

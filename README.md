@@ -66,7 +66,7 @@ Apps from before 2026.10.1 are not supported.
 
 ## Without an app
 
-Open your server's URL and sign in with your passkey. **Vault** has your passwords, notes, one-time codes and attachments, to search, copy and download. Your browser opens the items, and the key is gone when you close the tab, reload it or sign out.
+Open your server's URL and sign in with your passkey. **Vault** has your passwords, notes, one-time codes and attachments, to search, copy and download. Your browser opens the items. The key is gone when you close the tab, reload it or sign out, and 15 minutes after you last used your passkey.
 
 This page is tested with Chromium on every change. It was also tried in WebKit, the engine of Safari, but not yet on an iPhone.
 
@@ -86,6 +86,7 @@ The [operations guide](docs/operations.md) shows how to restore it, and covers u
 
 - Organizations, Send, emergency access, single sign-on and Bitwarden's command-line app are not supported.
 - You cannot change the vault key yet.
+- Accounts cannot be deleted.
 - Items leave the trash for good after 30 days, as with Bitwarden.
 
 ## What is proved
@@ -94,8 +95,8 @@ The part of the server that decides who may sign in, which device may join and w
 
 - What a user gets back depends only on that user's own requests.
 - A session starts only with a valid passkey, a device's own secret, or an approval from one of the user's signed-in devices. Each passkey answer and each approval works once.
-- To add or remove a passkey or to delete the account, you need a passkey used in the last two minutes. The last passkey cannot be removed.
-- If you remove a passkey, all earlier sessions end. If you sign a device out, its session ends at once.
+- Only the account page can add or remove a passkey, within two minutes of using one. The last passkey cannot be removed.
+- A removed passkey no longer signs in. If you sign a device out, its session ends at once.
 - When two devices edit the same version of an item, the second edit is refused, so nothing is overwritten unseen.
 - An account read from the database is the one that was saved. If a row in between is missing, or a row was changed or belongs to someone else, the server refuses it.
 

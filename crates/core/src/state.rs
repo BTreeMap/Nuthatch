@@ -1,8 +1,8 @@
 //! State that runs. Every function is proved equal to its line in `model.rs`.
 
 use crate::model;
-use crate::model::{ANSWER_LIFE, ASK_LIFE, LIMIT, MAX_ASKS, TOKEN_LIFE, TOUCH_LIFE};
-pub use crate::model::{Claims, Resp};
+use crate::model::{ANSWER_LIFE, ASK_LIFE, LIMIT, MAX_ASKS, PAGE_LIFE, TOKEN_LIFE, TOUCH_LIFE};
+pub use crate::model::{Claims, Client, Resp};
 #[cfg(verus_keep_ghost)]
 use crate::stdlib::group_bytes_eq;
 use crate::table::Table;
@@ -65,6 +65,23 @@ pub struct Asserted {
     pub cred: u128,
     pub public: Vec<u8>,
     pub issued: u64,
+    pub page: bool,
+}
+
+impl Claims {
+    /// None: account page.
+    pub fn device(&self) -> (dev: Option<u128>)
+        ensures
+            dev == match self.client {
+                Client::App { dev } => Some(dev),
+                Client::Page { .. } => None,
+            },
+    {
+        match self.client {
+            Client::App { dev } => Some(dev),
+            Client::Page { .. } => None,
+        }
+    }
 }
 
 pub enum Req {
@@ -96,10 +113,9 @@ pub enum Op {
     Profile { profile: Vec<u8> },
     Answer { rq: u128, key: Option<Vec<u8>> },
     AddPasskey { cred: u128, passkey: Passkey },
-    DropPasskey { cred: u128 },
+    RemovePasskey { cred: u128 },
     DropDevice { dev: u128 },
     Rekey { keys: Vec<u8>, items: Table<(u64, Vec<u8>)>, wrapped: Table<Vec<u8>> },
-    Leave,
 }
 
 pub enum Delta {
@@ -109,9 +125,11 @@ pub enum Delta {
     Put { rev: u64, id: u128, item: Item },
     Cut { rev: u64, id: u128 },
     Login { dev: u128, device: Device, cred: u128, used: u64 },
+    Touch { cred: u128, used: u64 },
     Enter { dev: u128, device: Device, rq: u128 },
     DropDevice { dev: u128 },
     AddPasskey { cred: u128, passkey: Passkey },
+    RemovePasskey { cred: u128 },
     DropPasskey { cred: u128 },
     Rekey { rev: u64, keys: Vec<u8> },
     Rewrap { cred: u128, wrapped: Vec<u8> },
@@ -192,7 +210,13 @@ impl View for Asserted {
     type V = model::Asserted;
 
     open spec fn view(&self) -> model::Asserted {
-        model::Asserted { uid: self.uid, cred: self.cred, public: self.public@, issued: self.issued }
+        model::Asserted {
+            uid: self.uid,
+            cred: self.cred,
+            public: self.public@,
+            issued: self.issued,
+            page: self.page,
+        }
     }
 }
 
@@ -228,14 +252,13 @@ impl View for Op {
             Op::Profile { profile } => model::Op::Profile { profile: profile@ },
             Op::Answer { rq, key } => model::Op::Answer { rq, key: view_opt(key) },
             Op::AddPasskey { cred, passkey } => model::Op::AddPasskey { cred, passkey: passkey@ },
-            Op::DropPasskey { cred } => model::Op::DropPasskey { cred },
+            Op::RemovePasskey { cred } => model::Op::RemovePasskey { cred },
             Op::DropDevice { dev } => model::Op::DropDevice { dev },
             Op::Rekey { keys, items, wrapped } => model::Op::Rekey {
                 keys: keys@,
                 items: items@.map_values(|v: (u64, Vec<u8>)| (v.0, v.1@)),
                 wrapped: views(wrapped@),
             },
-            Op::Leave => model::Op::Leave,
         }
     }
 }
@@ -262,9 +285,11 @@ impl View for Delta {
             Delta::Put { rev, id, item } => model::Delta::Put { rev, id, item: item@ },
             Delta::Cut { rev, id } => model::Delta::Cut { rev, id },
             Delta::Login { dev, device, cred, used } => model::Delta::Login { dev, device: device@, cred, used },
+            Delta::Touch { cred, used } => model::Delta::Touch { cred, used },
             Delta::Enter { dev, device, rq } => model::Delta::Enter { dev, device: device@, rq },
             Delta::DropDevice { dev } => model::Delta::DropDevice { dev },
             Delta::AddPasskey { cred, passkey } => model::Delta::AddPasskey { cred, passkey: passkey@ },
+            Delta::RemovePasskey { cred } => model::Delta::RemovePasskey { cred },
             Delta::DropPasskey { cred } => model::Delta::DropPasskey { cred },
             Delta::Rekey { rev, keys } => model::Delta::Rekey { rev, keys: keys@ },
             Delta::Rewrap { cred, wrapped } => model::Delta::Rewrap { cred, wrapped: wrapped@ },
@@ -294,7 +319,10 @@ impl User {
         ensures
             b == model::live(self@, *c, now),
     {
-        c.epoch == self.epoch && now < c.exp && self.devices.has(c.dev)
+        c.epoch == self.epoch && now < c.exp && match c.client {
+            Client::App { dev } => self.devices.has(dev),
+            Client::Page { .. } => true,
+        }
     }
 
     fn good(&self, by: &Asserted, now: u64) -> (b: bool)
@@ -416,13 +444,17 @@ fn beyond(old: u64, t: u64) -> (r: u64)
     if t > next { t } else { next }
 }
 
-fn grant(uid: u128, dev: u128, u: &User, now: u64, strong: Option<u64>) -> (r: Resp)
+fn grant(uid: u128, u: &User, now: u64, client: Client) -> (r: Resp)
     requires
         now < LIMIT,
     ensures
-        r == model::grant(uid, dev, u@, now, strong),
+        r == model::grant(uid, u@, now, client),
 {
-    Resp::Token(Claims { uid, dev, epoch: u.epoch, exp: now + TOKEN_LIFE, strong })
+    let life = match client {
+        Client::App { .. } => TOKEN_LIFE,
+        Client::Page { .. } => PAGE_LIFE,
+    };
+    Resp::Token(Claims { uid, epoch: u.epoch, exp: now + life, client })
 }
 
 fn fresh(c: &Claims, now: u64) -> (b: bool)
@@ -431,9 +463,9 @@ fn fresh(c: &Claims, now: u64) -> (b: bool)
     ensures
         b == model::fresh(*c, now),
 {
-    match c.strong {
-        None => false,
-        Some(t) => t >= now || now - t <= TOUCH_LIFE,
+    match c.client {
+        Client::App { .. } => false,
+        Client::Page { touched } => touched >= now || now - touched <= TOUCH_LIFE,
     }
 }
 
@@ -510,10 +542,10 @@ impl User {
             } else {
                 (Vec::new(), Resp::Denied)
             },
-            Op::DropPasskey { cred } => {
+            Op::RemovePasskey { cred } => {
                 assert(self@.passkeys.dom() =~= self.passkeys@.dom());
                 if fresh(c, now) && self.passkeys.has(cred) && self.passkeys.len() > 1 {
-                    (one(Delta::DropPasskey { cred }), Resp::Done)
+                    (one(Delta::RemovePasskey { cred }), Resp::Done)
                 } else {
                     (Vec::new(), Resp::Denied)
                 }
@@ -526,11 +558,6 @@ impl User {
             } else {
                 let t = beyond(self.rev, t);
                 (self.rotate(t, keys, items, wrapped), Resp::Rev(t))
-            },
-            Op::Leave => if fresh(c, now) {
-                (one(Delta::Leave), Resp::Done)
-            } else {
-                (Vec::new(), Resp::Denied)
             },
         }
     }
@@ -722,6 +749,14 @@ impl User {
                     };
                     Some(u)
                 },
+                Delta::Touch { cred, used } => {
+                    let (keys, key) = u.passkeys.remove(cred);
+                    u.passkeys = match key {
+                        Some(key) => keys.insert(cred, Passkey { used, ..key }),
+                        None => keys,
+                    };
+                    Some(u)
+                },
                 Delta::Enter { dev, device, rq } => {
                     u.devices = u.devices.insert(dev, device);
                     u.asks = u.asks.remove(rq).0;
@@ -733,6 +768,10 @@ impl User {
                 },
                 Delta::AddPasskey { cred, passkey } => {
                     u.passkeys = u.passkeys.insert(cred, passkey);
+                    Some(u)
+                },
+                Delta::RemovePasskey { cred } => {
+                    u.passkeys = u.passkeys.remove(cred).0;
                     Some(u)
                 },
                 Delta::DropPasskey { cred } => {
@@ -846,13 +885,21 @@ impl State {
         }
         match r {
             Req::Join { .. } => (Vec::new(), Resp::Denied),
-            Req::Login { by, dev, device } => if u.good(&by, now) {
-                (one(Delta::Login { dev, device, cred: by.cred, used: by.issued }), grant(uid, dev, u, now, Some(now)))
-            } else {
+            Req::Login { by, dev, device } => if !u.good(&by, now) {
                 (Vec::new(), Resp::Denied)
+            } else if by.page {
+                (
+                    one(Delta::Touch { cred: by.cred, used: by.issued }),
+                    grant(uid, u, now, Client::Page { touched: now }),
+                )
+            } else {
+                (
+                    one(Delta::Login { dev, device, cred: by.cred, used: by.issued }),
+                    grant(uid, u, now, Client::App { dev }),
+                )
             },
             Req::Refresh { dev, secret, .. } => match u.devices.get(dev) {
-                Some(d) if d.secret == secret => (Vec::new(), grant(uid, dev, u, now, None)),
+                Some(d) if d.secret == secret => (Vec::new(), grant(uid, u, now, Client::App { dev })),
                 _ => (Vec::new(), Resp::Denied),
             },
             Req::Knock { rq, dev, code, info, .. } => if u.asks.has(rq) || !u.room(now) {
@@ -862,7 +909,7 @@ impl State {
                 (one(Delta::Ask { rq, ask, now }), Resp::Done)
             },
             Req::Enter { rq, code, device, .. } => match u.admitted(rq, &code, now) {
-                Some(dev) => (one(Delta::Enter { dev, device, rq }), grant(uid, dev, u, now, None)),
+                Some(dev) => (one(Delta::Enter { dev, device, rq }), grant(uid, u, now, Client::App { dev })),
                 None => (Vec::new(), Resp::Denied),
             },
             Req::Authed { claims, op } => if u.live(&claims, now) {

@@ -220,8 +220,8 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   const fetched = page.waitForEvent("download");
   await joe.press("Download scan.pdf");
   assert.ok(readFileSync(await (await fetched).path()).equals(scan), "the file is not the one that was attached");
-  // hour later: page renews session, Back leads to search as it was
-  await page.clock.setSystemTime(Date.now() + 2 * 3600_000);
+  // Back leads to search as it was
+  await page.clock.setSystemTime(Date.now() + 14 * 60_000);
   await page.goBack();
   await items.first().waitFor();
   assert.equal(await page.getByLabel("Search").inputValue(), "SHOP.example");
@@ -229,8 +229,12 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   await items.filter({ hasText: "Wifi" }).click();
   await holds("Notes", "guest, 你好");
   const asked = w.journal.slice(before).map((line) => line.replace(/^\S+ \d+ /, "")).filter((line) => !line.startsWith("GET "));
-  assert.deepEqual(asked, ["POST /identity/connect/token"], "the page changed something");
-  // after reload passkey, then same item
+  assert.deepEqual(asked, [], "the page changed something");
+  // after fifteen minutes, and after reload: passkey, then same item
+  await page.clock.setSystemTime(Date.now() + 15 * 60_000);
+  await joe.reads("Your session has ended. Sign in again.");
+  await joe.press("Sign in");
+  await holds("Notes", "guest, 你好");
   await page.reload();
   await joe.press("Sign in");
   await holds("Notes", "guest, 你好");

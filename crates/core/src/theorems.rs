@@ -67,15 +67,35 @@ proof fn three_doors(u: Option<User>, r: Req, now: u64)
 {
 }
 
-/// A token names the user and device it was given to, and only a passkey makes it strong.
+/// A token names the user and client it was given to. Only a passkey used on the account page opens a page session, and no device comes of it.
 proof fn token_is_honest(u: Option<User>, r: Req, now: u64)
     ensures
         decide(u, r, now).1 is Token ==> {
             let c = decide(u, r, now).1->Token_0;
-            c.uid == subject(r) && c.epoch == u->0.epoch && effect(u, decide(u, r, now).0)->0.devices.contains_key(
-                c.dev,
-            ) && (c.strong is Some ==> r is Login)
+            let v = effect(u, decide(u, r, now).0)->0;
+            c.uid == subject(r) && c.epoch == u->0.epoch && match c.client {
+                Client::App { dev } => v.devices.contains_key(dev),
+                Client::Page { touched } => r is Login && r->by.page && touched == now && v.devices == u->0.devices,
+            }
         },
+{
+}
+
+/// A page session is over 15 minutes after its passkey was used, whatever was sent since.
+proof fn page_session_ends(u: Option<User>, r: Req, t1: u64, s: State, op: Op, t2: u64)
+    requires
+        decide(u, r, t1).1 is Token,
+        decide(u, r, t1).1->Token_0.client is Page,
+        t2 >= t1 + 900_000,
+    ensures
+        step(s, Req::Authed { claims: decide(u, r, t1).1->Token_0, op }, t2).1 == Resp::Denied,
+{
+}
+
+/// No request deletes an account.
+proof fn accounts_stay(s: State, r: Req, now: u64, x: u128)
+    ensures
+        s.contains_key(x) ==> step(s, r, now).0.contains_key(x),
 {
 }
 
@@ -119,13 +139,13 @@ proof fn approval_once(u: User, uid: u128, rq: u128, c: Seq<u8>, v1: Device, v2:
 {
 }
 
-/// Passkeys, vault keys and the account itself change only within two minutes of a passkey touch.
+/// Passkeys and vault keys change only on the account page, within two minutes of a passkey touch.
 proof fn keys_need_a_touch(u: User, r: Req, now: u64)
     ensures
         ({
-            let v = effect(Some(u), decide(Some(u), r, now).0);
-            v is None || v->0.keys != u.keys || !(v->0.passkeys.dom() =~= u.passkeys.dom()) ==> r is Authed
-                && r->claims.strong is Some && now <= r->claims.strong->0 + 120_000
+            let v = effect(Some(u), decide(Some(u), r, now).0)->0;
+            v.keys != u.keys || !(v.passkeys.dom() =~= u.passkeys.dom()) ==> r is Authed && r->claims.client is Page
+                && now <= r->claims.client->touched + 120_000
         }),
 {
     if r is Login && good(u, r->by, now) {
@@ -158,7 +178,7 @@ proof fn never_locked_out(u: User, r: Req, now: u64)
                         assert(v->0.passkeys.dom() =~= u.passkeys.dom().insert(cred));
                     }
                 },
-                Op::DropPasskey { cred } => {
+                Op::RemovePasskey { cred } => {
                     if c is One {
                         assert(v->0.passkeys.dom() =~= u.passkeys.dom().remove(cred));
                     }
@@ -193,13 +213,11 @@ proof fn epoch_grows(u: User, r: Req, now: u64)
 {
 }
 
-/// A token from before a key rotation or a passkey removal is refused from then on.
+/// A token from before a key rotation is refused from then on.
 proof fn revoked_forever(s: State, c: Claims, rs: Seq<(Req, u64)>, op: Op, now: u64)
     requires
         s.contains_key(c.uid),
         c.epoch < s[c.uid].epoch,
-        // account was not deleted and made again
-        forall|i: int| 0 <= i < rs.len() ==> !((#[trigger] rs[i]).0 is Join),
     ensures
         step(run(s, rs), Req::Authed { claims: c, op }, now).1 == Resp::Denied,
 {
@@ -210,29 +228,23 @@ proof fn still_behind(s: State, c: Claims, rs: Seq<(Req, u64)>)
     requires
         s.contains_key(c.uid),
         c.epoch < s[c.uid].epoch,
-        forall|i: int| 0 <= i < rs.len() ==> !((#[trigger] rs[i]).0 is Join),
     ensures
-        run(s, rs).contains_key(c.uid) ==> c.epoch < run(s, rs)[c.uid].epoch,
+        run(s, rs).contains_key(c.uid),
+        c.epoch < run(s, rs)[c.uid].epoch,
     decreases rs.len(),
 {
     if rs.len() > 0 {
-        let init = rs.drop_last();
-        assert forall|i: int| 0 <= i < init.len() implies !((#[trigger] init[i]).0 is Join) by {
-            assert(init[i] == rs[i]);
-        }
-        still_behind(s, c, init);
         let (r, now) = rs.last();
-        assert(rs[rs.len() - 1] == rs.last());
-        let before = run(s, init);
-        if before.contains_key(c.uid) {
-            epoch_grows(before[c.uid], r, now);
-        }
+        still_behind(s, c, rs.drop_last());
+        let before = run(s, rs.drop_last());
+        accounts_stay(before, r, now, c.uid);
+        epoch_grows(before[c.uid], r, now);
     }
 }
 
-proof fn removal_revokes(u: User, c: Claims, op: Op, now: u64)
+proof fn rotation_revokes(u: User, c: Claims, op: Op, now: u64)
     requires
-        op is DropPasskey || op is Rekey,
+        op is Rekey,
     ensures
         ({
             let (change, resp) = decide(Some(u), Req::Authed { claims: c, op }, now);
@@ -243,13 +255,30 @@ proof fn removal_revokes(u: User, c: Claims, op: Op, now: u64)
 {
 }
 
-/// Signing a device out ends its session at once.
-proof fn sign_out_holds(u: User, c: Claims, old: Claims, op: Op, t1: u64, t2: u64)
+/// A removed passkey opens no session. Those that are open go on.
+proof fn removal_is_for_sign_in(u: User, c: Claims, by: Asserted, dev: u128, device: Device, t1: u64, t2: u64)
     requires
-        decide(Some(u), Req::Authed { claims: c, op: Op::DropDevice { dev: old.dev } }, t1).1 is Done,
+        decide(Some(u), Req::Authed { claims: c, op: Op::RemovePasskey { cred: by.cred } }, t1).1 is Done,
     ensures
         ({
-            let v = effect(Some(u), decide(Some(u), Req::Authed { claims: c, op: Op::DropDevice { dev: old.dev } }, t1).0);
+            let v = effect(Some(u), decide(Some(u), Req::Authed { claims: c, op: Op::RemovePasskey { cred: by.cred } }, t1).0);
+            v->0.epoch == u.epoch && v->0.devices == u.devices && v->0.asks == u.asks && decide(
+                v,
+                Req::Login { by, dev, device },
+                t2,
+            ).1 == Resp::Denied
+        }),
+{
+}
+
+/// Signing a device out ends its session at once.
+proof fn sign_out_holds(u: User, c: Claims, old: Claims, dev: u128, op: Op, t1: u64, t2: u64)
+    requires
+        old.client == (Client::App { dev }),
+        decide(Some(u), Req::Authed { claims: c, op: Op::DropDevice { dev } }, t1).1 is Done,
+    ensures
+        ({
+            let v = effect(Some(u), decide(Some(u), Req::Authed { claims: c, op: Op::DropDevice { dev } }, t1).0);
             decide(v, Req::Authed { claims: old, op }, t2).1 == Resp::Denied
         }),
 {

@@ -186,7 +186,8 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
     let folder = folder.as_str().unwrap();
     let mut http = Http::new(s.port);
     let options = http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json();
-    let new = a.call("POST", "/api/webauthn/options", Value::Null).ok().json();
+    let mut page = App::page(&s, &key);
+    let new = page.call("POST", "/api/webauthn/options", Value::Null).ok().json();
     let fresh = Passkey::new(key.user.clone());
     let (invite, _) = s.invite("c@example.org");
     let knock = json!({"email": "a@example.org", "deviceIdentifier": device_id(7), "publicKey": "k", "accessCode": "c", "type": 0});
@@ -273,9 +274,13 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
                     // slow machine: longer, until enough got past door
                     while Instant::now() < end || taken < 100 {
                         assert!(Instant::now() < end + LATE, "of {sent} requests only {taken} were taken");
-                        // some sign account out
+                        // some sign device out
                         if sent % 100 == 0 {
-                            token = App::login(s, &key.lock().unwrap(), 100 + n as u32).token;
+                            let key = key.lock().unwrap();
+                            token = match sent % 200 {
+                                0 => App::login(s, &key, 100 + n as u32).token,
+                                _ => App::page(s, &key).token,
+                            };
                         }
                         let pick = |d: &mut Dice| &corpus[d.roll(corpus.len())];
                         let ((method, path, body), other) = (pick(&mut d), pick(&mut d));

@@ -31,9 +31,9 @@ impl Loop {
         if !self.app.has_changes() {
             return Ok(());
         }
-        let all = self.app.seal(self.folding.as_ref().map(|fold| fold.uid));
-        for (uid, sealed, email) in &all {
-            store.log.append(*uid, sealed, email.as_deref())?;
+        let all = self.app.seal();
+        for (uid, row, email) in &all {
+            store.log.append(*uid, row, email.as_deref())?;
         }
         if all.is_empty() { Ok(()) } else { store.log.save() }
     }
@@ -83,7 +83,7 @@ impl Loop {
             }
         }
         self.news.retain(|(shown, _)| !shown.as_ref().is_some_and(fails));
-        self.erased.retain(|(shown, ..)| !shown.as_ref().is_some_and(fails));
+        self.erased.retain(|(shown, _)| !shown.as_ref().is_some_and(fails));
         // perhaps something was saved that no device heard of
         self.app.announce(Push::account(uid, Topic::Vault, 0, self.app.now));
     }

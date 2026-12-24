@@ -31,6 +31,10 @@ docker compose exec nuthatch /nuthatch invite joe@example.org 2     # valid for 
 
 The link is signed and creates one account. The server does not store it, so an unused link cannot be withdrawn before it expires, except by replacing `NUTHATCH_SERVER_SECRET`. An account whose passkeys are all lost cannot be recovered, because the server never holds a key that opens a vault.
 
+Accounts cannot be deleted, and each email address has one account. A person who lost every passkey can be invited again under another address, such as `joe+2@example.org`.
+
+An app stays signed in until its device is signed out on the account page. The page itself is not a device: its session ends 15 minutes after the last use of a passkey, and the server stores nothing about it. Removing a passkey prevents new sign-ins with it and leaves devices signed in.
+
 ## Storage
 
 Nuthatch needs PostgreSQL 18 or later and opens three connections. They are not encrypted, so keep both programs on one host or on a private network.
@@ -126,6 +130,7 @@ On the same machine, a change is on disk after 0.14 ms. Without a network in bet
 | Body of a request without a valid access token | 64 KiB | 413 |
 | Request line and headers | 16 KiB, 64 headers | 431, and the connection closes |
 | Time for a passkey prompt | 5 minutes in the browser, 10 minutes on the server | 400 |
+| Session on the account page | 15 minutes after a passkey was used | 401 |
 
 256 MiB hold more than 100,000 logins. The account page allows 64 UTF-16 units for the name of a passkey, which always fit in 256 bytes.
 

@@ -93,6 +93,8 @@ fn socket(app: &mut App, r: &Request, rest: &[&str]) -> Answer<Seat> {
             let given = query(r, "access_token");
             let c = app.claims(given.as_deref().map_or(r.headers.token, str::as_bytes))?;
             app.user(&c)?;
+            // socket outlives token, page does not
+            c.device().ok_or(NOT_FOUND)?;
             Ok(Seat::User(c))
         }
         ["anonymous-hub"] => {
@@ -251,11 +253,7 @@ fn api(app: &mut App, r: &Request, rest: &[&str], re: &mut Reply) -> Answer {
             re.empty();
             Ok(())
         }
-        (Delete, ["accounts"]) => {
-            account::leave(app, &c)?;
-            re.empty();
-            Ok(())
-        }
+        (Delete, ["accounts"]) => Err(Refusal(400, "This server does not support deleting accounts.")),
 
         (Get, ["webauthn"]) => json(re, |out| account::passkeys(app, &c, out)),
         (Post, ["webauthn", "options"]) => json(re, |out| account::add_passkey_options(app, &c, out)),

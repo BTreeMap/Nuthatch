@@ -78,6 +78,8 @@ pub open spec fn fields(d: model::Delta) -> (u8, Seq<u128>, Seq<Seq<u8>>) {
                 Some(key) => seq![key],
             },
         ),
+        model::Delta::Touch { cred, used } => (16, seq![cred, used as u128], seq![]),
+        model::Delta::RemovePasskey { cred } => (17, seq![cred], seq![]),
     }
 }
 
@@ -265,6 +267,8 @@ pub fn put(out: &mut Vec<u8>, d: &Delta)
         },
         Delta::Answer { rq, key: None } => (15, 1, [*rq, 0, 0, 0], 0, [no, no, no, no, no]),
         Delta::Answer { rq, key: Some(key) } => (15, 1, [*rq, 0, 0, 0], 1, [key, no, no, no, no]),
+        Delta::Touch { cred, used } => (16, 2, [*cred, *used as u128, 0, 0], 0, [no, no, no, no, no]),
+        Delta::RemovePasskey { cred } => (17, 1, [*cred, 0, 0, 0], 0, [no, no, no, no, no]),
     };
     let ns = slice_subrange(ns.as_slice(), 0, nn);
     let ps = slice_subrange(ps.as_slice(), 0, np);
@@ -538,6 +542,8 @@ pub fn get(buf: &[u8], pos: usize, Ghost(want): Ghost<model::Delta>, Ghost(rest)
             now: e as u64,
         },
         (15, key, None, None, None, None) => Delta::Answer { rq: a, key },
+        (16, None, None, None, None, None) => Delta::Touch { cred: a, used: b as u64 },
+        (17, None, None, None, None, None) => Delta::RemovePasskey { cred: a },
         _ => return None,
     };
     Some((d, next))
