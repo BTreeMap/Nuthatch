@@ -49,7 +49,7 @@ fn an_invitation_makes_one_account() {
     join(&first).ok();
     for link in [&first, &second] {
         let again = join(link);
-        assert_eq!((again.status, again.message().contains("already an account")), (403, true));
+        assert_eq!((again.status, again.message().contains("already exists")), (403, true));
     }
     let (invite, email) = s.invite("anna@example.org");
     let mut forged = invite.clone().into_bytes();

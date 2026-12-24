@@ -91,7 +91,7 @@ function Add({ onDone }: { onDone: () => void }) {
         e.preventDefault();
         void run(async () => {
             setSecond(false);
-            const problem = tooLong("The name", name.trim(), SIZE.name);
+            const problem = tooLong(name.trim(), SIZE.name);
             if (problem) throw new Error(problem);
             await addPasskey(name.trim(), () => setSecond(true));
             await again(PASSKEYS).catch(() => {});
@@ -101,7 +101,7 @@ function Add({ onDone }: { onDone: () => void }) {
     return (
         <form className="field first" onSubmit={add} onChange={clear}>
             <Fingerprint size={20} aria-hidden />
-            <InPlace error={error} note={busy && second ? "Use the passkey again to finish." : undefined}>
+            <InPlace error={error} note={busy && second ? "Use the passkey again" : undefined}>
                 <input aria-label="Name" placeholder="Name" autoFocus autoComplete="off" readOnly={busy} aria-invalid={Boolean(error)} value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Escape" && onDone()} />
             </InPlace>
             <Button type="submit" kind="main" busy={busy} disabled={!name.trim()}>

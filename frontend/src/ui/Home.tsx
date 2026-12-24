@@ -55,7 +55,7 @@ function ExportCode() {
             <Tile icon={Download} />
             <span className="what">
                 <span>Verification code</span>
-                <span className="soft small cut">{failed ? "Could not be loaded" : "For exports"}</span>
+                <span className="soft small cut">{failed ? "Could not load" : "For exports"}</span>
             </span>
             {answer.value && <Slip text={answer.value} what="code" />}
             {failed && (

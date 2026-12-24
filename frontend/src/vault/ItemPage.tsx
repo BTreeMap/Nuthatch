@@ -59,7 +59,7 @@ function Shown({ entry }: { entry: Entry }) {
                     </div>
                 )}
             </section>
-            {error ? <Empty face={nuthatch}>This item cannot be read here. Try a Bitwarden app.</Empty> : <Unroll ready={item !== undefined}>{item && <Content entry={entry} item={item} />}</Unroll>}
+            {error ? <Empty face={nuthatch}>Could not read this item</Empty> : <Unroll ready={item !== undefined}>{item && <Content entry={entry} item={item} />}</Unroll>}
         </>
     );
 }

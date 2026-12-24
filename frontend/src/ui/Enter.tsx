@@ -8,7 +8,7 @@ import { replace } from "../route.ts";
 import { join, signIn } from "../session.ts";
 import { useAction } from "./useAction.ts";
 
-const NO_PASSKEYS = "This browser does not support passkeys. Use another one.";
+const NO_PASSKEYS = "This browser does not support passkeys";
 
 export function Enter({ why }: { why?: string }) {
     const { busy, error, run } = useAction();
@@ -43,7 +43,7 @@ export function Join({ invite, email }: { invite: string; email: string }) {
             <Button kind="main" icon={Fingerprint} busy={busy} onClick={start}>
                 Create passkey
             </Button>
-            {error ? <Note>{error}</Note> : again && <Note tone="ok">Use the passkey again to finish.</Note>}
+            {error ? <Note>{error}</Note> : again && <Note tone="ok">Use the passkey again</Note>}
         </Gate>
     );
 }

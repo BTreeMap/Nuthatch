@@ -1286,7 +1286,7 @@ heard by browser, desktop: [1,{},null,"ReceiveMessage",[{"ContextId":null,"Paylo
 
 > page DELETE /api/webauthn/id-11
 400
-refused: This is your only passkey. Add another before you remove it.
+refused: Add another passkey first.
 
 > page GET /api/webauthn
 200

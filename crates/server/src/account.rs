@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::borrow::Cow;
 
-const FAILED: Refusal = Refusal(400, "The server did not accept this passkey. Try again.");
+const FAILED: Refusal = Refusal(400, "This passkey was not accepted.");
 /// ms, WebAuthn's default. Chrome keeps prompt open for 3 minutes at least.
 const PROMPT: u64 = 300_000;
 /// Bytes. Bitwarden's apps send 50 characters at most.
@@ -89,8 +89,8 @@ pub fn invite(origin: &str, keys: &Keys, email: &str, until: u64) -> Option<Stri
     Some(format!("{origin}/#invite={}&email={}", b64(&sealed), utf8_percent_encode(&email, NON_ALPHANUMERIC)))
 }
 
-const UNINVITED: Refusal = Refusal(403, "This invitation link is invalid or has expired. Ask for a new one.");
-const USED: Refusal = Refusal(403, "There is already an account with this email address. Sign in instead.");
+const UNINVITED: Refusal = Refusal(403, "This invitation is invalid or has expired.");
+const USED: Refusal = Refusal(403, "This account already exists.");
 
 /// (account id, end)
 fn invited(app: &App, invite: &str, email: &str) -> Answer<(u128, u64)> {
@@ -198,7 +198,7 @@ pub fn add_passkey(app: &mut App, c: &Claims, body: &[u8]) -> Answer {
 
 pub fn drop_passkey(app: &mut App, c: &Claims, cred: u128) -> Answer {
     if app.user(c)?.passkeys.len() == 1 {
-        return Err(Refusal(400, "This is your only passkey. Add another before you remove it."));
+        return Err(Refusal(400, "Add another passkey first."));
     }
     app.act(c, Op::RemovePasskey { cred })?;
     app.announce(Push::account(c.uid, Topic::Vault, 0, app.now));
@@ -814,8 +814,7 @@ pub fn answer(app: &mut App, c: &Claims, rq: u128, body: &[u8], out: &mut Vec<u8
     };
     ask(app, c, rq, out)?;
     let approved = key.is_some();
-    app.act(c, Op::Answer { rq, key })
-        .map_err(|_| Refusal(400, "This sign-in request has expired. Start again on the other device."))?;
+    app.act(c, Op::Answer { rq, key }).map_err(|_| Refusal(400, "This sign-in request has expired."))?;
     if approved {
         out.clear();
         ask(app, c, rq, out)?;

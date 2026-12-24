@@ -230,7 +230,7 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   assert.deepEqual(asked, [], "the page changed something");
   // after fifteen minutes, and after reload: passkey, then same item
   await page.clock.setSystemTime(Date.now() + 15 * 60_000);
-  await joe.reads("Your session has ended. Sign in again.");
+  await joe.reads("Your session has ended");
   await joe.press("Sign in");
   await holds("Notes", "guest, 你好");
   await page.reload();

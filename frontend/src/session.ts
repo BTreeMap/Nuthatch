@@ -36,7 +36,7 @@ function become(next: State) {
 }
 
 const mine = () => {
-    if (!held) throw new Error("You are signed out. Sign in again.");
+    if (!held) throw new Error("You are signed out");
     return held;
 };
 
@@ -46,7 +46,7 @@ let sdk: Promise<keys.Sdk> | undefined;
 // At page load: here before passkey is asked for.
 export const loadSdk = () => (sdk ??= load().catch((e) => {
     sdk = undefined;
-    throw new Error("This page did not load completely. Reload it.", { cause: e });
+    throw new Error("Reload this page", { cause: e });
 }));
 
 const options = () => read<{ options: passkey.TouchOptions }>("identity/accounts/webauthn/assertion-options").then((r) => r.options);
@@ -67,13 +67,13 @@ async function enter({ key, answer }: passkey.Touched): Promise<void> {
     const token = await write<Token>("POST", "identity/connect/token", form);
     const user = userIn(token.access_token);
     // What comes next must hit account on screen.
-    if (held && held.user.id !== user.id) throw new Error("This passkey is for another account.");
+    if (held && held.user.id !== user.id) throw new Error("Passkey for another account");
     const s = await loadSdk();
     const option = token.UserDecryptionOptions.WebAuthnPrfOption;
     const vaultKey = keys.unwrap(s, option, key);
     const opener = held?.opener ?? new Opener(s, vaultKey, await keys.unlock(s, user, vaultKey, token.AccountKeys));
     held = { user, vaultKey, opener, passkey: unb64(option.CredentialId).buffer, touched: Date.now() };
-    api.begin(token, () => signOut("Your session has ended. Sign in again."));
+    api.begin(token, () => signOut("Your session has ended"));
     if (!state.user) become({ user });
 }
 
@@ -146,6 +146,10 @@ export async function answer(request: { id: string; publicKey: string }, approve
 }
 
 export function explain(e: unknown): string {
-    if (e instanceof DOMException && e.name === "InvalidStateError") return "This provider already has a passkey. Use another.";
+    if (e instanceof DOMException) {
+        if (e.name === "InvalidStateError") return "Provider already in use";
+        console.error(e);
+        return "Browser error";
+    }
     return e instanceof Error ? e.message : String(e);
 }

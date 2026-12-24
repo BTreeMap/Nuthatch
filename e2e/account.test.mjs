@@ -15,13 +15,13 @@ test("an account and its passkeys", (t) => path(t, async (w) => {
   };
 
   await create(`${ORIGIN}/#invite=made-up`);
-  await note("This invitation link is invalid or has expired.");
+  await note("This invitation is invalid or has expired");
   w.expect("403 POST /api/join/options");
 
   // provider without PRF, and cancelled prompt, leave invitation usable
   const link = w.invite("joe@example.org");
   for (const [options, says] of [
-    [{ hasPrf: false }, "does not support WebAuthn PRF"], [{ isUserVerified: false }, "The browser did not show the passkey prompt."],
+    [{ hasPrf: false }, "Provider lacks WebAuthn PRF"], [{ isUserVerified: false }, "No passkey prompt"],
   ]) {
     const unfit = await joe.provider(options);
     await create(link);
@@ -30,18 +30,18 @@ test("an account and its passkeys", (t) => path(t, async (w) => {
   }
   const phone = await joe.provider();
   await create(link.replace("joe", "ann"));
-  await note("This invitation link is invalid or has expired.");
+  await note("This invitation is invalid or has expired");
   w.expect("403 POST /api/join/options");
   await create(link);
   await joe.rows("Passkeys").waitFor();
   await create(link);
-  await note("There is already an account with this email address.");
+  await note("This account already exists");
   w.expect("403 POST /api/join/options");
 
   // every app's login screen offers single sign-on
   await page.goto("about:blank");
   await page.goto(`${ORIGIN}/#/sso?clientId=browser`);
-  await note("Single sign-on is not supported.");
+  await note("In the app, choose Log in with passkey");
 
   // from another provider
   await joe.signInToPage();
@@ -76,6 +76,6 @@ test("an account and its passkeys", (t) => path(t, async (w) => {
   await joe.lists(["Wifi"]);
   await page.goto(ORIGIN);
   await joe.press("Sign in");
-  await note("The server did not accept this passkey.");
+  await note("This passkey was not accepted");
   w.expect("400 POST /identity/connect/token");
 }));

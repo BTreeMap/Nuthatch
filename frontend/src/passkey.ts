@@ -2,7 +2,7 @@ import { b64url, expand, unb64, utf8 } from "./lib/bytes.ts";
 
 export class NoPrf extends Error {
     constructor() {
-        super("This provider does not support WebAuthn PRF. Use another.");
+        super("Provider lacks WebAuthn PRF");
     }
 }
 
@@ -11,7 +11,7 @@ export class NoAnswer extends Error {
     readonly closed: boolean;
 
     constructor(closed: boolean) {
-        super("The browser did not show the passkey prompt.");
+        super("No passkey prompt");
         this.closed = closed;
     }
 }

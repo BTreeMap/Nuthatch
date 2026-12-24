@@ -65,7 +65,7 @@ export class Opener {
 
     // For long work: throws once keys gone.
     check(): void {
-        if (this.isClosed) throw new Error("You are signed out.");
+        if (this.isClosed) throw new Error("You are signed out");
     }
 
     // SDK forgets vault key.

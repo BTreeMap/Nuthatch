@@ -6,7 +6,7 @@ import { useSession } from "./ui/useSession.ts";
 import { ItemPage } from "./vault/ItemPage.tsx";
 import { VaultPage } from "./vault/VaultPage.tsx";
 
-const NO_SSO = "Single sign-on is not supported. In the app, choose Log in with passkey or Log in with device.";
+const NO_SSO = "In the app, choose Log in with passkey";
 
 export function App() {
     const route = useRoute();

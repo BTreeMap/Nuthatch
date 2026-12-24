@@ -244,7 +244,7 @@ fn whose_joining_is_not_saved_can_join_again() {
     let (invite, email) = s.invite("b@example.org");
     let body = json!({"invite": invite, "email": email}).to_string();
     let taken = Http::new(s.port).call("POST", "/api/join/options", &[], body.as_bytes());
-    assert_eq!((taken.status, taken.message().contains("already an account")), (403, true));
+    assert_eq!((taken.status, taken.message().contains("already exists")), (403, true));
 }
 
 #[test]

@@ -88,7 +88,7 @@ export function Backup() {
                     <p className="soft">At least {MIN} characters. Store it outside this vault.</p>
                 </form>
             )}
-            {made && made.attachments > 0 && <Note tone="warn">Attachments are not included. Download them from their items.</Note>}
+            {made && made.attachments > 0 && <Note tone="warn">Attachments are not included</Note>}
             {made && made.lacking.length > 0 && <Note tone="warn">Not saved in full: {made.lacking.join(", ")}.</Note>}
         </>
     );
