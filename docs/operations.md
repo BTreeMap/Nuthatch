@@ -102,8 +102,6 @@ Before an export, an app asks for a verification code and says that it was email
 
 Nuthatch reads an account from PostgreSQL on first use, which takes about 1 ms for 500 items, and then keeps it in memory. It uses 6 MB without accounts, and about 100 MB with 100 accounts of 1,000 items each. When it reaches the limit set by `NUTHATCH_MEMORY`, it evicts the accounts that were unused for the longest time.
 
-A vault can have up to 256 MiB without attachments, which is more than 100,000 logins. If `NUTHATCH_MEMORY` is below 2048, the limit is an eighth of it. Attachments can have up to 100 MiB each and 5 GiB per account.
-
 The following table compares the CPU time per request with a baseline that makes the same system calls and commits and does nothing else. We measured both on a shared virtual machine with 2 cores. PostgreSQL's own CPU time is not included.
 
 | Request | Nuthatch | Baseline |
@@ -114,6 +112,22 @@ The following table compares the CPU time per request with a baseline that makes
 | Load a vault of 500 items (580 KB) | 214 µs | 103 µs |
 
 On the same machine, a change is on disk after 0.14 ms. Without a network in between, an attachment of 100 MiB is saved in 0.5 s and fetched in 0.3 s. `cargo bench --target x86_64-unknown-linux-musl` repeats these measurements, with `DATABASE_URL` set.
+
+## Limits
+
+| Resource | Limit | Beyond it |
+|---|---|---|
+| Vault without attachments | 256 MiB, or an eighth of `NUTHATCH_MEMORY` if that is less | 400 |
+| Attachment | 100 MiB | 400 |
+| Attachments of an account | 5 GiB | 400 |
+| Name of an account or a passkey | 256 bytes | 400 |
+| Sign-in requests waiting for approval, per account | 16 | 429 |
+| Body of a request | 100 MiB, or the limit of a vault if that is less | 413 |
+| Body of a request without a valid access token | 64 KiB | 413 |
+| Request line and headers | 16 KiB, 64 headers | 431, and the connection closes |
+| Time for a passkey prompt | 5 minutes in the browser, 10 minutes on the server | 400 |
+
+256 MiB hold more than 100,000 logins. The account page allows 64 UTF-16 units for the name of a passkey, which always fit in 256 bytes.
 
 ## Configuration
 
