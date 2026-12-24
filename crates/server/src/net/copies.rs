@@ -61,7 +61,6 @@ impl Wanted {
 }
 
 pub struct Folding {
-    pub uid: u128,
     /// bytes of first row, of others
     base: u64,
     grown: u64,
@@ -220,7 +219,7 @@ impl Loop {
             return None;
         }
         self.folds.remove(&uid);
-        self.folding = Some(Folding { uid, base, grown });
+        self.folding = Some(Folding { base, grown });
         Some(Job::Fold { uid, version, tip })
     }
 
@@ -230,7 +229,7 @@ impl Loop {
             Done::Lost(e) => return Err(e),
             Done::Found(all) => self.found(all),
             Done::Folded(uid, size) => {
-                if let Some(Folding { base, grown, .. }) = self.folding.take() {
+                if let Some(Folding { base, grown }) = self.folding.take() {
                     // after failure not again before there is much more
                     self.app.folded(uid, size.unwrap_or(base + grown), grown);
                 }
@@ -305,7 +304,7 @@ impl Loop {
         for file in files {
             let whole = self.app.peek(owner).is_some_and(|u| file::is_whole(u, file));
             if !whole && !self.coming.contains(&Name { owner, file }) {
-                store.parts.erase(owner, Some(file));
+                store.parts.erase(Name { owner, file });
             }
         }
     }

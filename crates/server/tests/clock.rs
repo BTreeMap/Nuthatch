@@ -78,6 +78,16 @@ fn an_access_token_lasts_an_hour_and_its_device_renews_it() {
 }
 
 #[test]
+fn a_session_on_the_account_page_lasts_fifteen_minutes() {
+    let (mut s, key, app) = start();
+    let page = App::page(&s, &key);
+    s.pass(880);
+    assert_eq!(sync(&s, &page), 200);
+    s.pass(40);
+    assert_eq!((sync(&s, &page), sync(&s, &app)), (401, 200));
+}
+
+#[test]
 fn a_socket_outlives_its_token_and_stays_awake() {
     let (mut s, key, app) = start();
     let mut socket = listen(&s, &app);
@@ -110,7 +120,8 @@ fn a_socket_is_answered_three_seconds_after_the_sync() {
 
 #[test]
 fn passkey_changes_need_a_touch_in_the_last_two_minutes() {
-    let (mut s, key, app) = start();
+    let (mut s, key, _) = start();
+    let app = App::page(&s, &key);
     let spare = Passkey::new(key.user.clone());
     let add = |s: &Server, app: &App| {
         let mut app = app.again(s);
@@ -148,10 +159,10 @@ fn a_challenge_waits_ten_minutes_for_its_answer() {
     assert_eq!(login(&s, &second), 400);
 
     // one for a new passkey too
-    let mut app = App::login(&s, &key, 1);
+    let mut app = App::page(&s, &key);
     let options = app.call("POST", "/api/webauthn/options", Value::Null).ok().json();
     s.pass(620);
-    let mut app = App::login(&s, &key, 1);
+    let mut app = App::page(&s, &key);
     let late = new_passkey(&Passkey::new(key.user.clone()), &options["options"]);
     assert_eq!(app.call("POST", "/api/webauthn", late).status, 400);
 }

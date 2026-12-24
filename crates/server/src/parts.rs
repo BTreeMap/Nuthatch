@@ -1,12 +1,11 @@
 //! Contents of attachments, row per part. Own connection: large file holds up no change.
 //!
 //! Written before log calls file whole, deleted after log dropped it. So a stop in between leaves only parts nobody asks for:
-//! those of users who left go at next start, others when user is next read.
+//! they go when user is next read.
 
 use crate::pg::{Pg, Refused, Target};
 use anyhow::{Result, bail};
 use bytes::Bytes;
-use nuthatch_core::engine::HEAD;
 use postgres_protocol::message::backend::Message;
 use std::collections::VecDeque;
 
@@ -74,16 +73,7 @@ impl Parts {
             ),
         )?;
         pg.prepare("erase", "DELETE FROM nuthatch_file WHERE owner = $1 AND file = $2")?;
-        pg.prepare("erase all", "DELETE FROM nuthatch_file WHERE owner = $1")?;
         pg.prepare("files", "SELECT file FROM nuthatch_file WHERE owner = $1 AND part = 0")?;
-        // whoever left has one empty row. Goes from owner to owner, not from part to part
-        pg.rows(&format!(
-            "WITH RECURSIVE o AS ((SELECT owner FROM nuthatch_file ORDER BY owner LIMIT 1) UNION ALL \
-             SELECT n.owner FROM o CROSS JOIN LATERAL \
-             (SELECT owner FROM nuthatch_file f WHERE f.owner > o.owner ORDER BY owner LIMIT 1) n) \
-             DELETE FROM nuthatch_file f USING o WHERE f.owner = o.owner \
-             AND NOT EXISTS (SELECT FROM nuthatch_log l WHERE l.owner = o.owner AND length(l.body) > {HEAD})"
-        ))?;
         pg.detach()?;
         Ok(Parts { pg, asked: VecDeque::new(), rows: Vec::new(), failed: false })
     }
@@ -109,14 +99,8 @@ impl Parts {
         self.ask("read", &[&[&owner], &[&file], &[&first.to_be_bytes()]], Asked::Transfer(ticket));
     }
 
-    /// No file: all of owner's.
-    pub fn erase(&mut self, owner: u128, file: Option<u128>) {
-        match file {
-            Some(file) => {
-                self.ask("erase", &[&[&owner.to_be_bytes()], &[&file.to_be_bytes()]], Asked::Nothing)
-            }
-            None => self.ask("erase all", &[&[&owner.to_be_bytes()]], Asked::Nothing),
-        }
+    pub fn erase(&mut self, name: Name) {
+        self.ask("erase", &[&[&name.owner.to_be_bytes()], &[&name.file.to_be_bytes()]], Asked::Nothing);
     }
 
     pub fn list(&mut self, owner: u128) {

@@ -51,24 +51,26 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - Commit, then answer. Session sets `synchronous_commit = on` itself.
 - Row is saved only behind the row its writer knows. Key `(owner, version)` alone is not enough: folding frees low versions, and writer with old copy fits in there.
 - Fold = user's rows up to a saved one become one row. Made from rows alone, each checked, never from memory: else damage gets a fresh checksum. Proved: changes nothing at any time, whatever was added behind meanwhile. Takes place of newest of them, only if that still begins with same `tip`, so newest row never goes away. Old rows go by `DELETE`, never `TRUNCATE`: a dump under way must see them.
-- User who leaves waits for fold of own rows: both delete same rows, in other order = deadlock.
-- Whoever left keeps one empty row: version is never used twice.
-- No change touches two users. Only thing they can meet in = `nuthatch_address` (email, owner), written in same statement as join or leave.
+- Nothing deletes an account. `Delta::Leave` and `Delta::DropPasskey` (ends every session too) = old rows: read, never written.
+- No change touches two users. Only thing they can meet in = `nuthatch_address` (email, owner), written in same statement as join.
 - One save = all users with changes, one commit. Every statement says how many rows it touched: none = only that user is in doubt. PostgreSQL error = everyone in that save is.
 - User in doubt leaves memory and is read again. Newest row begins with `tip` = saved, answer goes out. Anything else = answer becomes 503. Never guess, never answer first.
 - Lock on whole database stays: no check at save stops second server from answering out of old copy. And lock is free again only once lost session's commit has happened or never will: so lock first, then read. Pooler breaks this: connect directly.
 - Lost connection = all three closed, everyone out of memory, uploads over. Thread opens new `Store`. Requests wait in their input buffer, 503 after `PATIENCE`.
 - Row changed, missing in between, or of another user = that account is shut, others go on. Nothing of it is deleted, attachments neither.
-- Attachment = entry in log (`file.rs`) plus contents in `nuthatch_file` (`parts.rs`), raw bytes, one part per page, own connection. Entry says whole only after all parts are in; parts go only after log without entry is saved. So crash leaves only parts nobody names. Of users who left: next session deletes them. Of others: `Loop::clear`, first time user is in memory in a session. That connection does not wait for disk: log's next commit flushes all WAL before it.
+- Attachment = entry in log (`file.rs`) plus contents in `nuthatch_file` (`parts.rs`), raw bytes, one part per page, own connection. Entry says whole only after all parts are in; parts go only after log without entry is saved. So crash leaves only parts nobody names. `Loop::clear` deletes them, first time user is in memory in a session. That connection does not wait for disk: log's next commit flushes all WAL before it.
 - App keeps answer to announcement (`attachment/v2`) as its copy of item. So item changes there; end of upload changes only entry. Item changed at end = app's next edit refused.
 - Versions of one item never share a second, account revision rises with every change. Some apps cut revision to seconds, so core compares seconds.
 
 ## 3. Only passkey, device secret or approval makes session
 
 - One record per device. No session table. Token = 57 fixed bytes plus 32-byte tag, third part of a JWT-shaped string; first two parts only for apps, server never reads them.
-- Token names user, device, epoch, expiry. Epoch bump clears devices and requests to join.
+- App's token names user, device, epoch, expiry. Epoch bump clears devices and requests to join.
+- Account page = no device: no record, no refresh token, no socket. Its token names time of passkey touch instead, ends 15 minutes later.
+- Page or app = origin in passkey's response (`webauthn::check`): browser writes it, passkey signs it.
 - No password anywhere. Approved device signs in with password grant's wire shape; its password field holds access code only.
-- Adding, removing passkeys, rotation, deletion need passkey touch under two minutes old (`strong`). Approved device alone cannot.
+- Adding, removing passkeys, rotation = page only, touch under two minutes old. App never can: its token travels in address of `/notifications/hub`.
+- Removing passkey ends no session: user signs devices out one by one. Rotation ends all.
 - Stored secrets and access codes are hashes, compared as hashes: plain `==` leaks nothing useful by time. Raw secret comparison = `Key::check`.
 - Request identity comes only from `App::claims`, except link to one attachment: signed, 5 minutes, apps follow it without token. Handlers see vault only through `State::session`. Never take user id from body or path.
 - Challenges and invitations = signed statements, never stored. Challenge works once: passkey remembers newest it answered. Invitation holds account id and hash of email address, address itself stands next to it in link. Used invitation = account exists; no other record.
@@ -157,8 +159,8 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - Backup needs passkey touch under two minutes old: whole vault leaves at once.
 - Browser keeps date and vault revision of last backup, nothing else, ever. Revision is read before items: page never hides a change.
 - Address after `#` = place, never sent to server. Item ID stands there, name and search text never.
-- No idle timer: keys go when tab closes, signs out or reloads. `pagehide` signs page out.
-- Token lasts an hour, page renews it (`api.ts`). Passkey touch for removal or deletion asks for passkey that signed in, and refuses another account's.
+- Keys go when tab closes, signs out, reloads (`pagehide`), or session ends, by clock (`api.ts`). Server is not told: it keeps nothing of page.
+- Page never renews its session: next passkey touch brings next one. Touch for removal or backup asks for passkey that signed in, and refuses another account's.
 - Links in items: only `http` and `https` become links.
 
 ## Licence

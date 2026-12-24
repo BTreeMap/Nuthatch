@@ -5,7 +5,7 @@
 #[cfg(verus_keep_ghost)]
 use crate::crypto::tag_of;
 use crate::crypto::{Key, TAG};
-use crate::model::Claims;
+use crate::model::{Claims, Client};
 use vstd::bytes::*;
 use vstd::prelude::*;
 use vstd::slice::slice_subrange;
@@ -23,6 +23,8 @@ const CHALLENGE: u8 = 2;
 const INVITATION: u8 = 3;
 
 const LINK: u8 = 4;
+
+const PAGE: u8 = 5;
 
 #[derive(Clone, Copy)]
 struct Fields {
@@ -108,16 +110,9 @@ fn open(key: &Key, bytes: &[u8]) -> (r: Option<Fields>)
 }
 
 spec fn access_fields(c: Claims) -> Fields {
-    Fields {
-        kind: ACCESS,
-        a: c.uid,
-        b: c.dev,
-        x: c.epoch,
-        y: c.exp,
-        z: match c.strong {
-            Some(t) => (t + 1) as u64,
-            None => 0,
-        },
+    match c.client {
+        Client::App { dev } => Fields { kind: ACCESS, a: c.uid, b: dev, x: c.epoch, y: c.exp, z: 0 },
+        Client::Page { touched } => Fields { kind: PAGE, a: c.uid, b: 0, x: c.epoch, y: c.exp, z: touched },
     }
 }
 
@@ -128,33 +123,28 @@ pub closed spec fn access_bytes(key: Seq<u8>, c: Claims) -> Seq<u8> {
 
 pub fn access(key: &Key, c: &Claims) -> (out: Vec<u8>)
     ensures
-        c.strong != Some(u64::MAX) ==> out@ == access_bytes(key@, *c),
+        out@ == access_bytes(key@, *c),
 {
-    let z = match c.strong {
-        Some(t) if t < u64::MAX => t + 1,
-        _ => 0,
+    let (kind, b, z) = match c.client {
+        Client::App { dev } => (ACCESS, dev, 0),
+        Client::Page { touched } => (PAGE, 0, touched),
     };
-    seal(key, Fields { kind: ACCESS, a: c.uid, b: c.dev, x: c.epoch, y: c.exp, z })
+    seal(key, Fields { kind, a: c.uid, b, x: c.epoch, y: c.exp, z })
 }
 
 pub fn open_access(key: &Key, bytes: &[u8]) -> (r: Option<Claims>)
     ensures
         r is Some ==> bytes@ == access_bytes(key@, r->0),
 {
-    match open(key, bytes) {
-        Some(f) if f.kind == ACCESS => {
-            let c = Claims {
-                uid: f.a,
-                dev: f.b,
-                epoch: f.x,
-                exp: f.y,
-                strong: if f.z == 0 { None } else { Some(f.z - 1) },
-            };
-            assert(access_fields(c) == f);
-            Some(c)
-        },
-        _ => None,
-    }
+    let f = open(key, bytes)?;
+    let client = match f.kind {
+        ACCESS if f.z == 0 => Client::App { dev: f.b },
+        PAGE if f.b == 0 => Client::Page { touched: f.z },
+        _ => return None,
+    };
+    let c = Claims { uid: f.a, epoch: f.x, exp: f.y, client };
+    assert(access_fields(c) == f);
+    Some(c)
 }
 
 pub closed spec fn challenge_bytes(key: Seq<u8>, nonce: u128, who: u128, issued: u64) -> Seq<u8> {

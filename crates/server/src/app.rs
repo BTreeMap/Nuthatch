@@ -1,12 +1,13 @@
 use crate::account;
 use crate::hub::Push;
 use crate::memory::{self, Limits};
+use crate::parts::Name;
 use crate::phone::Phones;
 use crate::reader::Who;
 use crate::text;
 use crate::webauthn::Site;
 use nuthatch_core::crypto::{Key, random};
-use nuthatch_core::engine::{Engine, Sealed};
+use nuthatch_core::engine::{Engine, Row, Sealed};
 use nuthatch_core::state::{Claims, Op, Req, Resp, State, User, cost};
 use nuthatch_core::token::{SEALED, open_access};
 use serde::{Deserialize, Serialize};
@@ -25,8 +26,8 @@ pub struct App {
     /// no database session
     pub cut_off: bool,
     pub pushes: Vec<Push>,
-    /// contents to delete; no file = all of owner's
-    pub erased: Vec<(u128, Option<u128>)>,
+    /// contents to delete
+    pub erased: Vec<Name>,
     /// devices that just signed in, and when each last got something to open its vault with
     arriving: HashMap<u128, u64>,
 
@@ -77,8 +78,6 @@ pub struct Saving {
     pub version: u64,
     /// how newest row begins if it is saved
     pub tip: Vec<u8>,
-    /// user has left
-    gone: bool,
 }
 
 /// This user as of this version.
@@ -151,7 +150,7 @@ const BROKEN: Refusal =
 const ARRIVAL: u64 = 3000;
 
 pub const NEEDS_TOUCH: Refusal =
-    Refusal(403, "Sign in with your passkey again, then repeat this within two minutes.");
+    Refusal(403, "You can do this only on the account page, within two minutes of using your passkey.");
 
 impl App {
     pub fn new(secret: &[u8], site: Site, limits: Limits) -> App {
@@ -416,22 +415,15 @@ impl App {
         Ok(resp)
     }
 
-    /// Leaving user's rows all go: waits while they are being folded.
-    pub fn seal(&mut self, folding: Option<u128>) -> Vec<(u128, Sealed, Option<String>)> {
+    /// (user, row, address of one who joins)
+    pub fn seal(&mut self) -> Vec<(u128, Row, Option<String>)> {
         let mut all = Vec::with_capacity(self.changed.len());
         for uid in std::mem::take(&mut self.changed) {
-            if Some(uid) == folding && self.peek(uid).is_none() {
-                self.changed.insert(uid);
-                continue;
-            }
-            let Some(sealed) = self.with(|e| e.seal(uid)) else { continue };
+            let Some(Sealed { row, joins }) = self.with(|e| e.seal(uid)) else { continue };
             self.weigh(uid);
-            let newest = sealed.whole.as_ref().unwrap_or(&sealed.row);
-            let (version, tip) = (newest.version, newest.head.clone());
-            self.saving.insert(uid, Saving { version, tip, gone: sealed.before && !sealed.after });
-            let joins = !sealed.before && sealed.after;
-            let email = self.kept.get(&uid).and_then(|kept| kept.email.clone()).filter(|_| joins);
-            all.push((uid, sealed, email));
+            self.saving.insert(uid, Saving { version: row.version, tip: row.head.clone() });
+            let email = self.kept.get(&uid).filter(|_| joins).and_then(|kept| kept.email.clone());
+            all.push((uid, row, email));
         }
         all
     }
@@ -440,11 +432,6 @@ impl App {
     pub fn saved(&mut self, but: &[u128]) -> Vec<u128> {
         let (doubtful, saved): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.saving).into_iter().partition(|(uid, _)| but.contains(uid));
-        for (uid, _) in saved.iter().filter(|(_, saving)| saving.gone) {
-            // address is free again
-            let email = self.kept.get_mut(uid).and_then(|kept| kept.email.take());
-            email.map(|email| self.emails.remove(&email));
-        }
         for (uid, saving) in doubtful {
             self.drop(uid);
             self.doubtful.insert(uid, Some(saving));

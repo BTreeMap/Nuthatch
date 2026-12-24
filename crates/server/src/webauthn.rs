@@ -71,6 +71,8 @@ pub struct Seen {
     pub uid: u128,
     pub cred: u128,
     pub issued: u64,
+    /// by account page, not an app
+    pub page: bool,
     signed: Vec<u8>,
     signature: Vec<u8>,
 }
@@ -86,11 +88,12 @@ fn cred(id: &[u8]) -> u128 {
     u128::from_be_bytes(hash(id)[..16].try_into().expect("a hash is longer"))
 }
 
-/// All but signature: who made challenge, for what page, user was there.
-fn check(site: &Site, key: &Key, kind: &str, who: u128, client: &[u8], auth: &[u8]) -> Option<u64> {
+/// All but signature: who made challenge, for what page, user was there. (issued, on account page)
+fn check(site: &Site, key: &Key, kind: &str, who: u128, client: &[u8], auth: &[u8]) -> Option<(u64, bool)> {
     let data: ClientData = serde_json::from_slice(client).ok()?;
-    let origin = data.origin == site.origin || EXTENSIONS.contains(&data.origin.as_str());
-    if data.r#type != kind || !origin || data.cross_origin {
+    // browser writes it, passkey signs it
+    let page = data.origin == site.origin;
+    if data.r#type != kind || !(page || EXTENSIONS.contains(&data.origin.as_str())) || data.cross_origin {
         return None;
     }
     let flags = *auth.get(32)?;
@@ -98,7 +101,7 @@ fn check(site: &Site, key: &Key, kind: &str, who: u128, client: &[u8], auth: &[u
     {
         return None;
     }
-    open_challenge(key, &unb64(&data.challenge)?, who)
+    Some((open_challenge(key, &unb64(&data.challenge)?, who)?, page))
 }
 
 impl Assertion {
@@ -106,12 +109,13 @@ impl Assertion {
         let r = &self.response;
         let client = unb64(&r.client_data)?;
         let mut signed = unb64(&r.authenticator_data)?;
-        let issued = check(site, key, "webauthn.get", 0, &client, &signed)?;
+        let (issued, page) = check(site, key, "webauthn.get", 0, &client, &signed)?;
         signed.extend_from_slice(&sha256(&client));
         Some(Seen {
             uid: u128::from_be_bytes(unb64(r.user_handle.as_deref()?)?.try_into().ok()?),
             cred: cred(&unb64(&self.raw_id)?),
             issued,
+            page,
             signed,
             signature: unb64(&r.signature)?,
         })
@@ -138,9 +142,9 @@ impl Registration {
     pub fn read(&self, site: &Site, key: &Key, who: u128) -> Option<(Made, u64)> {
         let client = unb64(&self.client_data)?;
         let auth = unb64(&self.authenticator_data)?;
-        let issued = check(site, key, "webauthn.create", who, &client, &auth)?;
+        let (issued, page) = check(site, key, "webauthn.create", who, &client, &auth)?;
         // behind hash, flags, counter, AAGUID: length and credential id
-        if auth[32] & HAS_CREDENTIAL == 0 {
+        if !page || auth[32] & HAS_CREDENTIAL == 0 {
             return None;
         }
         let len = usize::from(u16::from_be_bytes(auth.get(53..55)?.try_into().ok()?));

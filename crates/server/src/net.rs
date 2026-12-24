@@ -98,7 +98,7 @@ pub struct Loop {
     /// being uploaded: one connection per file
     coming: HashSet<Name>,
     /// contents to delete, with what must be saved before each
-    erased: Vec<(Option<Shown>, u128, Option<u128>)>,
+    erased: Vec<(Option<Shown>, Name)>,
 
     wanted: Wanted,
     /// reader's last job was to look for users
@@ -551,7 +551,7 @@ impl Loop {
             && up.size() > 0
             && let Some(store) = &mut self.store
         {
-            store.parts.erase(name.owner, Some(name.file));
+            store.parts.erase(name);
         }
     }
 
@@ -597,15 +597,13 @@ impl Loop {
 
     /// Once it is saved that they are gone.
     fn erase(&mut self) {
-        for (owner, file) in std::mem::take(&mut self.app.erased) {
-            self.erased.push((self.app.unsaved(owner), owner, file));
+        for file in std::mem::take(&mut self.app.erased) {
+            self.erased.push((self.app.unsaved(file.owner), file));
         }
         // without session they stay: next one deletes them
         let Some(store) = &mut self.store else { return };
-        for (_, owner, file) in
-            self.erased.extract_if(.., |(shown, ..)| !shown.is_some_and(|s| self.app.waits(s)))
-        {
-            store.parts.erase(owner, file);
+        for (_, file) in self.erased.extract_if(.., |(shown, _)| !shown.is_some_and(|s| self.app.waits(s))) {
+            store.parts.erase(file);
         }
     }
 
@@ -700,8 +698,10 @@ impl Loop {
             };
             if socket.waits() {
                 match socket.seat {
-                    Seat::User(c) if self.app.arrives(c.dev) => return true,
-                    Seat::User(c) => self.app.arrived(c.dev),
+                    Seat::User(c) if c.device().is_some_and(|dev| self.app.arrives(dev)) => return true,
+                    Seat::User(c) => {
+                        c.device().inspect(|dev| self.app.arrived(*dev));
+                    }
                     Seat::Guest { uid, .. } if self.app.is_away(uid) => {
                         self.wanted.add(&Who::Id(uid), self.time);
                         return true;

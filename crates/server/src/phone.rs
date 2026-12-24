@@ -92,7 +92,6 @@ impl News {
         out.raw(r#","payload":{"userId":"#).id(self.uid);
         match self.topic {
             Topic::Vault => out.raw(r#","date":"#).date(self.at),
-            Topic::SignedOut => out.raw(r#","reason":null,"date":"#).date(self.at),
             Topic::Asked | Topic::Answered => out.raw(r#","id":"#).id(self.id),
             _ => {
                 out.raw(r#","organizationId":null,"collectionIds":null,"id":"#).id(self.id);
@@ -189,7 +188,7 @@ impl Relay {
         match job {
             Job::Register(phone, kind, address) => drop(self.phones.insert(phone, Some((kind, address)))),
             Job::Forget(phone) => drop(self.phones.insert(phone, None)),
-            Job::Tell(news) if matches!(news.topic, Topic::Asked | Topic::SignedOut) => {
+            Job::Tell(news) if news.topic == Topic::Asked => {
                 self.alone.push((Instant::now(), news));
             }
             Job::Tell(news) => {

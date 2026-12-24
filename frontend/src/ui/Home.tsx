@@ -1,19 +1,16 @@
 import { useEffect, useState } from "react";
-import { ChevronRight, Download, LockKeyholeOpen, Trash2 } from "lucide-react";
+import { ChevronRight, Download, LockKeyholeOpen } from "lucide-react";
 import { changed } from "#kit/answers.ts";
 import { Slip } from "#kit/Copy.tsx";
 import { Note } from "#kit/Note.tsx";
 import { Tile } from "#kit/Tile.tsx";
 import { useAnswer } from "#kit/useAnswer.ts";
-import { useConfirm } from "#kit/useConfirm.tsx";
-import { deleteAccount } from "../session.ts";
 import { CODE } from "../sources.ts";
 import { Backup } from "./Backup.tsx";
 import { Devices } from "./Devices.tsx";
 import { Page } from "./Page.tsx";
 import { Passkeys } from "./Passkeys.tsx";
 import { Requests } from "./Requests.tsx";
-import { useAction } from "./useAction.ts";
 
 export function Home() {
     return (
@@ -40,13 +37,7 @@ export function Home() {
 }
 
 function Account() {
-    const { busy, error, run } = useAction();
-    const [question, confirm] = useConfirm();
     const [coding, setCoding] = useState(false);
-    const remove = async () => {
-        const ask = { tile: <Tile icon={Trash2} large />, title: "Delete your account?", body: "Deletes the account and all items on this server. This cannot be undone.", action: "Delete", danger: true };
-        if (await confirm(ask)) void run(deleteAccount);
-    };
     return (
         <section className="group">
             <h2>Account</h2>
@@ -56,13 +47,7 @@ function Account() {
                     <span className="grow">Code for exports</span>
                 </button>
                 {coding && <Code />}
-                <button type="button" className="row" disabled={busy} onClick={remove}>
-                    <Tile icon={Trash2} />
-                    <span className="grow bad">Delete account</span>
-                </button>
             </div>
-            {error && <Note>{error}</Note>}
-            {question}
         </section>
     );
 }

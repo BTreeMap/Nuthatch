@@ -5,8 +5,8 @@ use crate::text::{b64, parse_uuid, put_b64, unb64_exact, uuid_text};
 use crate::vault;
 use crate::webauthn::{Assertion, Registration};
 use nuthatch_core::crypto::{hash, random};
-use nuthatch_core::model::{ANSWER_LIFE, TOKEN_LIFE};
-use nuthatch_core::state::{Ask, Asserted, Claims, Device, Op, Passkey, Req, Resp, User};
+use nuthatch_core::model::ANSWER_LIFE;
+use nuthatch_core::state::{Ask, Asserted, Claims, Client, Device, Op, Passkey, Req, Resp, User};
 use nuthatch_core::token::{SEALED, access, challenge, invitation, open_invitation};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
@@ -201,8 +201,8 @@ pub fn drop_passkey(app: &mut App, c: &Claims, cred: u128) -> Answer {
     if app.user(c)?.passkeys.len() == 1 {
         return Err(Refusal(400, "This is your last passkey. Add another one before you remove it."));
     }
-    app.act(c, Op::DropPasskey { cred })?;
-    app.announce(Push::account(c.uid, Topic::SignedOut, 0, app.now));
+    app.act(c, Op::RemovePasskey { cred })?;
+    app.announce(Push::account(c.uid, Topic::Vault, 0, app.now));
     Ok(())
 }
 
@@ -358,7 +358,7 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
             Resp::Token(c) => {
                 out.raw(r#"{"access_token":""#);
                 put_token(app, &c, &g.client, out);
-                out.raw(r#"","expires_in":"#).number(TOKEN_LIFE / 1000);
+                out.raw(r#"","expires_in":"#).number((c.exp - app.now) / 1000);
                 out.raw(r#","token_type":"Bearer","scope":"api offline_access","refresh_token":"#)
                     .text(&g.refresh);
                 out.raw("}");
@@ -377,7 +377,6 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
             created: app.now,
         }),
     };
-    let dev = parse_uuid(&g.device).ok_or(UNREADABLE)?;
     let mut approved = None;
     let (request, cred) = match &*g.kind {
         "webauthn" => {
@@ -387,7 +386,10 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
             if !seen.signed_by(&public) {
                 return Err(FAILED);
             }
-            let by = Asserted { uid: seen.uid, cred: seen.cred, public, issued: seen.issued };
+            // page is no device
+            let dev = if seen.page { 0 } else { parse_uuid(&g.device).ok_or(UNREADABLE)? };
+            let by =
+                Asserted { uid: seen.uid, cred: seen.cred, public, issued: seen.issued, page: seen.page };
             (Req::Login { by, dev, device: device() }, Some(seen.cred))
         }
         // approval by other device comes as password sign-in
@@ -414,9 +416,11 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
     let keys = Keyring::of(u);
     out.raw(r#"{"access_token":""#);
     put_token(app, &c, &g.client, out);
-    out.raw(r#"","refresh_token":""#);
-    put_b64(out, &[&c.uid.to_be_bytes()[..], &c.dev.to_be_bytes(), &secret].concat());
-    out.raw(r#"","expires_in":"#).number(TOKEN_LIFE / 1000);
+    if let Client::App { dev } = c.client {
+        out.raw(r#"","refresh_token":""#);
+        put_b64(out, &[&c.uid.to_be_bytes()[..], &dev.to_be_bytes(), &secret].concat());
+    }
+    out.raw(r#"","expires_in":"#).number((c.exp - app.now) / 1000);
     out.raw(r#","token_type":"Bearer","scope":"api offline_access","unofficialServer":true"#);
     // apps insist on these even without password
     out.raw(r#","Kdf":0,"KdfIterations":600000,"KdfMemory":null,"KdfParallelism":null"#);
@@ -443,7 +447,9 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
         out.raw(r#","CredentialId":"#).text(&i.id).raw(r#","Transports":[]}"#);
     }
     out.raw("}}");
-    app.signed_in(c.dev);
+    if let Client::App { dev } = c.client {
+        app.signed_in(dev);
+    }
     Ok(())
 }
 
@@ -465,7 +471,8 @@ fn put_token(app: &App, c: &Claims, client: &str, out: &mut Vec<u8>) {
         email: &'a str,
         email_verified: bool,
         premium: bool,
-        device: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
         scope: [&'a str; 2],
         amr: [&'a str; 1],
     }
@@ -481,7 +488,7 @@ fn put_token(app: &App, c: &Claims, client: &str, out: &mut Vec<u8>) {
         email: &p.email,
         email_verified: true,
         premium: true,
-        device: uuid_text(c.dev),
+        device: c.device().map(uuid_text),
         scope: ["api", "offline_access"],
         amr: ["Application"],
     };
@@ -518,7 +525,7 @@ fn put_policy(out: &mut Vec<u8>, policy: u8) {
 
 /// By apps' numbers.
 fn kind(u: &User, c: &Claims) -> u8 {
-    u.devices.get(c.dev).map_or(14, |d| info::<DeviceInfo>(&d.info).r#type)
+    c.device().and_then(|dev| u.devices.get(dev)).map_or(14, |d| info::<DeviceInfo>(&d.info).r#type)
 }
 
 fn put_profile(u: &User, c: &Claims, out: &mut Vec<u8>) {
@@ -583,7 +590,9 @@ pub fn keys(app: &App, c: &Claims, out: &mut Vec<u8>) -> Answer {
 
 pub fn sync(app: &mut App, c: &Claims, domains: bool, out: &mut Vec<u8>) -> Answer {
     vault::tidy(app, c)?;
-    app.synced(c.dev);
+    if let Client::App { dev } = c.client {
+        app.synced(dev);
+    }
     let u = app.user(c)?;
     out.raw(r#"{"object":"sync","profile":"#);
     put_profile(u, c, out);
@@ -639,17 +648,6 @@ pub fn check_code(app: &App, c: &Claims, body: &[u8]) -> Answer {
 
 pub const DOMAINS: &str = r#"{"object":"domains","equivalentDomains":[],"globalEquivalentDomains":[]}"#;
 
-pub fn leave(app: &mut App, c: &Claims) -> Answer {
-    app.act(c, Op::Leave).map_err(|e| match e.0 {
-        // 403 would sign app out without a word
-        403 => Refusal(400, "You can delete your account only on the account page."),
-        _ => e,
-    })?;
-    app.erased.push((c.uid, None));
-    app.announce(Push::account(c.uid, Topic::SignedOut, 0, app.now));
-    Ok(())
-}
-
 fn put_device(dev: u128, d: &Device, asks: &[(u128, &Ask)], out: &mut Vec<u8>) {
     let i: DeviceInfo = info(&d.info);
     out.raw(r#"{"object":"device","id":"#).id(dev).raw(r#","identifier":"#).id(dev);
@@ -698,9 +696,6 @@ pub fn concerns_phones(app: &App, push: &Push) -> bool {
     if push.guest || push.only.is_some() {
         return false;
     }
-    if push.topic == Topic::SignedOut {
-        return true;
-    }
     let devices = app.peek(push.uid).map(|u| u.devices.pairs());
     devices.unwrap_or_default().iter().any(|(dev, d)| Some(*dev) != push.by && is_phone(d))
 }
@@ -714,15 +709,16 @@ struct Address {
 /// Refused app asks again at next start, so push works soon after it is turned on.
 pub fn set_address(app: &App, c: &Claims, body: &[u8]) -> Answer {
     let sent: Address = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
-    let device = app.user(c)?.devices.get(c.dev).ok_or(NOT_FOUND)?;
+    let dev = c.device().ok_or(NOT_FOUND)?;
+    let device = app.user(c)?.devices.get(dev).ok_or(NOT_FOUND)?;
     let phones = app.phones.as_ref().filter(|_| is_phone(device)).ok_or(NOT_FOUND)?;
-    phones.register(c.uid, c.dev, info::<DeviceInfo>(&device.info).r#type, sent.push_token);
+    phones.register(c.uid, dev, info::<DeviceInfo>(&device.info).r#type, sent.push_token);
     Ok(())
 }
 
 pub fn clear_address(app: &App, c: &Claims) {
-    if let Some(phones) = &app.phones {
-        phones.forget(c.uid, c.dev);
+    if let (Some(phones), Some(dev)) = (&app.phones, c.device()) {
+        phones.forget(c.uid, dev);
     }
 }
 

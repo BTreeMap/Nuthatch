@@ -1,6 +1,6 @@
 import type { Source } from "#kit/answers.ts";
 import { read } from "./api.ts";
-import { DEVICE, get } from "./session.ts";
+import { get } from "./session.ts";
 import { phrase } from "./lib/phrase.ts";
 import words from "./words.txt?url";
 
@@ -23,15 +23,13 @@ export const PASSKEYS: Source<Passkey[]> = {
 
 export interface Device {
     id: string;
-    identifier: string;
     typeName: string;
     creationDate: string;
 }
 
-// Without this page itself: it has "Sign out".
 export const DEVICES: Source<Device[]> = {
     key: "devices",
-    read: async (signal) => (await read<List<Device>>("api/devices", signal)).data.filter((d) => d.identifier !== DEVICE).sort(oldest),
+    read: async (signal) => (await read<List<Device>>("api/devices", signal)).data.sort(oldest),
 };
 
 export interface Request {

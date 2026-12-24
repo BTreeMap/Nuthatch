@@ -46,7 +46,7 @@ pub struct Push {
 
 impl Push {
     pub fn vault(c: &Claims, topic: Topic, id: u128, at: u64) -> Push {
-        Push { uid: c.uid, guest: false, only: None, topic, id, by: Some(c.dev), at, phones: false }
+        Push { uid: c.uid, guest: false, only: None, topic, id, by: c.device(), at, phones: false }
     }
 
     pub fn account(uid: u128, topic: Topic, id: u128, at: u64) -> Push {
@@ -63,7 +63,9 @@ impl Push {
 
     pub fn reaches(&self, seat: &Seat) -> bool {
         match seat {
-            Seat::User(c) => !self.guest && c.uid == self.uid && self.only.is_none_or(|dev| dev == c.dev),
+            Seat::User(c) => {
+                !self.guest && c.uid == self.uid && (self.only.is_none() || self.only == c.device())
+            }
             Seat::Guest { rq, .. } => self.guest && *rq == self.id,
         }
     }
@@ -242,6 +244,7 @@ pub fn receive(socket: &mut Socket, buf: &mut [u8], out: &mut Vec<u8>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nuthatch_core::state::Client;
 
     #[test]
     fn accepts_as_the_rfc_does() {
@@ -256,7 +259,8 @@ mod tests {
 
     #[test]
     fn updates_start_with_the_answer() {
-        let mut socket = Socket::new(Seat::User(Claims { uid: 1, dev: 2, epoch: 0, exp: 0, strong: None }));
+        let mut socket =
+            Socket::new(Seat::User(Claims { uid: 1, epoch: 0, exp: 0, client: Client::App { dev: 2 } }));
         let mut out = Vec::new();
         let update = Push::account(1, Topic::Vault, 0, 0);
         socket.answer(&mut out);
@@ -271,7 +275,8 @@ mod tests {
 
     #[test]
     fn a_sign_out_does_not_wait() {
-        let mut socket = Socket::new(Seat::User(Claims { uid: 1, dev: 2, epoch: 0, exp: 0, strong: None }));
+        let mut socket =
+            Socket::new(Seat::User(Claims { uid: 1, epoch: 0, exp: 0, client: Client::App { dev: 2 } }));
         let mut out = Vec::new();
         assert_eq!(receive(&mut socket, &mut handshake(), &mut out), Ok(9));
         socket.tell(&Push::account(1, Topic::SignedOut, 0, 0), b"bye", &mut out);

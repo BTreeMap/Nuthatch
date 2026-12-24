@@ -195,12 +195,9 @@ fn a_refused_save_undoes_itself_and_shuts_nobody_out() {
     refuse(&s, before["profile"]["id"].as_str().unwrap());
     let mut edit = cipher("2.two|x|y");
     edit["lastKnownRevisionDate"] = made["revisionDate"].clone();
-    for (method, path, body) in [
-        ("PUT", &*path, edit),
-        ("POST", "/api/ciphers", cipher("2.new|x|y")),
-        ("DELETE", &path, Value::Null),
-        ("DELETE", "/api/accounts", Value::Null),
-    ] {
+    for (method, path, body) in
+        [("PUT", &*path, edit), ("POST", "/api/ciphers", cipher("2.new|x|y")), ("DELETE", &path, Value::Null)]
+    {
         let refused = a.call(method, path, body);
         assert_eq!((refused.status, refused.message().contains("could not save")), (503, true));
         assert_eq!(a.sync(), before, "{method} {path}");
@@ -218,8 +215,7 @@ fn a_refused_save_undoes_itself_and_shuts_nobody_out() {
     // nor is challenge used up
     b.http.call("POST", "/identity/connect/token", &[], &body).ok();
     a.call("POST", "/api/ciphers", cipher("2.new|x|y")).ok();
-    a.call("DELETE", "/api/accounts", Value::Null).ok();
-    assert_eq!(names(&mut b).get("2.b|x|y"), Some(&4));
+    assert_eq!(names(&mut b).get("2.b|x|y"), Some(&3));
 }
 
 #[test]

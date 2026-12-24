@@ -1,9 +1,9 @@
-// Account page: invitations, passkeys, deletion.
+// Account page: invitations, passkeys.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ORIGIN, path } from "./world.mjs";
 
-test("an account from invitation to deletion", (t) => path(t, async (w) => {
+test("an account and its passkeys", (t) => path(t, async (w) => {
   const joe = await w.browser();
   const { page } = joe;
   const note = (text) => page.getByText(text).waitFor();
@@ -64,37 +64,18 @@ test("an account from invitation to deletion", (t) => path(t, async (w) => {
   await joe.signIn();
   await joe.lists(["Wifi"]);
 
-  // signs out every device at once; other passkey still opens everything
-  await joe.signInToPage();
-  await joe.restarts(async () => {
-    await joe.press("Remove First passkey");
-    await joe.press("Remove");
-    await note("all your devices are signed out.");
-  });
   // dropped request is sent again
   await page.route("**/api/devices", (r) => r.abort(), { times: 1 });
   await joe.signInToPage();
-  assert.equal(await passkeys.count(), 1);
+  // even the one that signed in can go: it opens nothing more, and nobody is signed out
+  await joe.press("Remove Security key");
+  await joe.press("Remove");
+  await passkeys.nth(1).waitFor({ state: "detached" });
   assert.equal(await passkeys.getByRole("button").count(), 0, "the last passkey stays");
-  await joe.open("");
-  await joe.signIn();
+  assert.equal(await joe.rows("Devices").count(), 1, "the page is no device");
   await joe.lists(["Wifi"]);
-
-  // address is free again
-  await joe.signInToPage();
-  await joe.restarts(async () => {
-    await joe.press("Delete account");
-    await joe.press("Delete");
-    await note("Your account is deleted.");
-  });
-  await joe.button("Log in with passkey").waitFor();
   await page.goto(ORIGIN);
   await joe.press("Sign in");
   await note("The server did not accept this passkey.");
-  w.refused.length = 0;
-  await key.remove();
-  await phone.remove();
-  await joe.provider();
-  await create(w.invite("joe@example.org"));
-  await joe.rows("Passkeys").waitFor();
+  w.expect("400 POST /identity/connect/token");
 }));

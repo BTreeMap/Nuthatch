@@ -247,7 +247,7 @@ fn a_backup_made_while_the_server_works_can_be_restored() {
         most = count(s.sql("SELECT count(*) FROM nuthatch_log"));
         a.call("PUT", &path, json!({"folderId": null, "favorite": true})).ok();
     }
-    b.call("DELETE", "/api/accounts", Value::Null).ok();
+    b.call("POST", "/api/folders", json!({"name": "2.f|o|l"})).ok();
     let mut restored = Server::new();
     restored.boot();
     restored.kill();
@@ -299,55 +299,4 @@ fn one_account_moves_to_another_database() {
     b.reconnect(&other);
     assert_eq!(b.call("GET", "/api/sync", Value::Null).status, 401);
     assert_eq!(count(other.sql("SELECT count(DISTINCT owner) FROM nuthatch_log")), 1);
-}
-
-#[test]
-fn whoever_leaves_leaves_nothing_and_may_come_back() {
-    let mut s = Server::start();
-    let (invite, email) = s.invite("a@example.org");
-    let mut http = Http::new(s.port);
-    let mut join = || {
-        let body = json!({"invite": invite, "email": email}).to_string();
-        let options = http.call("POST", "/api/join/options", &[], body.as_bytes()).ok().json();
-        let user = base64::Engine::decode(
-            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
-            options["options"]["user"]["id"].as_str().unwrap(),
-        );
-        let key = Passkey::new(user.unwrap());
-        let body = json!({
-            "invite": invite, "email": email, "keys": keys(), "passkey": new_passkey(&key, &options["options"]),
-        });
-        http.call("POST", "/api/join", &[], body.to_string().as_bytes()).ok();
-        key
-    };
-    let rows = |s: &Server| s.sql("SELECT length(body)::bigint, version FROM nuthatch_log ORDER BY version");
-    let key = join();
-    let mut app = App::login(&s, &key, 1);
-    app.call("POST", "/api/ciphers", cipher("2.old|x|y")).ok();
-    let old = app.token.clone();
-    app.call("DELETE", "/api/accounts", Value::Null).ok();
-    assert_eq!(app.call("GET", "/api/sync", Value::Null).status, 401);
-    // random id and number stay: no version is ever used twice
-    let left = rows(&s);
-    assert_eq!(
-        (left.len(), count(left.clone()), i64::from_be_bytes(left[0][1][..].try_into().unwrap())),
-        (1, 34, 4)
-    );
-    assert_eq!(s.sql("SELECT FROM nuthatch_address").len(), 0);
-
-    let key = join();
-    let mut app = App::login(&s, &key, 1);
-    app.call("POST", "/api/ciphers", cipher("2.new|x|y")).ok();
-    for _ in 0..2 {
-        let sync = app.sync();
-        assert_eq!(
-            (sync["ciphers"].as_array().unwrap().len(), &sync["ciphers"][0]["name"]),
-            (1, &json!("2.new|x|y"))
-        );
-        s.kill();
-        s.boot();
-        app.reconnect(&s);
-    }
-    assert_ne!(old, app.token);
-    assert_eq!(rows(&s).len(), 4);
 }

@@ -213,6 +213,16 @@ impl Session {
         };
         let mut http = Http::new(self.s.port);
         let options = http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json();
+        if name == "page" {
+            let key = self.keys[key].assert_at(&options["options"], ORIGIN).to_string();
+            let body = form(&[("grant_type", "webauthn"), ("client_id", "web"), ("deviceResponse", &key)]);
+            let answer = http.call("POST", "/identity/connect/token", &[], &body);
+            let login = answer.json();
+            let token = login["access_token"].as_str().unwrap().to_owned();
+            let app = App { http, device: String::new(), token, refresh: String::new(), login };
+            self.actors.insert(name.to_owned(), Actor { app, socket: None });
+            return answer;
+        }
         let body = login_body(&self.keys[key], &options, &device_id(n), kind);
         let answer = http.call("POST", "/identity/connect/token", &[], &body);
         let app = App::from(http, answer.json(), n);

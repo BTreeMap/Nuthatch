@@ -1,4 +1,4 @@
-// Only way to server. Renews session hourly.
+// Only way to server.
 export class Refused extends Error {
     readonly status: number;
 
@@ -10,19 +10,20 @@ export class Refused extends Error {
 
 export interface Tokens {
     access_token: string;
-    refresh_token: string;
     expires_in: number;
 }
 
-let session: { access: string; refresh: string; until: number } | undefined;
+let session: { access: string; until: number } | undefined;
 let ended: () => void = () => {};
 
-// `onEnd`: server no longer knows this page.
-export function begin({ access_token, refresh_token, expires_in }: Tokens, onEnd: () => void): void {
-    // minute early, for slow requests
-    session = { access: access_token, refresh: refresh_token, until: Date.now() + (expires_in - 60) * 1000 };
+// Next begins with next passkey touch.
+export function begin({ access_token, expires_in }: Tokens, onEnd: () => void): void {
+    session = { access: access_token, until: Date.now() + expires_in * 1000 };
     ended = onEnd;
 }
+
+// By clock: timer set for the end stands still while computer sleeps.
+setInterval(() => session && Date.now() >= session.until && ended(), 1000);
 
 export function end(): void {
     session = undefined;
@@ -30,12 +31,12 @@ export function end(): void {
 
 type Body = URLSearchParams | object | undefined;
 
-async function request<T>(method: string, path: string, body?: Body, signal?: AbortSignal, more: RequestInit = {}): Promise<T> {
+async function request<T>(method: string, path: string, body?: Body, signal?: AbortSignal): Promise<T> {
     const headers: Record<string, string> = {};
     const mine = session;
     if (mine) headers.authorization = `Bearer ${mine.access}`;
     if (body && !(body instanceof URLSearchParams)) headers["content-type"] = "application/json";
-    const init: RequestInit = { method, headers, cache: "no-store", signal, body: body && (body instanceof URLSearchParams ? body : JSON.stringify(body)), ...more };
+    const init: RequestInit = { method, headers, cache: "no-store", signal, body: body && (body instanceof URLSearchParams ? body : JSON.stringify(body)) };
     const r = await fetch(path, init)
         // Dropped by network change or restarting extension. Reading twice is harmless.
         .catch((e) => (method === "GET" && !signal?.aborted ? fetch(path, init) : Promise.reject(e)))
@@ -50,41 +51,10 @@ async function request<T>(method: string, path: string, body?: Body, signal?: Ab
     throw new Refused(r.status, isOurs ? JSON.parse(text).message : `The server returned an error (HTTP ${r.status}). Try again later.`);
 }
 
-let renewing: Promise<void> | undefined;
-
-// Requests at once share one renewal.
-async function renewed(): Promise<void> {
-    if (!session || Date.now() < session.until) return;
-    const form = new URLSearchParams({ grant_type: "refresh_token", client_id: "web", refresh_token: session.refresh });
-    renewing ??= request<Tokens>("POST", "identity/connect/token", form)
-        .then(
-            (tokens) => session && begin(tokens, ended),
-            (e) => {
-                // Refused: session over. Other failure may pass.
-                if (!(e instanceof Refused && e.status < 500)) throw e;
-                ended();
-                throw new Error("Your session has ended. Sign in again.");
-            },
-        )
-        .finally(() => (renewing = undefined));
-    await renewing;
-}
-
 // Vault screens may import this, not `write` (eslint.config.js).
-export async function read<T>(path: string, signal?: AbortSignal): Promise<T> {
-    await renewed();
-    return request<T>("GET", path, undefined, signal);
-}
+export const read = <T>(path: string, signal?: AbortSignal) => request<T>("GET", path, undefined, signal);
 
-export async function write<T = void>(method: "POST" | "PUT" | "DELETE", path: string, body?: Body): Promise<T> {
-    await renewed();
-    return request<T>(method, path, body);
-}
-
-// Goes out even while page closes.
-export function leave(path: string): void {
-    void request("DELETE", path, undefined, undefined, { keepalive: true }).catch(() => {});
-}
+export const write = <T = void>(method: "POST" | "PUT" | "DELETE", path: string, body?: Body) => request<T>(method, path, body);
 
 export async function download(link: string): Promise<Uint8Array> {
     const r = await fetch(link, { cache: "no-store" }).catch(() => null);

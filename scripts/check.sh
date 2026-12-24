@@ -45,21 +45,17 @@ without "approval"                     $'    &&& u.asks[rq].key is Some\n' ''
 without "access code"                  $'    &&& u.asks[rq].code == code\n' ''
 without "single-use approval"          'asks: u.asks.remove(rq), ..u }' '..u }'
 without "refresh secret"               $'&& u.devices[dev].secret\n                        == secret' ''
-without "strength only from a passkey" 'grant(uid, dev, u, now, None))
-                    } else {
-                        deny
-                    },
-                    Req::Knock' 'grant(uid, dev, u, now, Some(now)))
-                    } else {
-                        deny
-                    },
-                    Req::Knock'
+without "page session only from page"  'else if by.page {' 'else if true {'
+without "end of a session"             'now < c.exp && ' ''
+without "length of a page session"     'PAGE_LIFE: u64 = 900_000' 'PAGE_LIFE: u64 = 3_600_000'
+without "page only for passkeys"       'c.client is Page && now' 'c.client is App || now'
 without "recent passkey to add one"    'if fresh(c, now) && !u.passkeys' 'if !u.passkeys'
 without "recent passkey to rotate"     'if !fresh(c, now)' 'if false'
-without "recent passkey to leave"      'Op::Leave => if fresh(c, now)' 'Op::Leave => if true'
 without "last passkey rule"            ' && u.passkeys.dom().len() > 1' ''
 without "epoch check"                  'c.epoch == u.epoch && now' 'now'
-without "device check"                 ' && u.devices.contains_key(c.dev)' ''
+without "device check"                 'Client::App { dev } => u.devices.contains_key(dev)' 'Client::App { dev } => true'
+without "removal that ends no session" 'Delta::RemovePasskey { cred } => Some(User { passkeys: u.passkeys.remove(cred), ..u })' \
+    'Delta::RemovePasskey { cred } => Some(ended(User { passkeys: u.passkeys.remove(cred), ..u }))'
 without "epoch step"                   '(u.epoch + 1) as u64' 'u.epoch'
 without "revision check"               'if !current {' 'if false {'
 without "a new second for a new version" 'let t = if old { beyond(u.items[id].rev, t) } else { t };' ''

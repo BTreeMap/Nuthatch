@@ -147,10 +147,11 @@ impl Download {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nuthatch_core::state::Client;
 
     #[test]
     fn an_upload_that_failed_is_read_to_its_end() {
-        let claims = Claims { uid: 1, dev: 1, epoch: 0, exp: 0, strong: None };
+        let claims = Claims { uid: 1, epoch: 0, exp: 0, client: Client::App { dev: 1 } };
         let head = b"--b\r\nContent-Disposition: form-data; name=\"data\"; filename=\"f\"\r\n\r\n";
         let body = [&head[..], &vec![7; 4 * CHUNK], b"\r\n--b--\r\n"].concat();
         let manner = Manner { origin: None, close: false };
