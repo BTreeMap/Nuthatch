@@ -1,23 +1,26 @@
 import { Slip } from "#kit/Copy.tsx";
 import { Page } from "./Page.tsx";
 import { Requests } from "./Requests.tsx";
-import { useUser } from "./useSession.ts";
 
 export function Connect() {
-    const { email } = useUser();
     return (
         <Page up="#">
             <Requests />
             <section className="group">
                 <h1>Connect an app</h1>
+                <div className="step">
+                    <p>
+                        In the app, choose <b>Self-hosted</b> and enter the server URL:
+                    </p>
+                    <div className="line">
+                        <Slip text={location.origin} what="server URL" />
+                    </div>
+                </div>
                 <p>
-                    In a Bitwarden app, choose <b>Self-hosted</b> and enter <Slip text={location.origin} what="address" />
+                    In Chrome, Edge and other Chromium browsers, choose <b>Log in with passkey</b>.
                 </p>
                 <p>
-                    In an extension for Chrome, Edge or another Chromium browser, choose <b>Log in with passkey</b>.
-                </p>
-                <p>
-                    In any other app, enter <Slip text={email} what="email address" /> and choose <b>Log in with device</b>. The app shows five words, and its request appears on this page. Approve it if the words are the same.
+                    In other apps, enter your email and choose <b>Log in with device</b>. Approve the request here if the words match.
                 </p>
             </section>
         </Page>

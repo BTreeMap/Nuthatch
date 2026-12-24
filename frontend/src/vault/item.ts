@@ -82,7 +82,7 @@ const RULES: readonly Rule[] = [
     ["IBAN", "bankAccount.iban", "secret"],
     ["SWIFT code", "bankAccount.swiftCode"],
     ["PIN", "bankAccount.pin", "secret"],
-    ["Phone of the bank", "bankAccount.bankContactPhone"],
+    ["Bank phone", "bankAccount.bankContactPhone"],
 
     ["Name", "driversLicense.firstName driversLicense.middleName driversLicense.lastName", "text", " "],
     ["License number", "driversLicense.licenseNumber", "secret"],
@@ -158,7 +158,7 @@ function custom(field: Members): Fact[] {
     const [{ name, value: text = "" }, more] = split(field, "name", "value");
     const { type } = field;
     const label = name === UNREADABLE || !name ? "Field" : name;
-    if (name === UNREADABLE) more.push({ label: "Name of this field", text: UNREADABLE, kind: "text" });
+    if (name === UNREADABLE) more.push({ label: "Field name", text: UNREADABLE, kind: "text" });
     if (type === FIELD.linked && !text) return [{ label, text: "Linked to another field", kind: "text" }, ...more];
     if (type === FIELD.checkbox && (text === "true" || text === "false")) return [{ label, text: text === "true" ? "Yes" : "No", kind: "text" }, ...more];
     return [{ label, text, kind: type === FIELD.hidden ? "secret" : "text" }, ...more];

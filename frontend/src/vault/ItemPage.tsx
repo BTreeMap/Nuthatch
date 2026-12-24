@@ -1,11 +1,14 @@
 import { Download, File, Fingerprint } from "lucide-react";
+import { Empty } from "#kit/Animal.tsx";
 import { IconButton } from "#kit/Button.tsx";
 import { CopyButton } from "#kit/Copy.tsx";
-import { Note } from "#kit/Note.tsx";
+import { InPlace } from "#kit/InPlace.tsx";
 import { Tile } from "#kit/Tile.tsx";
+import { Unread } from "#kit/Unread.tsx";
 import { Unroll } from "#kit/Unroll.tsx";
 import { useAnswer } from "#kit/useAnswer.ts";
 import { day } from "#kit/words.ts";
+import { nuthatch } from "../face.tsx";
 import { Page } from "../ui/Page.tsx";
 import { useAction } from "../ui/useAction.ts";
 import type { Entry } from "./entries.ts";
@@ -16,13 +19,18 @@ import { opened, saveFile, type Opened } from "./opened.ts";
 import { entry } from "./source.ts";
 
 export function ItemPage({ id }: { id: string }) {
-    const { value: item, error } = useAnswer(entry(id));
+    const answer = useAnswer(entry(id));
+    const { value: item } = answer;
     return (
         <Page up="#vault">
-            {error && <Note>{error}</Note>}
             {item && <Shown key={id} entry={item} />}
-            {item === null && <Note>This item is not in your vault any more.</Note>}
-            {item === undefined && !error && <Unroll ready={false} />}
+            {item === null && <Empty face={nuthatch}>This item does not exist</Empty>}
+            {answer.tag === "failed" && (
+                <Unread face={nuthatch} busy={answer.busy}>
+                    {answer.error}
+                </Unread>
+            )}
+            {answer.tag === "waiting" && <Unroll ready={false} />}
         </Page>
     );
 }
@@ -51,15 +59,14 @@ function Shown({ entry }: { entry: Entry }) {
                     </div>
                 )}
             </section>
-            {error && <Note>This page cannot read this item. It may be damaged, or newer than this server. Try a Bitwarden app.</Note>}
-            {(item || !error) && <Unroll ready={item !== undefined}>{item && <Content entry={entry} item={item} />}</Unroll>}
+            {error ? <Empty face={nuthatch}>Could not read this item</Empty> : <Unroll ready={item !== undefined}>{item && <Content entry={entry} item={item} />}</Unroll>}
         </>
     );
 }
 
 function Content({ entry, item }: { entry: Entry; item: Opened }) {
     const { facts, passkeys, old, attachments } = item;
-    if (isEmpty(item) && attachments.length === 0) return <p className="soft">This item holds nothing but its name.</p>;
+    if (isEmpty(item) && attachments.length === 0) return <p className="soft">This item is empty.</p>;
     return (
         <div className="shelves">
             {(facts.length > 0 || passkeys.length > 0) && (
@@ -72,7 +79,7 @@ function Content({ entry, item }: { entry: Entry; item: Opened }) {
                             <div className="grow">
                                 <dt className="soft small">Passkey</dt>
                                 <dd>{whose === UNREADABLE ? "Not readable" : whose}</dd>
-                                <dd className="soft small">It works only in a Bitwarden app.</dd>
+                                <dd className="soft small">Works only in a Bitwarden app</dd>
                             </div>
                             <Fingerprint size={20} aria-hidden />
                         </div>
@@ -91,7 +98,7 @@ function Content({ entry, item }: { entry: Entry; item: Opened }) {
             )}
             {old.length > 0 && (
                 <section className="group">
-                    <h2>Old passwords</h2>
+                    <h2>Password history</h2>
                     <dl className="paper facts">
                         {old.map(({ text, until }, i) => (
                             <FactRow key={i} fact={{ label: Number.isNaN(Date.parse(until)) ? "Before" : `Until ${day(Date.parse(until))}`, text, kind: "secret" }} />
@@ -107,18 +114,17 @@ function FileRow({ entry, file }: { entry: Entry; file: Attachment }) {
     const { busy, error, run } = useAction();
     const name = typeof file.fileName === "string" ? file.fileName : "Attachment";
     return (
-        <li>
-            <div className="row">
-                <Tile icon={File} />
-                <div className="what">
-                    <span className="cut">{name}</span>
-                    <span className="soft small">{file.sizeName}</span>
-                </div>
-                <span className="ends">
-                    <IconButton label={`Download ${name}`} icon={Download} busy={busy} onClick={() => run(() => saveFile(entry, file))} />
-                </span>
+        <li className="row">
+            <Tile icon={File} />
+            <div className="what">
+                <span className="cut">{name}</span>
+                <InPlace error={error}>
+                    <span className="soft">{file.sizeName}</span>
+                </InPlace>
             </div>
-            {error && <Note>{error}</Note>}
+            <span className="ends">
+                <IconButton label={`Download ${name}`} icon={Download} busy={busy} onClick={() => run(() => saveFile(entry, file))} />
+            </span>
         </li>
     );
 }

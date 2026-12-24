@@ -1,19 +1,8 @@
-import { useState } from "react";
+import { useAction as useKitAction } from "#kit/useAction.ts";
+import { NoAnswer } from "../passkey.ts";
 import { explain } from "../session.ts";
 
-export function useAction() {
-    const [busy, setBusy] = useState(false);
-    const [error, setError] = useState<string>();
-    const run = async (work: () => Promise<void>) => {
-        setBusy(true);
-        setError(undefined);
-        try {
-            await work();
-        } catch (e) {
-            setError(explain(e));
-        } finally {
-            setBusy(false);
-        }
-    };
-    return { busy, error, run };
-}
+// Closed prompt needs no words.
+const words = (e: unknown) => (e instanceof NoAnswer && e.closed ? undefined : explain(e));
+
+export const useAction = () => useKitAction(words);

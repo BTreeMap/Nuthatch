@@ -22,7 +22,7 @@ pub struct Manner {
 }
 
 const UNSAVED: Refusal = Refusal(500, "The server could not save this file. Try again.");
-const MISSING: Refusal = Refusal(404, "The server no longer has the contents of this file.");
+const MISSING: Refusal = Refusal(404, "This file is missing on the server.");
 
 /// Refusal: read all the same, answered at end.
 pub type Purpose = Result<(Claims, u128, Name), Refusal>;

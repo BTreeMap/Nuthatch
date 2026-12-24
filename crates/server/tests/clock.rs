@@ -219,7 +219,7 @@ fn an_invitation_lasts_as_long_as_it_says() {
     ask(&s, &link).ok();
     s.pass(2 * HOUR);
     let late = ask(&s, &link);
-    assert_eq!((late.status, late.message().contains("incomplete or has expired")), (403, true));
+    assert_eq!((late.status, late.message().contains("invalid or has expired")), (403, true));
 }
 
 #[test]

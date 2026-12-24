@@ -5,7 +5,6 @@ import { gather, type Folder } from "./export.ts";
 import { current } from "./source.ts";
 
 export interface Backup {
-    readonly file: string;
     // Read before contents: equal later means nothing changed.
     readonly revision: number;
     // Format has no place for them.
@@ -21,5 +20,5 @@ export async function backUp(password: string): Promise<Backup> {
     const { text, lacking } = await gather(keys, all, folders.data);
     const file = `nuthatch-${new Date().toLocaleDateString("sv")}.json`; // Swedish: 2026-12-23
     save(file, await keys.protect(text, password));
-    return { file, revision, attachments: all.flatMap(({ attachments }) => attachments ?? []).length, lacking };
+    return { revision, attachments: all.flatMap(({ attachments }) => attachments ?? []).length, lacking };
 }

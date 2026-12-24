@@ -40,7 +40,7 @@ docker compose exec nuthatch /nuthatch invite joe@example.org
 Point the proxy at `http://127.0.0.1:8080`. The last command prints a link that works for 7 days. The server does not send it, so pass it on yourself. Whoever opens it makes a passkey, and the account is ready.
 
 - Choose the hostname once. Passkeys belong to it, so every vault stays locked if you change it.
-- Add a second passkey right away, from another provider. If you lose all your passkeys, nobody can open the vault, not even whoever runs the server.
+- Add a second passkey right away, from another provider. If you lose all your passkeys, the vault cannot be recovered, not even by whoever runs the server.
 - Your passkey provider must support WebAuthn PRF. iCloud Keychain, Google Password Manager and Windows Hello do, in their current versions. The page tells you if yours does not.
 - Nuthatch is an early version. Make a [backup](#backups) of your vault now and then.
 

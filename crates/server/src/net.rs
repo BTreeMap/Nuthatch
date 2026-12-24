@@ -64,10 +64,8 @@ const GREET: i64 = 250_000_000;
 /// SignalR clients hang up after 30 s of silence
 const PING: u64 = 15;
 
-const UNCERTAIN: Refusal = Refusal(
-    503,
-    "The server cannot tell yet whether this change was saved. Sync later and look before you repeat it.",
-);
+const UNCERTAIN: Refusal =
+    Refusal(503, "This change may not have been saved. Sync, then check before you try again.");
 
 pub struct Loop {
     app: App,
@@ -467,7 +465,7 @@ impl Loop {
                 }
                 Parsed::Bad(status) => {
                     let why = match status {
-                        413 => "This is more than the server accepts at once.",
+                        413 => "This request is too large.",
                         _ => UNREADABLE.1,
                     };
                     Reply::new(&mut conn.output, None, true).error(status, why);

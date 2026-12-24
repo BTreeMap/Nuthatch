@@ -23,14 +23,12 @@ const LINK_LIFE: u64 = 5 * 60 * 1000;
 /// ms
 const UPLOAD_LIFE: u64 = 24 * 60 * 60 * 1000;
 
-pub const TOO_LARGE: Refusal = Refusal(400, "This file is too large. An attachment can have up to 100 MB.");
-const NO_STORAGE: Refusal = Refusal(
-    400,
-    "Your attachments can have up to 5 GB together. Delete some that you no longer need, then try again.",
-);
+pub const TOO_LARGE: Refusal = Refusal(400, "This file is too large. The limit is 100 MB.");
+const NO_STORAGE: Refusal =
+    Refusal(400, "Your attachments are limited to 5 GB in total. Delete some and try again.");
 const UNFINISHED: Refusal = Refusal(
     400,
-    "The upload of this file has not finished. If it was interrupted, delete the file and add it again.",
+    "This file is still uploading. If the upload was interrupted, delete the file and add it again.",
 );
 
 /// Little-endian in this order after kind, then `"fileName":…,"key":…`.
