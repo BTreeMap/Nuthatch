@@ -31,7 +31,7 @@ export function Page({ up, children }: { up?: string; children: ReactNode }) {
                         </div>
                     }
                 >
-                    <CopyItem text={email}>Copy address</CopyItem>
+                    <CopyItem text={email}>Copy email</CopyItem>
                     <MenuItem icon={LogOut} onSelect={() => signOut()}>
                         Sign out
                     </MenuItem>

@@ -1,11 +1,15 @@
 /* What kit lacks. */
 
-.gate > p { max-width: 320px; }
+.gate > .soft { max-width: 320px; }
 
 button.row { width: 100%; text-align: left; }
 .row > .lucide { flex: none; color: var(--soft); }
-.list > .group { margin: 10px 0; }
-.code { margin: 0 0 14px 54px; }
+.list > li > .group { margin: 10px 0; }
+.row > .slip { margin-right: 0; }
+
+/* What to do, and value it needs. */
+.step { display: flex; flex-direction: column; gap: var(--inside); }
+.group p > b { white-space: nowrap; } /* name of a button */
 
 /* Groups in a part that arrives as one. */
 .shelves { display: flex; flex-direction: column; gap: var(--groups); }

@@ -66,7 +66,7 @@ export async function makeAccount(sdk: Sdk, userId: string) {
                 device_identifier: crypto.randomUUID(),
                 trust_device: false,
             } as unknown as Bitwarden.TdeRegistrationRequest);
-        if (!posted) throw new Error("The keys of the new account were not made. Try again.");
+        if (!posted) throw new Error("The account keys could not be created.");
         return { vaultKey: made.user_key as string, keys: { userKeyId: posted.userKeyId, accountKeys: posted.accountKeys } };
     } finally {
         globalThis.fetch = send;

@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { changed } from "#kit/answers.ts";
 import { Button } from "#kit/Button.tsx";
-import { Note } from "#kit/Note.tsx";
+import { InPlace } from "#kit/InPlace.tsx";
 import { Tile } from "#kit/Tile.tsx";
 import { useAnswer } from "#kit/useAnswer.ts";
 import { answer } from "../session.ts";
@@ -34,7 +34,9 @@ function Waiting({ request }: { request: Request }) {
             <Tile icon={iconOf(request.requestDeviceType)} large />
             <div>
                 <h1>{request.phrase.join("-")}</h1>
-                <p className="soft">{request.requestDeviceType} wants to sign in. Approve it only if it shows the same words.</p>
+                <InPlace error={error}>
+                    <span className="soft">{request.requestDeviceType} wants to sign in. Approve only if it shows these words.</span>
+                </InPlace>
             </div>
             <div className="line">
                 <Button disabled={busy} onClick={() => decide(false)}>
@@ -44,7 +46,6 @@ function Waiting({ request }: { request: Request }) {
                     Approve
                 </Button>
             </div>
-            {error && <Note>{error}</Note>}
         </section>
     );
 }

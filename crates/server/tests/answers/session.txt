@@ -13,7 +13,7 @@ x-content-type-options: nosniff
 
 > nobody POST /
 404
-refused: The server could not find this. Sync and try again.
+refused: Not found. Sync and try again.
 
 > nobody GET /api/config
 200
@@ -79,11 +79,11 @@ refused: You are signed out. Sign in again.
 
 > nobody GET /a/b/c/d/e/f/g
 404
-refused: The server could not find this. Sync and try again.
+refused: Not found. Sync and try again.
 
 > nobody GET /identity/nothing
 404
-refused: The server could not find this. Sync and try again.
+refused: Not found. Sync and try again.
 
 > nobody POST /identity/connect/token grant_type=password&username=a%40example.org&password=hunter2&deviceIdentifier=00000000-0000-4000-8000-000000000005
 400
@@ -99,15 +99,15 @@ refused: This server does not use passwords. Log in with a passkey or with anoth
 
 > nobody GET /notifications/hub
 400
-refused: The server could not read this request. It may not support this version of the app.
+refused: The server could not read this request. This version of the app may not be supported.
 
 > nobody POST /notifications/hub
 404
-refused: The server could not find this. Sync and try again.
+refused: Not found. Sync and try again.
 
 > nobody POST /identity/connect/token grant_type=client_credentials
 400
-refused: This server does not support this way to sign in.
+refused: This server does not support this sign-in method.
 
 > nobody POST /identity/connect/token grant_type=refresh_token&refresh_token=x
 401
@@ -490,14 +490,14 @@ heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"000
 
 > browser GET /api/devices/00000000-0000-4000-8000-000000000009
 404
-refused: The server could not find this. Sync and try again.
+refused: Not found. Sync and try again.
 
 > browser POST /api/devices/identifier/x/web-push-auth {}
 200
 
 > phone PUT /api/devices/identifier/x/token {"pushToken": "x"}
 404
-refused: The server could not find this. Sync and try again.
+refused: Not found. Sync and try again.
 
 > phone PUT /api/devices/identifier/x/clear-token
 200
@@ -522,7 +522,7 @@ refused: This server does not support Send.
 
 > browser GET /api/organizations/id
 404
-refused: The server could not find this. Sync and try again.
+refused: Not found. Sync and try again.
 
 # Folders and items.
 
@@ -813,25 +813,25 @@ heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"000
 
 > browser GET /api/ciphers/id-4
 404
-refused: The server could not find this. Sync and try again.
+refused: Not found. Sync and try again.
 
 > browser POST /api/ciphers not JSON
 400
-refused: The server could not read this request. It may not support this version of the app.
+refused: The server could not read this request. This version of the app may not be supported.
 
 # Attachments.
 
 > browser POST /api/ciphers/id-3/attachment/v2 {"key": "2.k|e|y", "fileName": null, "fileSize": 5}
 400
-refused: The server could not read this request. It may not support this version of the app.
+refused: The server could not read this request. This version of the app may not be supported.
 
 > browser POST /api/ciphers/id-4/attachment/v2 {"key": "2.k|e|y", "fileName": "2.f|n|m", "fileSize": 5}
 404
-refused: The server could not find this. Sync and try again.
+refused: Not found. Sync and try again.
 
 > browser POST /api/ciphers/id-3/attachment/v2 {"key": "2.k|e|y", "fileName": "2.f|n|m", "fileSize": 200000000}
 400
-refused: This file is too large. An attachment can have up to 100 MB.
+refused: This file is too large. The limit is 100 MB.
 
 > browser POST /api/ciphers/id-3/attachment/v2 {"key": "2.k|e|y", "fileName": "2.f|n|m", "fileSize": 5}
 200
@@ -874,11 +874,11 @@ abcde
 
 > nobody GET /files/nothing
 404
-refused: The server could not find this. Sync and try again.
+refused: Not found. Sync and try again.
 
 > nobody POST link-1
 404
-refused: The server could not find this. Sync and try again.
+refused: Not found. Sync and try again.
 
 > phone DELETE /api/ciphers/id-3/attachment/id-7
 200
@@ -932,7 +932,7 @@ heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":null
 
 > nobody GET /api/auth-requests/id-8/response?code=wrong
 404
-refused: The server could not find this. Sync and try again.
+refused: Not found. Sync and try again.
 
 > browser PUT /api/auth-requests/id-8 {"key": "4.c2VhbGVk", "requestApproved": true}
 200
@@ -1055,7 +1055,7 @@ heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":null
 
 > browser PUT /api/auth-requests/id-9 {"key": "", "requestApproved": true}
 400
-refused: The server could not read this request. It may not support this version of the app.
+refused: The server could not read this request. This version of the app may not be supported.
 
 > browser PUT /api/auth-requests/id-9 {"requestApproved": false}
 200
@@ -1063,7 +1063,7 @@ refused: The server could not read this request. It may not support this version
 
 > browser GET /api/auth-requests/id-9
 404
-refused: The server could not find this. Sync and try again.
+refused: Not found. Sync and try again.
 
 > browser POST /api/devices/00000000-0000-4000-8000-000000000005/deactivate
 200
@@ -1087,7 +1087,7 @@ heard by phone: the end
 
 > browser POST /api/accounts/verify-otp {"OTP": "no code"}
 400
-refused: This is not the current code. You can find it on the account page.
+refused: This code is not valid. The current one is on the account page.
 
 > page signs in
 200
@@ -1286,7 +1286,7 @@ heard by browser, desktop: [1,{},null,"ReceiveMessage",[{"ContextId":null,"Paylo
 
 > page DELETE /api/webauthn/id-11
 400
-refused: This is your last passkey. Add another one before you remove it.
+refused: This is your only passkey. Add another before you remove it.
 
 > page GET /api/webauthn
 200

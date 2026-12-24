@@ -300,7 +300,7 @@ fn memory_stays_within_its_limit() {
             true
         }
         503 => {
-            assert!(answer.message().contains("too much to do"), "{}", answer.message());
+            assert!(answer.message().contains("server is busy"), "{}", answer.message());
             busy.fetch_add(1, Ordering::Relaxed);
             false
         }

@@ -46,7 +46,7 @@ let sdk: Promise<keys.Sdk> | undefined;
 // At page load: here before passkey is asked for.
 export const loadSdk = () => (sdk ??= load().catch((e) => {
     sdk = undefined;
-    throw new Error("A part of this page did not load. Check your connection and try again.", { cause: e });
+    throw new Error("This page did not load completely. Reload it.", { cause: e });
 }));
 
 const options = () => read<{ options: passkey.TouchOptions }>("identity/accounts/webauthn/assertion-options").then((r) => r.options);
@@ -67,7 +67,7 @@ async function enter({ key, answer }: passkey.Touched): Promise<void> {
     const token = await write<Token>("POST", "identity/connect/token", form);
     const user = userIn(token.access_token);
     // What comes next must hit account on screen.
-    if (held && held.user.id !== user.id) throw new Error(`This passkey belongs to another account. Use one of ${held.user.email}.`);
+    if (held && held.user.id !== user.id) throw new Error("This passkey is for another account.");
     const s = await loadSdk();
     const option = token.UserDecryptionOptions.WebAuthnPrfOption;
     const vaultKey = keys.unwrap(s, option, key);
@@ -100,6 +100,11 @@ export function signOut(why?: string): void {
 // Also if browser brings page back.
 addEventListener("pagehide", () => signOut());
 
+function system(): string {
+    const ua = navigator.userAgent;
+    return /iPhone|iPad/.test(ua) ? "iOS" : /Android/.test(ua) ? "Android" : /Mac/.test(ua) ? "macOS" : /Windows/.test(ua) ? "Windows" : "Linux";
+}
+
 // `onSecond` runs before second passkey prompt.
 export async function join(invite: string, email: string, onSecond: () => void): Promise<void> {
     const s = await loadSdk();
@@ -112,7 +117,7 @@ export async function join(invite: string, email: string, onSecond: () => void):
         invite,
         email,
         keys: account.keys,
-        passkey: { registration: made.registration, name: "First passkey", ...keys.wrapFor(s, touched.key, account.vaultKey) },
+        passkey: { registration: made.registration, name: `${system()} passkey`, ...keys.wrapFor(s, touched.key, account.vaultKey) },
     });
     await enter(touched);
 }
@@ -141,7 +146,6 @@ export async function answer(request: { id: string; publicKey: string }, approve
 }
 
 export function explain(e: unknown): string {
-    if (e instanceof DOMException && e.name === "NotAllowedError") return "The passkey prompt was closed or timed out. Try again.";
-    if (e instanceof DOMException && e.name === "InvalidStateError") return "This provider already has a passkey for your account. Choose another provider.";
+    if (e instanceof DOMException && e.name === "InvalidStateError") return "This provider already has a passkey. Use another.";
     return e instanceof Error ? e.message : String(e);
 }

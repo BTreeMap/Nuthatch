@@ -448,7 +448,7 @@ fn an_answer_that_waits_too_long_says_that_it_does_not_know() {
     assert_eq!(b.sync(), before);
     s.pass(10);
     let answer = a.http.read().unwrap();
-    assert_eq!((answer.status, answer.message().contains("cannot tell yet")), (503, true));
+    assert_eq!((answer.status, answer.message().contains("may not have been saved")), (503, true));
     assert_eq!(b.sync(), before);
     slow.rows("COMMIT").unwrap();
     assert_eq!(names(&mut a).get("2.slow|x|y"), Some(&1));

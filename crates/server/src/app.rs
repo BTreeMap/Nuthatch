@@ -132,19 +132,18 @@ pub struct Refusal(pub u16, pub &'static str);
 
 pub type Answer<T = ()> = Result<T, Refusal>;
 
-pub const NOT_FOUND: Refusal = Refusal(404, "The server could not find this. Sync and try again.");
+pub const NOT_FOUND: Refusal = Refusal(404, "Not found. Sync and try again.");
 pub const UNREADABLE: Refusal =
-    Refusal(400, "The server could not read this request. It may not support this version of the app.");
+    Refusal(400, "The server could not read this request. This version of the app may not be supported.");
 pub const SIGNED_OUT: Refusal = Refusal(401, "You are signed out. Sign in again.");
 pub const STALE: Refusal = Refusal(400, "Another device changed this item. Sync and try again.");
 /// Waited too long for user, no database.
 const AWAY: Refusal = Refusal(503, "The server cannot reach its database. Try again later.");
 /// Waited too long, for user or memory.
-const BUSY: Refusal = Refusal(503, "The server has too much to do. Try again in a minute.");
-const FULL: Refusal =
-    Refusal(400, "This vault is full. Delete items that you no longer need, then try again.");
+const BUSY: Refusal = Refusal(503, "The server is busy. Try again in a minute.");
+const FULL: Refusal = Refusal(400, "This vault is full. Delete some items and try again.");
 const BROKEN: Refusal =
-    Refusal(500, "The server cannot read the data of this account. Ask the person who runs it for help.");
+    Refusal(500, "The server cannot read this account's data. Contact the server administrator.");
 
 /// ms an app needs to take in its vault.
 const ARRIVAL: u64 = 3000;

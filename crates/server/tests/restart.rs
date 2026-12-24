@@ -178,7 +178,7 @@ fn damage_shuts_one_account_and_no_other() {
         b.reconnect(&s);
         for _ in 0..2 {
             let refused = a.call("GET", "/api/sync", Value::Null);
-            assert_eq!((refused.status, refused.message().contains("cannot read the data")), (500, true));
+            assert_eq!((refused.status, refused.message().contains("cannot read this account's data")), (500, true));
         }
         let said = s.line();
         assert!(said.contains(says) && said.contains(&whose), "{change}: {said}");

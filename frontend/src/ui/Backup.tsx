@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Archive, KeyRound } from "lucide-react";
 import { Button } from "#kit/Button.tsx";
+import { InPlace } from "#kit/InPlace.tsx";
 import { Note } from "#kit/Note.tsx";
 import { Tile } from "#kit/Tile.tsx";
 import { useAnswer } from "#kit/useAnswer.ts";
@@ -38,7 +39,7 @@ const MIN = 12;
 export function Backup() {
     const { id } = useUser();
     const { value: revision } = useAnswer(REVISION);
-    const { busy, error, run } = useAction();
+    const { busy, error, run, clear } = useAction();
     const [last, setLast] = useState(() => recall(id));
     const [asking, setAsking] = useState(false);
     const [password, setPassword] = useState("");
@@ -48,6 +49,7 @@ export function Backup() {
         setAsking(!asking);
         setPassword("");
         setMade(undefined);
+        clear();
     };
     const save = (e: FormEvent) => {
         e.preventDefault();
@@ -72,36 +74,28 @@ export function Backup() {
                 </span>
             </button>
             {asking && (
-                <form className="group" onSubmit={save}>
+                <form className="group" onSubmit={save} onChange={clear}>
                     <div className="field first">
                         <KeyRound size={20} aria-hidden />
                         {/* Shown as typed: with typo nobody could open file. */}
-                        <input aria-label="Password for the file" placeholder="Password for the file" autoFocus autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={password} onChange={(e) => setPassword(e.target.value)} onKeyDown={(e) => e.key === "Escape" && toggle()} />
+                        <InPlace error={error}>
+                            <input aria-label="Password" placeholder="Password" autoFocus autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} aria-invalid={Boolean(error)} value={password} onChange={(e) => setPassword(e.target.value)} onKeyDown={(e) => e.key === "Escape" && toggle()} />
+                        </InPlace>
                         <Button type="submit" kind="main" busy={busy} disabled={password.length < MIN}>
                             Download
                         </Button>
                     </div>
-                    <p className="soft">At least {MIN} characters. Keep it outside this vault: without it, nobody can open the file.</p>
-                    {error && <Note>{error}</Note>}
+                    <p className="soft">At least {MIN} characters. Store it outside this vault.</p>
                 </form>
             )}
-            {made && <Result {...made} />}
+            {made && made.attachments > 0 && <Note tone="warn">Attachments are not included. Download them from their items.</Note>}
+            {made && made.lacking.length > 0 && <Note tone="warn">Not saved in full: {made.lacking.join(", ")}.</Note>}
         </>
     );
 }
 
 function about(last: Last | undefined, revision: number | undefined): string {
-    if (!last) return "Save your vault as an encrypted file";
-    if (revision === undefined || revision === last.revision) return `Last one ${day(last.at)}`;
+    if (!last) return "No backup yet";
+    if (revision === undefined || revision === last.revision) return day(last.at);
     return `Vault changed since ${day(last.at)}`;
-}
-
-function Result({ file, attachments, lacking }: Made) {
-    return (
-        <div className="group">
-            <Note tone="ok">Saved as {file}. To restore it, import it in Bitwarden’s extension as “Bitwarden (json)”.</Note>
-            {attachments > 0 && <Note tone="warn">Attachments are not in the file. Download them from their items.</Note>}
-            {lacking.length > 0 && <Note tone="warn">Not readable, or not in full: {lacking.join(", ")}.</Note>}
-        </div>
-    );
 }

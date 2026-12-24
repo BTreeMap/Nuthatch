@@ -18,7 +18,7 @@ const FAILED: Refusal = Refusal(400, "The server did not accept this passkey. Tr
 const PROMPT: u64 = 300_000;
 /// Bytes. Bitwarden's apps send 50 characters at most.
 const MAX_NAME: usize = 256;
-const LONG: Refusal = Refusal(400, "This is longer than 256 bytes. Shorten it.");
+const LONG: Refusal = Refusal(400, "This is too long. The limit is 256 bytes.");
 /// RSA key of 4096 bits has 736 characters
 const MAX_KEY: usize = 4096;
 
@@ -89,8 +89,7 @@ pub fn invite(origin: &str, keys: &Keys, email: &str, until: u64) -> Option<Stri
     Some(format!("{origin}/#invite={}&email={}", b64(&sealed), utf8_percent_encode(&email, NON_ALPHANUMERIC)))
 }
 
-const UNINVITED: Refusal =
-    Refusal(403, "This invitation link is incomplete or has expired. Ask for a new one.");
+const UNINVITED: Refusal = Refusal(403, "This invitation link is invalid or has expired. Ask for a new one.");
 const USED: Refusal = Refusal(403, "There is already an account with this email address. Sign in instead.");
 
 /// (account id, end)
@@ -199,7 +198,7 @@ pub fn add_passkey(app: &mut App, c: &Claims, body: &[u8]) -> Answer {
 
 pub fn drop_passkey(app: &mut App, c: &Claims, cred: u128) -> Answer {
     if app.user(c)?.passkeys.len() == 1 {
-        return Err(Refusal(400, "This is your last passkey. Add another one before you remove it."));
+        return Err(Refusal(400, "This is your only passkey. Add another before you remove it."));
     }
     app.act(c, Op::RemovePasskey { cred })?;
     app.announce(Push::account(c.uid, Topic::Vault, 0, app.now));
@@ -406,7 +405,7 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
                 "This server does not use passwords. Log in with a passkey or with another device.",
             ));
         }
-        _ => return Err(Refusal(400, "This server does not support this way to sign in.")),
+        _ => return Err(Refusal(400, "This server does not support this sign-in method.")),
     };
     let Resp::Token(c) = app.serve(request)? else {
         return Err(if cred.is_some() { FAILED } else { NOT_APPROVED });
@@ -453,7 +452,7 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
     Ok(())
 }
 
-const NO_ACCOUNT: Refusal = Refusal(404, "No account on this server has this email address.");
+const NO_ACCOUNT: Refusal = Refusal(404, "There is no account with this email address.");
 
 const NOT_APPROVED: Refusal =
     Refusal(400, "This sign-in request was not approved. Start again and approve it on another device.");
@@ -643,7 +642,7 @@ pub fn check_code(app: &App, c: &Claims, body: &[u8]) -> Answer {
     if [turn, turn - 1].iter().any(|turn| code(app, c.uid, *turn) == sent.code.trim()) {
         return Ok(());
     }
-    Err(Refusal(400, "This is not the current code. You can find it on the account page."))
+    Err(Refusal(400, "This code is not valid. The current one is on the account page."))
 }
 
 pub const DOMAINS: &str = r#"{"object":"domains","equivalentDomains":[],"globalEquivalentDomains":[]}"#;
@@ -771,7 +770,7 @@ pub fn knock(app: &mut App, device: u8, body: &[u8], out: &mut Vec<u8>) -> Answe
     if app.serve(Req::Knock { uid, rq, dev, code: code.clone(), info })? != Resp::Done {
         return Err(Refusal(
             429,
-            "Too many sign-in requests are waiting. Answer them, or try again in 15 minutes.",
+            "Too many sign-in requests are pending. Approve or deny them, or try again in 15 minutes.",
         ));
     }
     app.announce(Push::account(uid, Topic::Asked, rq, app.now));

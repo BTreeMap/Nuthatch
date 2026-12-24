@@ -174,7 +174,6 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   await app.press("Export");
   await app.reads("Code sent");
   await joe.signInToPage();
-  await joe.press("Code for exports");
   await app.dialog().locator("input").fill(await joe.button(/Copy code \d{6}/).innerText());
   const file = app.page.waitForEvent("download");
   await app.answer("Continue");
@@ -188,13 +187,12 @@ test("a vault in daily use", (t) => path(t, async (w) => {
 
   // page makes same file as app, sealed with password
   await joe.press(/^Backup/);
-  await joe.fill("Password for the file", "correct horse 9");
+  await joe.fill("Password", "correct horse 9");
   const made = page.waitForEvent("download");
   await joe.press("Download");
   const backup = await (await made).path();
-  await joe.reads(/Saved as nuthatch-[\d-]{10}\.json/);
-  await joe.reads("Attachments are not in the file");
-  await joe.reads(/^Last one/);
+  await joe.reads("Attachments are not included");
+  assert.doesNotMatch(await joe.button(/^Backup/).innerText(), /No backup yet/);
   assert.deepEqual(held(unlock(readFileSync(backup), "correct horse 9")), held(out));
   // page shows same vault, only reads
   await joe.signInToPage();

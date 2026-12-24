@@ -14,7 +14,7 @@ export function FactRow({ fact: { label, text, kind } }: { fact: Fact }) {
             <div className="fact">
                 <div className="grow">
                     <dt className="soft small">{label}</dt>
-                    <dd className="warn">This could not be read.</dd>
+                    <dd className="warn">Not readable</dd>
                 </div>
             </div>
         );
@@ -62,7 +62,7 @@ function CodeRow({ label, secret }: { label: string; secret: string }) {
         return () => clearTimeout(timer);
     }, [turn, period, now]);
 
-    if (!made) return <FactRow fact={{ label: `Key of the ${label.toLowerCase()}`, text: secret, kind: "secret" }} />;
+    if (!made) return <FactRow fact={{ label: "Authenticator key", text: secret, kind: "secret" }} />;
     const { code } = made;
     const half = Math.ceil(code.length / 2);
     return (

@@ -126,7 +126,7 @@ fn an_app_can_go_on_with_what_it_was_told_before_the_upload() {
     let file = text(&told["attachmentId"]);
     assert_eq!(copy["attachments"][0]["id"], json!(file));
     let early = app.call("GET", &format!("{path}/attachment/{file}"), Value::Null);
-    assert_eq!((early.status, early.message().contains("has not finished")), (400, true));
+    assert_eq!((early.status, early.message().contains("still uploading")), (400, true));
     send(&mut app, &item, &file, &form(b"abcde")).ok();
     assert_eq!(app.get(&path), copy);
     // phones never ask again before they edit
@@ -213,7 +213,7 @@ fn attachments_have_five_gigabytes() {
     let about = json!({"key": null, "fileName": "2.f|n|m", "fileSize": largest});
     let add = format!("/api/ciphers/{item}/attachment/v2");
     let refused = app.call("POST", &add, about.clone());
-    assert_eq!((refused.status, refused.message().contains("up to 5 GB together")), (400, true));
+    assert_eq!((refused.status, refused.message().contains("5 GB in total")), (400, true));
     app.call("DELETE", &format!("/api/ciphers/{item}/attachment/{}", files[0]), Value::Null).ok();
     app.call("POST", &add, about).ok();
 }
@@ -324,10 +324,7 @@ fn bad_uploads_are_refused_and_the_connection_goes_on() {
     let path = format!("/api/ciphers/{item}/attachment/v2");
     let about = |size: Value| json!({"key": null, "fileName": "2.f|n|m", "fileSize": size});
     let large = app.call("POST", &path, about(json!(110 << 20)));
-    assert_eq!(
-        (large.status, &*large.message()),
-        (400, "This file is too large. An attachment can have up to 100 MB.")
-    );
+    assert_eq!((large.status, &*large.message()), (400, "This file is too large. The limit is 100 MB."));
     for bad in [json!(-1), json!("x"), json!(null), json!(1.5)] {
         assert_eq!(app.call("POST", &path, about(bad)).status, 400);
     }
@@ -398,10 +395,7 @@ fn a_database_that_refuses_a_file_ends_only_that_upload() {
     s.sql("DELETE FROM nuthatch_file");
     app.reconnect(&s);
     let missing = app.http.call("GET", &link, &[], b"");
-    assert_eq!(
-        (missing.status, &*missing.message()),
-        (404, "The server no longer has the contents of this file.")
-    );
+    assert_eq!((missing.status, &*missing.message()), (404, "This file is missing on the server."));
 }
 
 /// MB at most, ever.

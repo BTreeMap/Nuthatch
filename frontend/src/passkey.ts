@@ -2,7 +2,29 @@ import { b64url, expand, unb64, utf8 } from "./lib/bytes.ts";
 
 export class NoPrf extends Error {
     constructor() {
-        super("This passkey cannot encrypt a vault, because its provider does not support the WebAuthn PRF extension. Delete it at the provider and try another one, such as iCloud Keychain, Google Password Manager, 1Password, Bitwarden or a recent security key.");
+        super("This provider does not support WebAuthn PRF. Use another.");
+    }
+}
+
+// `closed`: by person or timeout, who knows it. Else browser never showed prompt.
+export class NoAnswer extends Error {
+    readonly closed: boolean;
+
+    constructor(closed: boolean) {
+        super("The browser did not show the passkey prompt.");
+        this.closed = closed;
+    }
+}
+
+// ms. No person closes a prompt faster.
+const SEEN = 500;
+
+async function prompt(ask: () => Promise<Credential | null>): Promise<PublicKeyCredential | null> {
+    const asked = performance.now();
+    try {
+        return (await ask()) as PublicKeyCredential | null;
+    } catch (e) {
+        throw e instanceof DOMException && e.name === "NotAllowedError" ? new NoAnswer(performance.now() - asked > SEEN) : e;
     }
 }
 
@@ -24,19 +46,21 @@ export interface Touched {
     answer: object;
 }
 
-const as = <T>(credential: Credential | null) => credential as (PublicKeyCredential & { response: T }) | null;
+const as = <T>(credential: PublicKeyCredential | null) => credential as (PublicKeyCredential & { response: T }) | null;
 
 export async function create(options: CreateOptions) {
     const made = as<AuthenticatorAttestationResponse>(
-        await navigator.credentials.create({
-            publicKey: {
-                ...options,
-                challenge: unb64(options.challenge),
-                user: { ...options.user, id: unb64(options.user.id) },
-                excludeCredentials: options.excludeCredentials.map((c) => ({ ...c, id: unb64(c.id) })),
-                extensions: { prf: {} },
-            },
-        }),
+        await prompt(() =>
+            navigator.credentials.create({
+                publicKey: {
+                    ...options,
+                    challenge: unb64(options.challenge),
+                    user: { ...options.user, id: unb64(options.user.id) },
+                    excludeCredentials: options.excludeCredentials.map((c) => ({ ...c, id: unb64(c.id) })),
+                    extensions: { prf: {} },
+                },
+            }),
+        ),
     );
     if (!made?.getClientExtensionResults().prf?.enabled) throw new NoPrf();
     const r = made.response;
@@ -58,16 +82,18 @@ const SALT = "passwordless-login";
 export async function touch(options: TouchOptions, id?: ArrayBuffer): Promise<Touched> {
     const first = await crypto.subtle.digest("SHA-256", utf8.encode(SALT));
     const got = as<AuthenticatorAssertionResponse>(
-        await navigator.credentials.get({
-            publicKey: {
-                challenge: unb64(options.challenge),
-                rpId: options.rpId,
-                timeout: options.timeout,
-                userVerification: options.userVerification,
-                allowCredentials: id ? [{ type: "public-key", id }] : [],
-                extensions: { prf: { eval: { first } } },
-            },
-        }),
+        await prompt(() =>
+            navigator.credentials.get({
+                publicKey: {
+                    challenge: unb64(options.challenge),
+                    rpId: options.rpId,
+                    timeout: options.timeout,
+                    userVerification: options.userVerification,
+                    allowCredentials: id ? [{ type: "public-key", id }] : [],
+                    extensions: { prf: { eval: { first } } },
+                },
+            }),
+        ),
     );
     const prf = got?.getClientExtensionResults().prf?.results?.first;
     if (!got || !prf) throw new NoPrf();

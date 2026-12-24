@@ -100,7 +100,7 @@ For icons, Nuthatch redirects the app to the icon server and does not contact it
 
 ## Verification codes for exports
 
-Before an export, an app asks for a verification code and says that it was emailed. Nuthatch sends no email and shows the code on the account page instead, under Code for exports. A backup made on that page needs no code.
+Before an export, an app asks for a verification code and says that it was emailed. Nuthatch sends no email and shows the code on the account page instead, under Verification code. A backup made on that page needs no code.
 
 ## Resource use
 

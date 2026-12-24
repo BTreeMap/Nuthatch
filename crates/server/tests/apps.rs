@@ -62,7 +62,7 @@ fn an_invitation_makes_one_account() {
         (String::new(), email.clone()),
     ] {
         let refused = join(&(invite, email));
-        assert_eq!((refused.status, refused.message().contains("incomplete or has expired")), (403, true));
+        assert_eq!((refused.status, refused.message().contains("invalid or has expired")), (403, true));
     }
     join(&(invite, email)).ok();
     for bad in ["", "anna", "@example.org", "anna@", "an na@example.org", "anna@example.org\n"] {
@@ -266,7 +266,7 @@ fn what_is_no_address_belongs_to_nobody() {
         let knock =
             json!({"email": email, "deviceIdentifier": device_id(1), "publicKey": "k", "accessCode": "c"});
         let answer = http.call("POST", "/api/auth-requests", &[], knock.to_string().as_bytes());
-        assert_eq!((answer.status, answer.message().contains("No account")), (404, true), "{email:?}");
+        assert_eq!((answer.status, answer.message().contains("no account")), (404, true), "{email:?}");
         let grant = form(&[
             ("grant_type", "password"),
             ("username", email),

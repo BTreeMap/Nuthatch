@@ -41,14 +41,14 @@ async function request<T>(method: string, path: string, body?: Body, signal?: Ab
         // Dropped by network change or restarting extension. Reading twice is harmless.
         .catch((e) => (method === "GET" && !signal?.aborted ? fetch(path, init) : Promise.reject(e)))
         .catch(() => {
-            throw new Error("The server did not answer. Check your connection and try again.");
+            throw new Error("The server did not respond.");
         });
     const text = await r.text();
     if (r.ok) return (text ? JSON.parse(text) : undefined) as T;
     if (r.status === 401 && mine && mine === session) ended();
     // proxy in between answers HTML
     const isOurs = r.headers.get("content-type")?.startsWith("application/json");
-    throw new Refused(r.status, isOurs ? JSON.parse(text).message : `The server returned an error (HTTP ${r.status}). Try again later.`);
+    throw new Refused(r.status, isOurs ? JSON.parse(text).message : `The server returned an error (HTTP ${r.status}).`);
 }
 
 // Vault screens may import this, not `write` (eslint.config.js).
@@ -58,6 +58,6 @@ export const write = <T = void>(method: "POST" | "PUT" | "DELETE", path: string,
 
 export async function download(link: string): Promise<Uint8Array> {
     const r = await fetch(link, { cache: "no-store" }).catch(() => null);
-    if (!r?.ok) throw new Error("The file could not be downloaded. Try again.");
+    if (!r?.ok) throw new Error("The file could not be downloaded.");
     return new Uint8Array(await r.arrayBuffer());
 }

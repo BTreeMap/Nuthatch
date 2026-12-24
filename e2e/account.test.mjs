@@ -15,13 +15,13 @@ test("an account and its passkeys", (t) => path(t, async (w) => {
   };
 
   await create(`${ORIGIN}/#invite=made-up`);
-  await note("This invitation link is incomplete or has expired.");
+  await note("This invitation link is invalid or has expired.");
   w.expect("403 POST /api/join/options");
 
   // provider without PRF, and cancelled prompt, leave invitation usable
   const link = w.invite("joe@example.org");
   for (const [options, says] of [
-    [{ hasPrf: false }, "does not support the WebAuthn PRF extension"], [{ isUserVerified: false }, "The passkey prompt was closed or timed out."],
+    [{ hasPrf: false }, "does not support WebAuthn PRF"], [{ isUserVerified: false }, "The browser did not show the passkey prompt."],
   ]) {
     const unfit = await joe.provider(options);
     await create(link);
@@ -30,7 +30,7 @@ test("an account and its passkeys", (t) => path(t, async (w) => {
   }
   const phone = await joe.provider();
   await create(link.replace("joe", "ann"));
-  await note("This invitation link is incomplete or has expired.");
+  await note("This invitation link is invalid or has expired.");
   w.expect("403 POST /api/join/options");
   await create(link);
   await joe.rows("Passkeys").waitFor();
@@ -41,7 +41,7 @@ test("an account and its passkeys", (t) => path(t, async (w) => {
   // every app's login screen offers single sign-on
   await page.goto("about:blank");
   await page.goto(`${ORIGIN}/#/sso?clientId=browser`);
-  await note("This server does not support single sign-on.");
+  await note("Single sign-on is not supported.");
 
   // from another provider
   await joe.signInToPage();
@@ -49,11 +49,11 @@ test("an account and its passkeys", (t) => path(t, async (w) => {
   const key = await joe.provider({ transport: "usb" });
   await note("This is your only passkey.");
   await joe.press("Add passkey");
-  await joe.fill("Name of the passkey", "Security key");
+  await joe.fill("Name", "Security key");
   await joe.press("Add");
   const passkeys = joe.rows("Passkeys");
   await passkeys.nth(1).waitFor();
-  assert.match((await passkeys.allInnerTexts()).join(), /First passkey.*Security key/s);
+  assert.match((await passkeys.allInnerTexts()).join(), /Linux passkey.*Security key/s);
 
   // either one opens vault
   await joe.chooseServer();
