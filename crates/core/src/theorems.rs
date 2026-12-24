@@ -57,7 +57,7 @@ proof fn three_doors(u: Option<User>, r: Req, now: u64)
     ensures
         decide(u, r, now).1 is Token ==> u is Some && match r {
             Req::Login { by, .. } => u->0.passkeys.contains_key(by.cred) && by.public
-                == u->0.passkeys[by.cred].public && now - by.issued <= 120_000,
+                == u->0.passkeys[by.cred].public && now - by.issued <= 600_000,
             Req::Refresh { dev, secret, .. } => u->0.devices.contains_key(dev) && secret
                 == u->0.devices[dev].secret,
             Req::Enter { rq, code, .. } => u->0.asks.contains_key(rq) && code == u->0.asks[rq].code

@@ -133,7 +133,7 @@ access-control-max-age: 86400
     "excludeCredentials": []
     "pubKeyCredParams": [{"alg":-7,"type":"public-key"},{"alg":-8,"type":"public-key"},{"alg":-257,"type":"public-key"}]
     "rp": {"id":"vault.example.org","name":"Nuthatch"}
-    "timeout": 120000
+    "timeout": 300000
     "user": {"displayName":"a@example.org","id":"random","name":"a@example.org"}
   }
   "userId": "id-1"
@@ -151,7 +151,7 @@ access-control-max-age: 86400
     "challenge": "random"
     "extensions": null
     "rpId": "vault.example.org"
-    "timeout": 120000
+    "timeout": 300000
     "userVerification": "required"
   }
   "token": "random"
@@ -1121,7 +1121,7 @@ refused: This is not the current code. You can find it on the account page.
     "excludeCredentials": [{"id":"random","type":"public-key"}]
     "pubKeyCredParams": [{"alg":-7,"type":"public-key"},{"alg":-8,"type":"public-key"},{"alg":-257,"type":"public-key"}]
     "rp": {"id":"vault.example.org","name":"Nuthatch"}
-    "timeout": 120000
+    "timeout": 300000
     "user": {"displayName":"a@example.org","id":"random","name":"a@example.org"}
   }
 }

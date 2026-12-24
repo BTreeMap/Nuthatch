@@ -131,7 +131,7 @@ fn passkey_changes_need_a_touch_in_the_last_two_minutes() {
 }
 
 #[test]
-fn a_challenge_waits_two_minutes_for_its_answer() {
+fn a_challenge_waits_ten_minutes_for_its_answer() {
     let (mut s, key, _) = start();
     let options = |s: &Server| {
         Http::new(s.port).call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json()
@@ -141,16 +141,16 @@ fn a_challenge_waits_two_minutes_for_its_answer() {
         Http::new(s.port).call("POST", "/identity/connect/token", &[], &body).status
     };
     let first = options(&s);
-    s.pass(100);
+    s.pass(580);
     assert_eq!(login(&s, &first), 200);
     let second = options(&s);
-    s.pass(140);
+    s.pass(620);
     assert_eq!(login(&s, &second), 400);
 
     // one for a new passkey too
     let mut app = App::login(&s, &key, 1);
     let options = app.call("POST", "/api/webauthn/options", Value::Null).ok().json();
-    s.pass(140);
+    s.pass(620);
     let mut app = App::login(&s, &key, 1);
     let late = new_passkey(&Passkey::new(key.user.clone()), &options["options"]);
     assert_eq!(app.call("POST", "/api/webauthn", late).status, 400);
