@@ -130,7 +130,8 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 
 - Crypto in one module (`crypto.rs`). Hash, MAC, key derivation that only server reads = BLAKE3: tokens, challenges, invitations, links, export code, stored secrets, rows, page tags. Others fix it = theirs: SHA-256 (WebAuthn), SHA-1 (WebSocket). Signatures, randomness = AWS-LC. Exceptions: `postgres-protocol` signs in to database with its own; TLS to relay = rustls on AWS-LC, Mozilla roots, inside `ureq`.
 - Purpose string of `Key::derive` = permanent and unique.
-- `unsafe` forbidden in server crate.
+- `unsafe` forbidden in `server`, `http` and `postgres` crates.
+- `crates/http`, `crates/postgres` know nothing of Nuthatch: no route, no SQL, no key. `http` = bytes in caller's buffers, no I/O. `postgres` = one socket, no thread; `Session` waits, `Nonblocking` never does. Which headers, statements and settings this server wants = `http.rs`, `store.rs`, `db.rs`, `reader.rs`, `parts.rs`.
 - Incoming = plain HTTP/1.1. TLS, client certificates = proxy's work, never trust what proxy checked. Proofs hold without it.
 - First check problem exists, then simplest design. Prefer deleting to adding. One implementation per concern. Abstraction only for second real use.
 - Files small, single-purpose.
@@ -193,11 +194,13 @@ EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concur
 | `crates/server/src/net.rs` | Loop: requests, sockets, timeouts |
 | `crates/server/src/net/{conn,saves,copies}.rs` | One connection; saves and lost sessions; who is in memory, room |
 | `crates/server/src/memory.rs` | What things take in memory, limits |
-| `crates/server/src/{http,hub,json,text}.rs` | HTTP, WebSocket and SignalR, JSON, ids and dates |
+| `crates/http/src/{request,response,websocket,multipart}.rs` | HTTP/1.1 as bytes: request up to its body; response, written in place; WebSocket frames; file in a form |
+| `crates/postgres/src/{session,target,error}.rs` | PostgreSQL client: session and its batches; where database is; what went wrong |
+| `crates/server/src/{http,hub,json,text}.rs` | Headers and answers of this server; SignalR over WebSocket; JSON; ids and dates |
 | `crates/server/src/{api,account,vault,page}.rs` | Routes; accounts, sign-in, devices; items; page files, listed by `build.rs` |
 | `crates/server/src/{app,icon,phone,webauthn}.rs` | What handlers share; website icons; phone push; passkey responses |
-| `crates/server/src/{store,db,reader,parts,pg}.rs` | Session with PostgreSQL; saving users; reading and folding them; attachments' contents; its client |
-| `crates/server/src/{file,form,transfer}.rs` | Attachments: entries; multipart body; one file through one connection |
+| `crates/server/src/{store,db,reader,parts}.rs` | Sessions with PostgreSQL; saving users; reading and folding them; attachments' contents |
+| `crates/server/src/{file,transfer}.rs` | Attachments: entries; one file through one connection |
 | `crates/server/tests` | Real binary over TCP, software passkey |
 | `frontend/src/{session,keys,passkey,api,sdk}.ts` | Who is signed in and what their keys do; SDK calls; WebAuthn; requests; loading SDK |
 | `frontend/src/ui`, `frontend/src/vault` | Account screens; vault, read-only |
