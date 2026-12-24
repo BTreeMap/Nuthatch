@@ -393,3 +393,41 @@ fn memory_stays_within_its_limit() {
     }
     assert!(most <= 192 * MB, "{} MB", most / MB);
 }
+
+/// Two devices need one user by different names: by id, by address. Second read must not bring back rows from before first one's change.
+#[test]
+fn nobody_comes_back_older_than_they_left() {
+    let mut s = Server::new();
+    let relay = Relay::to(&s.database);
+    s.env.extend([("DATABASE_URL", relay.url.clone()), ("NUTHATCH_TEST_FORGETFUL", "1".to_owned())]);
+    s.boot();
+    let keys = ["a@example.org", "b@example.org"].map(|email| join(&s, email));
+    let [mut a, mut b] = [0, 1].map(|n| App::login(&s, &keys[n], 1));
+    // each turn forgets every second user
+    let forget = |s: &mut Server| (0..20).for_each(|_| s.pass(0));
+    forget(&mut s);
+
+    relay.hold();
+    a.send("POST", "/api/ciphers", &cipher("2.new|x|y").to_string());
+    eventually(|| relay.holds());
+    let mut phone = Http::new(s.port);
+    let knock = json!({"email": "a@example.org", "deviceIdentifier": device_id(2), "publicKey": "k", "accessCode": "c", "type": 0});
+    phone.send("POST", "/api/auth-requests", &[], knock.to_string().as_bytes()).unwrap();
+    // read together with whoever else is needed
+    b.send("GET", "/api/sync", "");
+    s.pass(0);
+    // nothing is saved until that read is done
+    let mut slow = database(&s.database);
+    slow.rows("BEGIN").unwrap();
+    slow.rows("LOCK TABLE nuthatch_log IN SHARE MODE").unwrap();
+    relay.hold();
+    eventually(|| relay.holds());
+    slow.rows("COMMIT").unwrap();
+    a.http.read().unwrap().ok();
+    forget(&mut s);
+    relay.let_go();
+
+    phone.read().unwrap().ok();
+    b.http.read().unwrap().ok();
+    assert_eq!(a.sync()["ciphers"][0]["name"], "2.new|x|y");
+}

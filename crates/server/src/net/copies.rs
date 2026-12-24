@@ -42,6 +42,19 @@ impl Wanted {
         }
     }
 
+    /// Those it is true of are wanted no more.
+    fn part(&mut self, is_met: impl Fn(&Who) -> bool) -> HashSet<Who> {
+        let mut met = HashSet::new();
+        self.queue.retain(|want| {
+            let stays = !is_met(&want.who);
+            if !stays {
+                met.extend(self.all.take(&want.who));
+            }
+            stays
+        });
+        met
+    }
+
     pub fn clear(&mut self) {
         *self = Wanted::default();
     }
@@ -142,6 +155,21 @@ impl Loop {
         }
     }
 
+    /// Some came in by another name. Reader must not read them: rows change meanwhile, and they may leave before it is done.
+    fn meet(&mut self) {
+        let met = self.wanted.part(|who| self.app.finds(who));
+        if met.is_empty() {
+            return;
+        }
+        for i in 0..self.conns.len() {
+            if let Some(Conn { parked: Some(Need::Who(who)), .. }) = &self.conns[i]
+                && met.contains(who)
+            {
+                self.resume(i);
+            }
+        }
+    }
+
     /// For work on so many bytes of rows.
     fn lend(&mut self, rows: u64) -> bool {
         let more = self.app.limits.reading(rows).saturating_sub(READING);
@@ -154,6 +182,7 @@ impl Loop {
         if self.wanted.queue.is_empty() {
             return None;
         }
+        self.meet();
         let (mut all, mut later) = (Vec::new(), Vec::new());
         let mut room = ROWS;
         while all.len() < BATCH

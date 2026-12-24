@@ -11,7 +11,7 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 #[path = "../../src/pg.rs"]
@@ -298,10 +298,17 @@ impl Drop for Server {
     }
 }
 
-/// Between server and PostgreSQL. Hangs up when told to.
+/// Between server and PostgreSQL. Hangs up, or holds back rows of users, when told to.
 pub struct Relay {
     pub url: String,
-    cut: Arc<AtomicU8>,
+    orders: Arc<Orders>,
+}
+
+struct Orders {
+    cut: AtomicU8,
+    /// answers with rows: how many came, how many may go on
+    came: AtomicUsize,
+    may: AtomicUsize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -320,36 +327,62 @@ impl Relay {
         let place = place.to_owned();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let cut = Arc::new(AtomicU8::new(0));
-        let shared = cut.clone();
+        let orders = Arc::new(Orders {
+            cut: AtomicU8::new(0),
+            came: AtomicUsize::new(0),
+            may: AtomicUsize::new(usize::MAX),
+        });
+        let shared = orders.clone();
         std::thread::spawn(move || {
             for server in listener.incoming() {
                 let (server, postgres) = (server.unwrap(), TcpStream::connect(&place).unwrap());
                 let ways = [(&server, &postgres), (&postgres, &server)]
                     .map(|(from, to)| (from.try_clone().unwrap(), to.try_clone().unwrap()));
+                let asked = Arc::new(AtomicBool::new(false));
                 for (saves, (from, to)) in [true, false].into_iter().zip(ways) {
-                    let cut = shared.clone();
-                    std::thread::spawn(move || carry(saves, from, to, &cut));
+                    let (orders, asked) = (shared.clone(), asked.clone());
+                    std::thread::spawn(move || carry(saves, from, to, &orders, &asked));
                 }
             }
         });
-        Relay { url: format!("{user}@127.0.0.1:{port}/{database}"), cut }
+        Relay { url: format!("{user}@127.0.0.1:{port}/{database}"), orders }
     }
 
     pub fn cut(&self, when: Cut) {
-        self.cut.store(when as u8, Ordering::SeqCst);
+        self.orders.cut.store(when as u8, Ordering::SeqCst);
+    }
+
+    /// Next rows wait here, those that wait already go on.
+    pub fn hold(&self) {
+        self.orders.may.store(self.orders.came.load(Ordering::SeqCst), Ordering::SeqCst);
+    }
+
+    pub fn holds(&self) -> bool {
+        self.orders.came.load(Ordering::SeqCst) > self.orders.may.load(Ordering::SeqCst)
+    }
+
+    pub fn let_go(&self) {
+        self.orders.may.store(usize::MAX, Ordering::SeqCst);
     }
 }
 
-fn carry(saves: bool, mut from: TcpStream, mut to: TcpStream, cut: &AtomicU8) {
+/// `asked`: next answer on this connection has rows.
+fn carry(saves: bool, mut from: TcpStream, mut to: TcpStream, orders: &Orders, asked: &AtomicBool) {
     const SAVED: u8 = 3;
+    let cut = &orders.cut;
     let mut chunk = [0; 65536];
     while let Ok(n) = from.read(&mut chunk)
         && n > 0
     {
         let when = cut.load(Ordering::SeqCst);
-        // name of prepared statement
-        let save = saves && chunk[..n].windows(8).any(|w| w == b"\0append\0");
+        let runs = |statement: &[u8]| saves && chunk[..n].windows(statement.len()).any(|w| w == statement);
+        let save = runs(b"\0append\0");
+        if runs(b"\0load\0") {
+            asked.store(true, Ordering::SeqCst);
+        } else if !saves && asked.swap(false, Ordering::SeqCst) {
+            let number = orders.came.fetch_add(1, Ordering::SeqCst) + 1;
+            eventually(|| number <= orders.may.load(Ordering::SeqCst));
+        }
         if save && when == Cut::Before as u8 || !saves && when == SAVED {
             cut.store(0, Ordering::SeqCst);
             break;
