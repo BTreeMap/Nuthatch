@@ -133,7 +133,7 @@ access-control-max-age: 86400
     "excludeCredentials": []
     "pubKeyCredParams": [{"alg":-7,"type":"public-key"},{"alg":-8,"type":"public-key"},{"alg":-257,"type":"public-key"}]
     "rp": {"id":"vault.example.org","name":"Nuthatch"}
-    "timeout": 120000
+    "timeout": 300000
     "user": {"displayName":"a@example.org","id":"random","name":"a@example.org"}
   }
   "userId": "id-1"
@@ -151,7 +151,7 @@ access-control-max-age: 86400
     "challenge": "random"
     "extensions": null
     "rpId": "vault.example.org"
-    "timeout": 120000
+    "timeout": 300000
     "userVerification": "required"
   }
   "token": "random"
@@ -414,10 +414,6 @@ heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"000
 200
 {"avatarColor":"#aabbcc","id":"id-1","object":"profile"}
 heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","UserId":"id-1"},"Type":5,"UserId":"id-1"}]]
-
-> browser PUT /api/accounts/profile {"name": "A name of fifty-one characters is more than there is room"}
-400
-refused: This name is too long. It can have up to 50 characters.
 
 > browser GET /api/accounts/keys
 200
@@ -1121,7 +1117,7 @@ refused: This is not the current code. You can find it on the account page.
     "excludeCredentials": [{"id":"random","type":"public-key"}]
     "pubKeyCredParams": [{"alg":-7,"type":"public-key"},{"alg":-8,"type":"public-key"},{"alg":-257,"type":"public-key"}]
     "rp": {"id":"vault.example.org","name":"Nuthatch"}
-    "timeout": 120000
+    "timeout": 300000
     "user": {"displayName":"a@example.org","id":"random","name":"a@example.org"}
   }
 }

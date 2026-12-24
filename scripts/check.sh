@@ -40,7 +40,7 @@ theorems | grep -q ', 0 errors' || { echo "FAIL  model alone"; exit 1; }
 
 without "single-use passkey response"  $'    &&& u.passkeys[by.cred].used < by.issued\n' ''
 without "passkey match"                $'    &&& u.passkeys[by.cred].public == by.public\n' ''
-without "passkey response lifetime"    $'    &&& now <= by.issued + TOUCH_LIFE\n' ''
+without "passkey response lifetime"    $'    &&& now <= by.issued + ANSWER_LIFE\n' ''
 without "approval"                     $'    &&& u.asks[rq].key is Some\n' ''
 without "access code"                  $'    &&& u.asks[rq].code == code\n' ''
 without "single-use approval"          'asks: u.asks.remove(rq), ..u }' '..u }'

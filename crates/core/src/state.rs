@@ -1,7 +1,7 @@
 //! State that runs. Every function is proved equal to its line in `model.rs`.
 
 use crate::model;
-use crate::model::{ASK_LIFE, LIMIT, MAX_ASKS, TOKEN_LIFE, TOUCH_LIFE};
+use crate::model::{ANSWER_LIFE, ASK_LIFE, LIMIT, MAX_ASKS, TOKEN_LIFE, TOUCH_LIFE};
 pub use crate::model::{Claims, Resp};
 #[cfg(verus_keep_ghost)]
 use crate::stdlib::group_bytes_eq;
@@ -306,7 +306,7 @@ impl User {
         match self.passkeys.get(by.cred) {
             None => false,
             Some(p) => p.public == by.public && p.used < by.issued && by.issued <= now && now
-                <= by.issued + TOUCH_LIFE,
+                <= by.issued + ANSWER_LIFE,
         }
     }
 

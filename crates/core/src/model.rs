@@ -11,6 +11,8 @@ broadcast use vstd::map::group_map_lemmas;
 /// ms
 pub const TOKEN_LIFE: u64 = 3_600_000;
 pub const TOUCH_LIFE: u64 = 120_000;
+/// From challenge to its answer. New passkey can take two prompts.
+pub const ANSWER_LIFE: u64 = 600_000;
 pub const ASK_LIFE: u64 = 900_000;
 pub const MAX_ASKS: usize = 16;
 /// clocks, revisions, epochs stay below: adding to one cannot overflow
@@ -166,7 +168,7 @@ pub open spec fn good(u: User, by: Asserted, now: u64) -> bool {
     &&& u.passkeys[by.cred].public == by.public
     &&& u.passkeys[by.cred].used < by.issued
     &&& by.issued <= now
-    &&& now <= by.issued + TOUCH_LIFE
+    &&& now <= by.issued + ANSWER_LIFE
 }
 
 pub open spec fn admitted(u: User, rq: u128, code: Seq<u8>, now: u64) -> bool {

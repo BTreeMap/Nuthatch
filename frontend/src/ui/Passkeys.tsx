@@ -3,6 +3,7 @@ import { Fingerprint, KeyRound, Plus, Trash2 } from "lucide-react";
 import { again } from "#kit/answers.ts";
 import { Button, IconButton } from "#kit/Button.tsx";
 import { Note } from "#kit/Note.tsx";
+import { SIZE, tooLong } from "#kit/sizes.ts";
 import { Tile } from "#kit/Tile.tsx";
 import { Unroll } from "#kit/Unroll.tsx";
 import { useAnswer } from "#kit/useAnswer.ts";
@@ -58,8 +59,6 @@ export function Passkeys() {
     );
 }
 
-const MAX_NAME = 50;
-
 // Name first: providers do not tell theirs reliably, prompts follow each other.
 function Add({ onDone }: { onDone: () => void }) {
     const { busy, error, run } = useAction();
@@ -69,6 +68,8 @@ function Add({ onDone }: { onDone: () => void }) {
         e.preventDefault();
         void run(async () => {
             setSecond(false);
+            const problem = tooLong("The name", name.trim(), SIZE.name);
+            if (problem) throw new Error(problem);
             await addPasskey(name.trim(), () => setSecond(true));
             await again(PASSKEYS).catch(() => {});
             onDone();
@@ -78,7 +79,7 @@ function Add({ onDone }: { onDone: () => void }) {
         <>
             <form className="field first" onSubmit={add}>
                 <Fingerprint size={20} aria-hidden />
-                <input aria-label="Name of the passkey" placeholder="Name, such as its provider" autoFocus autoComplete="off" maxLength={MAX_NAME} value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Escape" && onDone()} />
+                <input aria-label="Name of the passkey" placeholder="Name, such as its provider" autoFocus autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Escape" && onDone()} />
                 <Button type="submit" kind="main" busy={busy} disabled={!name.trim()}>
                     Add
                 </Button>

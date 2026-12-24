@@ -849,8 +849,10 @@ fn a_long_name_does_not_lock_the_account() {
     let key = join(&s, "a@example.org");
     let mut a = App::login(&s, &key, 1);
     let set = |a: &mut App, n| a.call("PUT", "/api/accounts/profile", json!({"name": "\u{1F511}".repeat(n)}));
-    set(&mut a, 50).ok();
-    assert_eq!(set(&mut a, 51).status, 400);
+    set(&mut a, 64).ok();
+    assert_eq!(set(&mut a, 65).status, 400);
+    let color = json!({"avatarColor": "x".repeat(257)});
+    assert_eq!(a.call("PUT", "/api/accounts/avatar", color).status, 400);
     let mut a = App::login(&s, &key, 1);
-    assert_eq!(a.sync()["profile"]["name"], "\u{1F511}".repeat(50));
+    assert_eq!(a.sync()["profile"]["name"], "\u{1F511}".repeat(64));
 }

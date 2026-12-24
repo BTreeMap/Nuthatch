@@ -5,7 +5,7 @@ use crate::text::{b64, parse_uuid, put_b64, unb64_exact, uuid_text};
 use crate::vault;
 use crate::webauthn::{Assertion, Registration};
 use nuthatch_core::crypto::{hash, random};
-use nuthatch_core::model::{TOKEN_LIFE, TOUCH_LIFE};
+use nuthatch_core::model::{ANSWER_LIFE, TOKEN_LIFE};
 use nuthatch_core::state::{Ask, Asserted, Claims, Device, Op, Passkey, Req, Resp, User};
 use nuthatch_core::token::{SEALED, access, challenge, invitation, open_invitation};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -14,8 +14,11 @@ use serde_json::value::RawValue;
 use std::borrow::Cow;
 
 const FAILED: Refusal = Refusal(400, "The server did not accept this passkey. Try again.");
-/// characters, as on Bitwarden's server
-const MAX_NAME: usize = 50;
+/// ms, WebAuthn's default. Chrome keeps prompt open for 3 minutes at least.
+const PROMPT: u64 = 300_000;
+/// Bytes. Bitwarden's apps send 50 characters at most.
+const MAX_NAME: usize = 256;
+const LONG: Refusal = Refusal(400, "This is longer than 256 bytes. Shorten it.");
 /// RSA key of 4096 bits has 736 characters
 const MAX_KEY: usize = 4096;
 
@@ -117,7 +120,7 @@ pub fn assertion_options(app: &App, out: &mut Vec<u8>) {
     out.raw(r#"{"object":"webAuthnLoginAssertionOptions","options":{"allowCredentials":[],"extensions":null,"challenge":"#);
     out.text(&challenge).raw(r#","rpId":"#).text(&app.site.rp_id);
     out.raw(r#","timeout":"#)
-        .number(TOUCH_LIFE)
+        .number(PROMPT)
         .raw(r#","userVerification":"required"},"token":"#)
         .text(&challenge);
     out.raw("}");
@@ -130,7 +133,7 @@ fn creation_options(app: &App, uid: u128, email: &str, have: &[String], out: &mu
     out.raw(r#","name":"#).text(email).raw(r#","displayName":"#).text(email);
     out.raw(r#"},"pubKeyCredParams":[{"type":"public-key","alg":-7},{"type":"public-key","alg":-8},{"type":"public-key","alg":-257}],"#);
     out.raw(r#""authenticatorSelection":{"residentKey":"required","requireResidentKey":true,"userVerification":"required"},"#);
-    out.raw(r#""attestation":"none","timeout":"#).number(TOUCH_LIFE).raw(r#","excludeCredentials":"#);
+    out.raw(r#""attestation":"none","timeout":"#).number(PROMPT).raw(r#","excludeCredentials":"#);
     out.list(have, |out, id| {
         out.raw(r#"{"type":"public-key","id":"#).text(id).raw("}");
     });
@@ -148,13 +151,17 @@ struct NewPasskey {
 
 fn new_passkey(app: &App, new: &NewPasskey, who: u128) -> Answer<(u128, Passkey)> {
     let (made, issued) = new.registration.read(&app.site, &app.keys.challenge, who).ok_or(FAILED)?;
-    if app.now > issued + TOUCH_LIFE {
+    if app.now > issued + ANSWER_LIFE {
         return Err(FAILED);
+    }
+    let name = new.name.trim();
+    if name.len() > MAX_NAME {
+        return Err(LONG);
     }
     let passkey = Passkey {
         used: 0,
         public: made.public,
-        info: bytes(&PasskeyInfo { id: b64(&made.id), name: new.name.clone(), created: app.now }),
+        info: bytes(&PasskeyInfo { id: b64(&made.id), name: name.to_owned(), created: app.now }),
         wrapped: bytes(&new.wrapped),
     };
     Ok((made.cred, passkey))
@@ -550,13 +557,13 @@ struct ProfileSent {
 pub fn set_profile(app: &mut App, c: &Claims, body: &[u8], avatar: bool, out: &mut Vec<u8>) -> Answer {
     let sent: ProfileSent = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
     let mut p = Profile::of(app.user(c)?);
+    // name is in every token, and request with long token is refused
+    if [&sent.name, &sent.avatar_color].into_iter().flatten().any(|text| text.len() > MAX_NAME) {
+        return Err(LONG);
+    }
     if avatar {
         p.color = sent.avatar_color
     } else {
-        // in every token, and request with long token is refused
-        if sent.name.as_ref().is_some_and(|n| n.chars().count() > MAX_NAME) {
-            return Err(Refusal(400, "This name is too long. It can have up to 50 characters."));
-        }
         p.name = sent.name.filter(|n| !n.is_empty())
     }
     let rev = app.act(c, Op::Profile { profile: p.bytes() })?;
