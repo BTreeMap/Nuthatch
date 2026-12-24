@@ -139,6 +139,7 @@ Ranked; earlier wins on conflict. Every rule below serves one.
 - `tests/answers/session.txt` = every route, whole answer, what other devices hear. New route or field = new lines there: `ANSWERS=write cargo test --test answers`, then read diff as app would.
 - New assertion: put defect in, see test fail, then keep it.
 - Dependencies latest stable. Official actions pinned to `v{major}`. Other CI downloads pinned by version and SHA-256.
+- Rust version = the one Verus is built with (`version.json` in its release): `cargo verus` refuses a crate with higher `rust-version`. `rust-toolchain.toml`, `Cargo.toml` `rust-version`, `Dockerfile` and `VERUS_VERSION` in `quality-gate.yml`: change together.
 - Icons = redirect to icon server (`icon.rs`): app fetches, server does not. Private names, and names next to vault's own, never leave: globe.
 - Only outbound requests = phone push to Bitwarden's relay, off unless ID and key are set. Relay gets ids, times, kind of change, phone's address: nothing more, ever. It keeps addresses, server does not. Be polite to it: one call per user and 5 seconds, back off up to an hour. Phone registers once a day (iOS) or a week (Android): refuse address when push is off, or turning it on later does nothing for a week.
 - No organizations, Send, emergency access, SSO, admin web page. Operator work = CLI on host.
