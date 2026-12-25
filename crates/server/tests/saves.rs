@@ -9,26 +9,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-const IDLE: &str = "state <> 'active'";
-const WAITING: &str = "wait_event_type = 'Lock'";
-
-/// Those idle, or waiting for somebody's lock.
-fn disconnect(s: &Server, which: &str) -> usize {
-    s.sql(&format!(
-        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() \
-         AND application_name = 'nuthatch' AND pid <> pg_backend_pid() AND {which}"
-    ))
-    .len()
-}
-
-/// By process in PostgreSQL.
-fn connections(s: &Server) -> Vec<Row> {
-    s.sql(
-        "SELECT pid FROM pg_stat_activity WHERE datname = current_database() \
-         AND application_name = 'nuthatch' AND pid <> pg_backend_pid()",
-    )
-}
-
 const STALE: &str = "was not saved: its data is not as this server left it";
 
 fn names(app: &mut App) -> HashMap<String, usize> {

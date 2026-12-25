@@ -63,7 +63,8 @@ Answer goes out only when its row is on disk, and never on a guess:
 - Commit, then answer. Session sets `synchronous_commit = on` itself.
 - Row is saved only behind the row its writer knows. Key `(owner, version)` alone is not enough: folding frees low versions, and writer with old copy fits in there.
 - One save = all users with changes, one commit. Every statement says how many rows it touched: none = only that user is in doubt. PostgreSQL error = everyone in that save is.
-- User in doubt leaves memory and is read again. Newest row begins with `tip` = saved, answer goes out. Anything else = answer becomes 503. Never guess, never answer first.
+- User in doubt leaves memory and is read again. Then per answer: its row is there (begins with `tip`) = goes out. Row was never sent or is not there = 503, could not save. Nobody can tell (other server wrote since, rows are unreadable) = 503, may not have been saved. Never guess, never answer first.
+- Proved: `Engine` keeps score, `protocol.rs` takes server, database and other server through every order of events. Left to server: what follows from a change (answer, push, contents to delete) is noted with `Engine::shown` at once after change, never later in turn, since session may be lost in between, and leaves only when `waits` says no.
 - Lock on whole database stays: no check at save stops second server from answering out of old copy. And lock is free again only once lost session's commit has happened or never will: so lock first, then read. Pooler breaks this: connect directly.
 - Lost connection = all three closed, everyone out of memory, uploads over. Thread opens new `Store`. Requests wait in their input buffer, 503 after `PATIENCE`.
 
@@ -101,7 +102,7 @@ Identity comes from token alone:
 
 - `decide` reads one user and answers, `alter` is only function that changes one, for requests and for rows alike. Both proved equal to `model.rs`. No clock, randomness or I/O inside.
 - `seal` and `open` proved to fit: what one says to save, other reads back as same user.
-- Theorems about model in `theorems.rs`. Theorem states wanted property in own words; never reuse predicate that code checks: proves nothing.
+- Theorems about model in `theorems.rs`, about saves in `protocol.rs`. Theorem states wanted property in own words; never reuse predicate that code checks: proves nothing.
 - New rule = new theorem plus broken variant in `scripts/check.sh`.
 - Prove own logic, trust std. Std has the operation = call it, never rewrite it to get a proof. `vstd` specifies it = use that. It does not = state the assumption in `stdlib.rs`: one line of std, one ordinary test.
 - Trusted code only in `stdlib.rs` and `crypto.rs`; `check.sh` enforces. No `admit`.
@@ -169,7 +170,7 @@ Here:
 - Request lacks something (`Need`: user, room in memory, fold): handler returns before it has done anything, loop runs request again once it is there. So: first look at user and ask for room, then act.
 - Reader (`reader.rs`) = thread with own connection. One job at a time: up to 64 users, or one fold, in turn.
 - Changes behind first row over half a vault (`is_piled`) = user's next change waits for fold. Else fast writer outgrows what can ever be read again.
-- One limit for memory (`NUTHATCH_MEMORY`); `memory.rs` says what things take. Large thing = counted before it is there: body, answer, file transfer, reader's work. No room: users go, longest unused first, but never one with unsaved change. Room = nobody goes. Still none: request waits, 503 after `PATIENCE`. New large thing = count it, then `MEMORY_SECONDS=30` with release build in `NUTHATCH`, run `tests/memory.rs`.
+- One limit for memory (`NUTHATCH_MEMORY`); `memory.rs` says what things take. Large thing = counted before it is there: body, answer, file transfer, reader's work. No room: users go, longest unused first, but never one with unsaved change. Room = nobody goes. Still none: request waits, 503 after `PATIENCE`. New large thing = count it, then `MEMORY_SECONDS=30` with release build in `NUTHATCH`, run `memory_stays_within_its_limit` (`tests/memory.rs`; others there need debug build).
 - All other limits follow from that one (`Limits`): vault = an eighth, 256 MB at most, by `memory::size`, which also bounds answer that shows all of it. Then whatever largest vault needs fits, one thing at a time. Other ratio = `tests/memory.rs` with `MEMORY_MB` at 192 and 2048.
 - Size of one file costs others nothing: pieces. File goes through in chunks of 32 parts, at most two in memory per connection. Next chunk is asked for only when app took last one.
 - Response body is written straight into connection's buffer, length patched after. One spare buffer kept by loop.
@@ -253,7 +254,8 @@ EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concur
 | `crates/core/src/model.rs` | State, requests, `decide`, `alter`, as mathematics |
 | `crates/core/src/theorems.rs` | What must hold of model |
 | `crates/core/src/state.rs` | State that runs, proved equal to model |
-| `crates/core/src/engine.rs` | Users in memory plus their rows: serve, seal, open, fold |
+| `crates/core/src/engine.rs` | Users in memory plus their rows: serve, seal, open, fold; which answers wait |
+| `crates/core/src/protocol.rs` | Server and database together, in any order of events. Only for proofs |
 | `crates/core/src/{wire,token,table}.rs` | Records, sealed statements, map |
 | `crates/core/src/{stdlib,crypto}.rs` | Trusted: std where `vstd` is silent; AWS-LC and BLAKE3 |
 | `crates/server/src/net.rs` | Loop: requests, sockets, timeouts |

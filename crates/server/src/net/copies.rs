@@ -211,6 +211,9 @@ impl Loop {
     }
 
     fn next_fold(&mut self) -> Option<Job> {
+        if self.folds.is_empty() {
+            return None;
+        }
         self.folds.retain(|uid| self.app.is_grown(*uid));
         let uid = *self.folds.iter().find(|uid| self.app.is_quiet(**uid))?;
         let ((base, grown), (version, tip)) = (self.app.stored(uid), self.app.newest(uid));
@@ -241,6 +244,7 @@ impl Loop {
     fn found(&mut self, all: Vec<(Who, Found)>) {
         let mut nobody = Vec::new();
         for (who, found) in all {
+            let mut verdict = None;
             let uid = match found {
                 Found::Large(size) => {
                     self.wanted.queue.push_front(Want { who, size, since: self.time });
@@ -248,11 +252,11 @@ impl Loop {
                 }
                 Found::Nobody => None,
                 Found::User(uid, user) => {
-                    self.app.adopt(uid, user);
+                    verdict = self.app.adopt(uid, user);
                     Some(uid)
                 }
                 Found::Broken(uid) => {
-                    self.app.shut(uid);
+                    verdict = self.app.shut(uid);
                     Some(uid)
                 }
             };
@@ -262,8 +266,8 @@ impl Loop {
             self.app.looked.insert(who, other);
             let Some(uid) = uid else { continue };
             self.app.looked.insert(Who::Id(uid), Some(uid));
-            if let Some(saved) = self.app.settle(uid) {
-                self.judge(uid, saved);
+            if let Some(verdict) = verdict {
+                self.judge(uid, &verdict);
             }
             if self.app.is_grown(uid) {
                 self.folds.insert(uid);
@@ -296,7 +300,7 @@ impl Loop {
     /// Of files this user does not have: stop between two steps left them.
     pub(super) fn clear(&mut self, owner: u128, files: Vec<u128>) {
         // unsaved change may yet come to nothing
-        if !self.app.is_here(owner) || self.app.unsaved(owner).is_some() {
+        if !self.app.is_settled(owner) {
             self.checked.remove(&owner);
             return;
         }

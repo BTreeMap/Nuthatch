@@ -52,12 +52,6 @@ pub fn snapshot(pg: &mut Session, owner: u128, tip: &[u8], whole: &Row) -> Resul
     Ok(pg.ask(SNAPSHOT.0, &[&[&id], &[&version], &[tip], &[&whole.head, &whole.payload]])?)
 }
 
-pub enum Done {
-    /// Except these: their rows are not as this server knows them.
-    Saved(Vec<u128>),
-    Refused,
-}
-
 pub struct Db {
     pg: Nonblocking,
     /// one at a time
@@ -112,26 +106,31 @@ impl Db {
         Ok(self.pg.send()?)
     }
 
-    /// When socket is ready. After an error connection is of no use.
-    pub fn turn(&mut self) -> Result<Option<Done>> {
+    /// When socket is ready. Once save is done: its users, and whether each one's row is there. After an error connection
+    /// is of no use.
+    pub fn turn(&mut self) -> Result<Option<Vec<(u128, bool)>>> {
         self.pg.turn()?;
         let Some(answer) = self.pg.answered()? else { return Ok(None) };
         self.saving = false;
         let owners = self.owners.drain(..);
-        let done = match answer {
+        let mut done = match answer {
             Ok(done) => done,
             Err(why) => {
                 eprintln!("changes could not be saved. {why}");
-                return Ok(Some(Done::Refused));
+                return Ok(Some(owners.map(|owner| (owner, false)).collect()));
             }
         };
-        let missed = owners.zip(done).filter(|(_, outcome)| outcome.touched == 0);
-        let missed: Vec<u128> = missed.map(|(owner, _)| owner).collect();
-        for owner in &missed {
-            let who = uuid_text(*owner);
-            eprintln!("a change to the account {who} was not saved: its data is not as this server left it");
-        }
-        Ok(Some(Done::Saved(missed)))
+        let is_there = |owner| {
+            let there = done.next().is_some_and(|outcome| outcome.touched > 0);
+            if !there {
+                let who = uuid_text(owner);
+                eprintln!(
+                    "a change to the account {who} was not saved: its data is not as this server left it"
+                );
+            }
+            (owner, there)
+        };
+        Ok(Some(owners.map(is_there).collect()))
     }
 }
 

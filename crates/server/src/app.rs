@@ -7,7 +7,7 @@ use crate::reader::Who;
 use crate::text;
 use crate::webauthn::Site;
 use nuthatch_core::crypto::{Key, random};
-use nuthatch_core::engine::{Engine, Row, Sealed};
+use nuthatch_core::engine::{Engine, Fate, Row, Sealed, Shown, Verdict, adopt, give_up};
 use nuthatch_core::state::{Claims, Op, Req, Resp, State, User, cost};
 use nuthatch_core::token::{SEALED, open_access};
 use serde::{Deserialize, Serialize};
@@ -25,9 +25,10 @@ pub struct App {
     pub now: u64,
     /// no database session
     pub cut_off: bool,
-    pub pushes: Vec<Push>,
-    /// contents to delete
-    pub erased: Vec<Name>,
+    /// with what must be saved before each
+    news: Vec<(Option<Shown>, Push)>,
+    /// contents to delete, with what must be saved before each
+    erased: Vec<(Option<Shown>, Name)>,
     /// devices that just signed in, and when each last got something to open its vault with
     arriving: HashMap<u128, u64>,
 
@@ -47,13 +48,6 @@ pub struct App {
     need: Cell<Option<Need>>,
     /// bytes request at hand may take
     pub room: usize,
-
-    /// have changes for next save
-    changed: HashSet<u128>,
-    /// in save under way
-    saving: HashMap<u128, Saving>,
-    /// last save may have failed; `None`: it surely has
-    doubtful: HashMap<u128, Option<Saving>>,
 }
 
 struct Kept {
@@ -72,19 +66,6 @@ pub enum Need {
     Room(usize, Option<u128>),
     /// rows folded first
     Fold(u128),
-}
-
-pub struct Saving {
-    pub version: u64,
-    /// how newest row begins if it is saved
-    pub tip: Vec<u8>,
-}
-
-/// This user as of this version.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Shown {
-    pub uid: u128,
-    pub version: u64,
 }
 
 /// One per kind of statement.
@@ -161,7 +142,7 @@ impl App {
             phones: None,
             now: 0,
             cut_off: false,
-            pushes: Vec::new(),
+            news: Vec::new(),
             erased: Vec::new(),
             arriving: HashMap::new(),
             kept: BTreeMap::new(),
@@ -173,9 +154,6 @@ impl App {
             about: Cell::new(None),
             need: Cell::new(None),
             room: 0,
-            changed: HashSet::new(),
-            saving: HashMap::new(),
-            doubtful: HashMap::new(),
         }
     }
 
@@ -302,19 +280,24 @@ impl App {
         !self.is_here(uid) && !self.broken.contains(&uid)
     }
 
-    /// Whoever is here already may have changes that no row has: stays.
-    pub fn adopt(&mut self, uid: u128, other: Engine) {
+    /// Whoever is here already stays. Verdict: for whoever waits for them.
+    #[must_use]
+    pub fn adopt(&mut self, uid: u128, other: Engine) -> Option<Verdict> {
         if self.is_here(uid) {
-            return;
+            return None;
         }
-        self.with(|e| (e.adopt(uid, other), ()));
+        let verdict = self.with(|e| adopt(e, uid, other));
         self.kept.insert(uid, Kept { email: None, size: 0, weight: 0, used: self.now });
         self.index(uid);
         self.weigh(uid);
+        verdict
     }
 
-    pub fn shut(&mut self, uid: u128) {
+    /// Their rows cannot be read.
+    #[must_use]
+    pub fn shut(&mut self, uid: u128) -> Option<Verdict> {
         self.broken.insert(uid);
+        self.with(|e| give_up(e, uid))
     }
 
     pub fn index(&mut self, uid: u128) {
@@ -336,22 +319,29 @@ impl App {
         }
     }
 
+    /// Only whoever has nothing unsaved.
     pub fn drop(&mut self, uid: u128) {
-        self.changed.remove(&uid);
-        self.with(|e| (e.drop(uid), ()));
+        if self.with(|e| e.leave(uid)) {
+            self.forget(uid);
+        }
+    }
+
+    /// Database does not have newest row. Must be read again.
+    pub fn lose(&mut self, uid: u128) {
+        self.with(|e| (e.lose(uid), ()));
+        self.forget(uid);
+    }
+
+    fn forget(&mut self, uid: u128) {
         if let Some(kept) = self.kept.remove(&uid) {
             self.weight -= kept.weight;
             kept.email.map(|email| self.emails.remove(&email));
         }
     }
 
-    fn is_saved(&self, uid: u128) -> bool {
-        !self.changed.contains(&uid) && !self.saving.contains_key(&uid)
-    }
-
     /// Longest unused first. (used, user, weight)
     fn idle(&self) -> Vec<(u64, u128, usize)> {
-        let saved = self.kept.iter().filter(|(uid, _)| self.is_saved(**uid));
+        let saved = self.kept.iter().filter(|(uid, _)| self.engine().is_saved(**uid));
         let mut idle: Vec<_> = saved.map(|(uid, kept)| (kept.used, *uid, kept.weight)).collect();
         idle.sort_unstable();
         idle
@@ -387,17 +377,10 @@ impl App {
         }
     }
 
-    /// Users with changes are in doubt.
-    pub fn empty(&mut self) {
-        for uid in self.changed.drain() {
-            self.doubtful.insert(uid, None);
+    pub fn lose_all(&mut self) {
+        for uid in self.kept.keys().copied().collect::<Vec<_>>() {
+            self.lose(uid);
         }
-        // what was being saved may be saved: that decides
-        self.doubtful.extend(self.saving.drain().map(|(uid, saving)| (uid, Some(saving))));
-        self.engine = Some(Engine::new());
-        self.kept.clear();
-        self.emails.clear();
-        self.weight = 0;
         self.broken.clear();
     }
 
@@ -408,53 +391,34 @@ impl App {
             return self.here(uid).and(Err(BUSY));
         };
         if changed {
-            self.changed.insert(uid);
             self.weigh(uid);
         }
         Ok(resp)
     }
 
-    /// (user, row, address of one who joins)
+    /// Between saves. (user, row, address of one who joins)
     pub fn seal(&mut self) -> Vec<(u128, Row, Option<String>)> {
-        let mut all = Vec::with_capacity(self.changed.len());
-        for uid in std::mem::take(&mut self.changed) {
+        let unsaved = self.engine().unsaved();
+        let mut all = Vec::with_capacity(unsaved.len());
+        for uid in unsaved {
             let Some(Sealed { row, joins }) = self.with(|e| e.seal(uid)) else { continue };
             self.weigh(uid);
-            self.saving.insert(uid, Saving { version: row.version, tip: row.head.clone() });
             let email = self.kept.get(&uid).filter(|_| joins).and_then(|kept| kept.email.clone());
             all.push((uid, row, email));
         }
         all
     }
 
-    /// Save is done but for these, now in doubt. Returns others.
-    pub fn saved(&mut self, but: &[u128]) -> Vec<u128> {
-        let (doubtful, saved): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.saving).into_iter().partition(|(uid, _)| but.contains(uid));
-        for (uid, saving) in doubtful {
-            self.drop(uid);
-            self.doubtful.insert(uid, Some(saving));
-        }
-        saved.into_iter().map(|(uid, _)| uid).collect()
-    }
-
-    pub fn in_save(&self) -> Vec<u128> {
-        self.saving.keys().copied().collect()
+    pub fn landed(&mut self, uid: u128) {
+        self.with(|e| (e.landed(uid), ()));
     }
 
     pub fn doubtful(&self) -> Vec<u128> {
-        self.doubtful.keys().copied().collect()
+        self.engine().doubtful()
     }
 
     pub fn is_doubtful(&self, uid: u128) -> bool {
-        self.doubtful.contains_key(&uid)
-    }
-
-    /// Rows are read again: version up to which changes are saved. None: no doubt.
-    pub fn settle(&mut self, uid: u128) -> Option<u64> {
-        let saving = self.doubtful.remove(&uid)?;
-        let saved = saving.filter(|saving| saving.tip == self.engine().tip(uid));
-        Some(saved.map_or(0, |saving| saving.version))
+        self.engine().is_doubtful(uid)
     }
 
     pub fn is_grown(&self, uid: u128) -> bool {
@@ -467,8 +431,14 @@ impl App {
         self.limits.is_piled(self.stored(uid).1 + self.engine().waiting(uid) as u64)
     }
 
+    /// No row of theirs is on its way.
     pub fn is_quiet(&self, uid: u128) -> bool {
-        !self.saving.contains_key(&uid)
+        !self.engine().is_out(uid)
+    }
+
+    /// In memory, and nothing that database may lack.
+    pub fn is_settled(&self, uid: u128) -> bool {
+        self.is_here(uid) && self.engine().is_saved(uid)
     }
 
     /// Bytes of (first row, others).
@@ -488,35 +458,41 @@ impl App {
 
     /// Known not to exist: not worth memory.
     pub fn is_nobody(&self, uid: u128) -> bool {
-        self.engine().version(uid) == 0 && self.is_saved(uid)
+        self.engine().version(uid) == 0 && self.engine().is_saved(uid)
     }
 
-    pub fn has_changes(&self) -> bool {
-        !self.changed.is_empty()
+    pub fn has_unsaved(&self) -> bool {
+        self.engine().has_unsaved()
     }
 
-    /// None: all of it is saved.
+    /// What must be saved before answer to request at hand may leave.
     pub fn shown(&self) -> Option<Shown> {
-        self.unsaved(self.about.get()?)
+        self.engine().shown(self.about.get()?)
     }
 
-    /// None: saved.
-    pub fn unsaved(&self, uid: u128) -> Option<Shown> {
-        let version = if self.changed.contains(&uid) {
-            self.engine().version(uid) + 1
-        } else {
-            self.saving.get(&uid)?.version
+    pub fn waits(&self, shown: &Shown) -> bool {
+        self.engine().waits(shown)
+    }
+
+    /// Those whose turn it is.
+    pub fn news(&mut self) -> Vec<Push> {
+        let engine = self.engine.as_ref().expect("no call is running");
+        due(&mut self.news, engine)
+    }
+
+    /// Contents to delete now.
+    pub fn erased(&mut self) -> Vec<Name> {
+        let engine = self.engine.as_ref().expect("no call is running");
+        due(&mut self.erased, engine)
+    }
+
+    /// Nothing comes of what was not saved.
+    pub fn judge(&mut self, verdict: &Verdict) {
+        let stays = |shown: &Option<Shown>| {
+            shown.as_ref().and_then(|shown| verdict.on(shown)).is_none_or(|fate| fate == Fate::Saved)
         };
-        Some(Shown { uid, version })
-    }
-
-    /// User who left memory without doubt has nothing unsaved.
-    pub fn waits(&self, shown: Shown) -> bool {
-        if !self.is_here(shown.uid) {
-            return self.is_doubtful(shown.uid);
-        }
-        let newest = self.engine().version(shown.uid);
-        shown.version > newest || shown.version == newest && self.saving.contains_key(&shown.uid)
+        self.news.retain(|(shown, _)| stays(shown));
+        self.erased.retain(|(shown, _)| stays(shown));
     }
 
     /// Made by this server. Whether they still hold, core says.
@@ -591,10 +567,20 @@ impl App {
     /// Whether phones hear is decided now: later user may be out of memory.
     pub fn announce(&mut self, mut push: Push) {
         push.phones = self.phones.is_some() && account::concerns_phones(self, &push);
-        self.pushes.push(push);
+        self.news.push((self.engine().shown(push.uid), push));
+    }
+
+    /// Entry of this file is gone.
+    pub fn erase(&mut self, file: Name) {
+        self.erased.push((self.engine().shown(file.owner), file));
     }
 
     pub fn id() -> u128 {
         u128::from_be_bytes(random())
     }
+}
+
+fn due<T>(all: &mut Vec<(Option<Shown>, T)>, engine: &Engine) -> Vec<T> {
+    let due = all.extract_if(.., |(shown, _)| !shown.as_ref().is_some_and(|shown| engine.waits(shown)));
+    due.map(|(_, what)| what).collect()
 }

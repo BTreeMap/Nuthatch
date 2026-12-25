@@ -67,7 +67,7 @@ without "invitation"                   'None => match r {
                 Req::Join { until, profile, keys, cred, passkey, .. } => if true'
 without "limit on asks"                ' || !room(u.asks, now)' ''
 
-# same for reading rows back, on copy of source
+# same for rows and saves, on copy of source
 cp -r Cargo.toml Cargo.lock crates "$work"
 stored() { # name, rule, replacement
     local engine; engine=$(<$src/engine.rs)
@@ -86,4 +86,9 @@ stored "the search for missing rows"   'version > last && version - last == 1' '
 stored "the mark of a first row"       'authentic(uid, version, i == 0,' 'authentic(uid, version, true,'
 stored "the account in the checksum"   'authentic(uid, version, i == 0,' 'authentic(0, version, i == 0,'
 stored "the place of a folded row"     'enclose(uid, rows[rows.len() - 1].0, true,' 'enclose(uid, rows[0].0, true,'
+stored "the wait for a row on its way" 'a.version == log.version && log.out' 'false'
+stored "the wait for unsaved changes"  '{ log.version } else { log.version + 1 }' '{ log.version } else { log.version }'
+stored "doubt after a lost session"    'Some(log) if self.unsaved.has(uid)' 'Some(log) if log.out'
+stored "the way the newest row begins" 'version == self.version && tip == self.tip.as_slice()' 'version == self.version'
+stored "a verdict that admits doubt"   'saved: self.version - 1, lost: next' 'saved: self.version, lost: next'
 exit $bad

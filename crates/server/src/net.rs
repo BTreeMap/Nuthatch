@@ -11,7 +11,7 @@ mod copies;
 mod saves;
 
 use crate::api::{self, Next};
-use crate::app::{App, Refusal, Shown, UNREADABLE};
+use crate::app::{App, Refusal, UNREADABLE};
 use crate::file;
 use crate::http::{MAX_OPEN_BODY, Manner, Parsed, Reply, parse};
 use crate::hub::{self, Push, Seat, Socket, Topic};
@@ -91,12 +91,8 @@ pub struct Loop {
     held: Vec<usize>,
     /// handshake waits for answer
     asking: Vec<usize>,
-    /// with what must be saved before each
-    news: Vec<(Option<Shown>, Push)>,
     /// being uploaded: one connection per file
     coming: HashSet<Name>,
-    /// contents to delete, with what must be saved before each
-    erased: Vec<(Option<Shown>, Name)>,
 
     wanted: Wanted,
     /// reader's last job was to look for users
@@ -155,9 +151,7 @@ impl Loop {
             ready: Vec::new(),
             held: Vec::new(),
             asking: Vec::new(),
-            news: Vec::new(),
             coming: HashSet::new(),
-            erased: Vec::new(),
             wanted: Wanted::default(),
             looks: false,
             folds: HashSet::new(),
@@ -594,12 +588,9 @@ impl Loop {
 
     /// Once it is saved that they are gone.
     fn erase(&mut self) {
-        for file in std::mem::take(&mut self.app.erased) {
-            self.erased.push((self.app.unsaved(file.owner), file));
-        }
         // without session they stay: next one deletes them
         let Some(store) = &mut self.store else { return };
-        for (_, file) in self.erased.extract_if(.., |(shown, _)| !shown.is_some_and(|s| self.app.waits(s))) {
+        for file in self.app.erased() {
             store.parts.erase(file);
         }
     }
@@ -717,10 +708,7 @@ impl Loop {
 
     /// Once the changes they announce are saved.
     fn tell(&mut self) {
-        for push in std::mem::take(&mut self.app.pushes) {
-            self.news.push((self.app.unsaved(push.uid), push));
-        }
-        for (_, push) in self.news.extract_if(.., |(shown, _)| !shown.is_some_and(|s| self.app.waits(s))) {
+        for push in self.app.news() {
             if let Some(phones) = self.app.phones.as_ref().filter(|_| push.phones) {
                 phones.tell(&push);
             }
@@ -754,8 +742,8 @@ impl Loop {
                 Some(Seat::User(c)) => {
                     let now = self.app.now;
                     let c = nuthatch_core::state::Claims { exp: now + 1, ..*c };
-                    let settled = self.app.unsaved(c.uid).is_none() && self.app.is_here(c.uid);
-                    conn.blocked && time > conn.pinged + IDLE || settled && self.app.user(&c).is_err()
+                    conn.blocked && time > conn.pinged + IDLE
+                        || self.app.is_settled(c.uid) && self.app.user(&c).is_err()
                 }
                 Some(Seat::Guest { uid, rq, until }) => {
                     let asks = self.app.peek(*uid).is_some_and(|u| u.asks.get(*rq).is_some());

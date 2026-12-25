@@ -204,6 +204,34 @@ fn files_survive_a_kill_and_leftovers_do_not() {
 }
 
 #[test]
+fn a_file_outlives_a_deletion_that_is_not_saved() {
+    let s = Server::steady().may_say(&LOST);
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    let item = item(&mut app, "2.a|b|c");
+    let data = noise(CHUNK + 5);
+    for path in ["attachment", ""] {
+        let file = attach(&mut app, &item, &data);
+        let path = format!("/api/ciphers/{item}/{path}/{file}");
+        let path = path.split("//").next().unwrap();
+        s.asleep(|| {
+            app.send("DELETE", path, "");
+            disconnect(&s, IDLE);
+            eventually(|| connections(&s).is_empty());
+        });
+        let answer = app.http.read().unwrap();
+        assert_eq!((answer.status, answer.message().contains("could not save")), (503, true));
+        // this deletion is saved, and erased behind the other
+        let next = attach(&mut app, &item, &data);
+        app.call("DELETE", &format!("/api/ciphers/{item}/attachment/{next}"), Value::Null).ok();
+        eventually(|| s.sql(&format!("SELECT FROM nuthatch_file WHERE file = '{next}'")).is_empty());
+        assert!(fetch(&mut app, &item, &file) == data);
+        app.call("DELETE", &format!("/api/ciphers/{item}/attachment/{file}"), Value::Null).ok();
+        eventually(|| s.parts() == 0);
+    }
+}
+
+#[test]
 fn attachments_have_five_gigabytes() {
     let (_s, _, mut app) = start();
     let item = item(&mut app, "2.a|b|c");

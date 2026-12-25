@@ -1,13 +1,13 @@
 use super::conn::Conn;
-use super::{DATABASE, Loop, OPENED, PARTS, READER};
-use crate::app::{Need, Refusal, Shown};
-use crate::db::Done;
+use super::{DATABASE, Loop, OPENED, PARTS, READER, UNCERTAIN};
+use crate::app::{Need, Refusal};
 use crate::http::{Manner, Reply};
 use crate::hub::{Push, Topic};
 use crate::reader::Who;
 use crate::store::Store;
 use crate::transfer::Transfer;
 use anyhow::{Result, anyhow};
+use nuthatch_core::engine::{Fate, Verdict};
 use nuthatch_postgres::Nonblocking;
 use rustix::event::epoll;
 use std::os::fd::AsFd;
@@ -29,7 +29,7 @@ impl Loop {
         let Some(store) = self.store.as_mut().filter(|store| !store.log.busy()) else {
             return Ok(());
         };
-        if !self.app.has_changes() {
+        if !self.app.has_unsaved() {
             return Ok(());
         }
         let all = self.app.seal();
@@ -49,42 +49,41 @@ impl Loop {
                 None => Ok(()),
             },
             _ => {
-                match store.log.turn()? {
-                    None => {}
-                    Some(Done::Saved(but)) => self.saved(&but),
-                    Some(Done::Refused) => self.saved(&self.app.in_save()),
+                if let Some(done) = store.log.turn()? {
+                    self.saved(done);
                 }
                 Ok(())
             }
         }
     }
 
-    /// Except these: read again.
-    fn saved(&mut self, but: &[u128]) {
-        for uid in self.app.saved(but) {
+    /// `there`: database has this user's row.
+    fn saved(&mut self, done: Vec<(u128, bool)>) {
+        for (uid, there) in done {
+            if !there {
+                self.app.lose(uid);
+                self.wanted.first(Who::Id(uid), self.time);
+                continue;
+            }
+            self.app.landed(uid);
             if self.app.is_grown(uid) {
                 self.folds.insert(uid);
             }
         }
-        for uid in but {
-            self.wanted.first(Who::Id(*uid), self.time);
-        }
         self.release();
     }
 
-    /// Only answers that show `saved` or older are true.
-    pub(super) fn judge(&mut self, uid: u128, saved: u64) {
-        let fails = |shown: &Shown| shown.uid == uid && shown.version > saved;
-        for i in 0..self.held.len() {
-            let i = self.held[i];
-            if let Some(Conn { hold: Some(hold), .. }) = &self.conns[i]
-                && fails(&hold.shown)
-            {
-                self.fail(i, UNSAVED);
+    /// Answers whose row is there wait no more: `release` sends them.
+    pub(super) fn judge(&mut self, uid: u128, verdict: &Verdict) {
+        for i in 0..self.conns.len() {
+            let Some(Conn { hold: Some(hold), .. }) = &self.conns[i] else { continue };
+            match verdict.on(&hold.shown) {
+                Some(Fate::Lost) => self.fail(i, UNSAVED),
+                Some(Fate::Unknown) => self.fail(i, UNCERTAIN),
+                Some(Fate::Saved) | None => {}
             }
         }
-        self.news.retain(|(shown, _)| !shown.as_ref().is_some_and(fails));
-        self.erased.retain(|(shown, _)| !shown.as_ref().is_some_and(fails));
+        self.app.judge(verdict);
         // perhaps something was saved that no device heard of
         self.app.announce(Push::account(uid, Topic::Vault, 0, self.app.now));
     }
@@ -106,7 +105,7 @@ impl Loop {
         for i in std::mem::take(&mut self.held) {
             let Some(conn) = &mut self.conns[i] else { continue };
             match &mut conn.hold {
-                Some(hold) if self.app.waits(hold.shown) => {
+                Some(hold) if self.app.waits(&hold.shown) => {
                     self.held.push(i);
                     continue;
                 }
@@ -142,7 +141,7 @@ impl Loop {
         self.folding = None;
         self.lent = 0;
         self.checked.clear();
-        self.app.empty();
+        self.app.lose_all();
         self.app.cut_off = true;
         for i in 0..self.conns.len() {
             let Some(conn) = &mut self.conns[i] else { continue };

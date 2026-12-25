@@ -6,6 +6,8 @@
 pub mod crypto;
 pub mod engine;
 pub mod model;
+#[cfg(verus_keep_ghost)]
+mod protocol;
 pub mod state;
 pub mod stdlib;
 pub mod table;

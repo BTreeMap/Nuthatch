@@ -195,7 +195,7 @@ pub fn follow(app: &App, text: &str) -> Answer<(Name, u64)> {
 
 fn cut(app: &mut App, c: &Claims, file: u128) -> Answer {
     app.act(c, Op::Cut { id: file })?;
-    app.erased.push(Name { owner: c.uid, file });
+    app.erase(Name { owner: c.uid, file });
     Ok(())
 }
 
