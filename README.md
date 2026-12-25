@@ -99,6 +99,7 @@ The part of the server that decides who may sign in, which device may join and w
 - A removed passkey no longer signs in. If you sign a device out, its session ends at once.
 - When two devices edit the same version of an item, the second edit is refused, so nothing is overwritten unseen.
 - An account read from the database is the one that was saved. If a row in between is missing, or a row was changed or belongs to someone else, the server refuses it.
+- An app is told that a change is saved only after the database has stored it, even if the connection to the database is lost at that moment.
 
 The proofs rely on Verus, the Rust compiler and standard library, [AWS-LC](https://github.com/aws/aws-lc) and [BLAKE3](https://github.com/BLAKE3-team/BLAKE3). They do not cover PostgreSQL, the code around this core, the account page or the apps. Someone who takes over the server could still withhold data, serve an old copy, or change the account page and so read a vault that is opened there.
 

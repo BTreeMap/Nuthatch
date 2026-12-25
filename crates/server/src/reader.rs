@@ -227,9 +227,9 @@ fn borrowed(rows: &Rows) -> Vec<(u64, &[u8])> {
 }
 
 fn enter(uid: u128, rows: &Rows) -> Found {
-    match open(Engine::new(), uid, &borrowed(rows)) {
-        (engine, Ok(())) => Found::User(uid, engine),
-        (_, Err(fault)) => {
+    match open(uid, &borrowed(rows)) {
+        Ok(engine) => Found::User(uid, engine),
+        Err(fault) => {
             complain(uid, &fault);
             Found::Broken(uid)
         }

@@ -20,6 +20,22 @@ pub const ORIGIN: &str = "https://vault.example.org";
 pub const EXTENSION: &str = "chrome-extension://nngceckbapebfimnlniiiahkandclblb";
 pub const SECRET: &str = "a secret for tests only, 32 characters or more";
 
+/// xorshift64
+pub struct Dice(pub u64);
+
+impl Dice {
+    pub fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) as usize % sides.max(1)
+    }
+
+    pub fn one<'a, T>(&mut self, of: &'a [T]) -> Option<&'a T> {
+        of.get(self.roll(of.len()))
+    }
+}
+
 /// Longer than anything takes on busy machine: only what never comes takes this long.
 pub const LATE: Duration = Duration::from_secs(60);
 
@@ -74,6 +90,26 @@ pub fn eventually(mut done: impl FnMut() -> bool) {
         assert!(Instant::now() < late, "not after {LATE:?}");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+pub const IDLE: &str = "state <> 'active'";
+pub const WAITING: &str = "wait_event_type = 'Lock'";
+
+/// Those idle, or waiting for somebody's lock.
+pub fn disconnect(s: &Server, which: &str) -> usize {
+    s.sql(&format!(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() \
+         AND application_name = 'nuthatch' AND pid <> pg_backend_pid() AND {which}"
+    ))
+    .len()
+}
+
+/// By process in PostgreSQL.
+pub fn connections(s: &Server) -> Vec<Row> {
+    s.sql(
+        "SELECT pid FROM pg_stat_activity WHERE datname = current_database() \
+         AND application_name = 'nuthatch' AND pid <> pg_backend_pid()",
+    )
 }
 
 /// Of a lost session, attachments too.
@@ -217,6 +253,18 @@ impl Server {
 
     pub fn boot(&mut self) {
         self.try_boot().unwrap();
+    }
+
+    /// What happens in `during` it all finds at once, in that order.
+    pub fn asleep(&self, during: impl FnOnce()) {
+        let signal = |name: &str| {
+            assert!(Command::new("kill").args([name, &self.pid().to_string()]).status().unwrap().success());
+        };
+        // epoll keeps what it last reported at front of its list: ends there with nothing left from database
+        Http::new(self.port).call("GET", "/alive", &[], b"");
+        signal("-STOP");
+        during();
+        signal("-CONT");
     }
 
     pub fn pid(&self) -> u32 {

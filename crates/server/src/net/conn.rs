@@ -1,9 +1,10 @@
 use super::PATIENCE;
-use crate::app::{Need, Shown};
+use crate::app::Need;
 use crate::http::Manner;
 use crate::hub::Socket;
 use crate::memory::BODY;
 use crate::transfer::{ROOM, Transfer};
+use nuthatch_core::engine::Shown;
 use rustix::event::epoll;
 use std::os::fd::OwnedFd;
 

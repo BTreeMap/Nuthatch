@@ -5,7 +5,10 @@
 //! row     = format, kind, BLAKE3 of (format, kind, user, version, payload), payload
 //! payload = records, as in `wire.rs`
 //!
-//! What is in memory is a copy: a user may be dropped and opened again at any time between two saves.
+//! What is in memory is a copy: a user may leave and be opened again at any time between two saves.
+//!
+//! Newest row is in database, or `out`: on its way there. Who had to leave with changes that database may lack is in
+//! doubt until rows are read again. `protocol.rs` proves what comes of that.
 
 #[cfg(verus_keep_ghost)]
 use crate::crypto::hash_of;
@@ -51,12 +54,8 @@ pub open spec fn intact(uid: u128, rows: Seq<(u64, Seq<u8>)>) -> bool {
 /// each row holds one of these runs of changes
 pub open spec fn written(uid: u128, rows: Seq<(u64, Seq<u8>)>, runs: Seq<Seq<model::Delta>>) -> bool {
     &&& rows.len() == runs.len()
-    &&& forall|i: int| 0 <= i < rows.len() ==> (#[trigger] rows[i]).0 == rows[0].0 + i && rows[i].0 > 0 && holds(
-        uid,
-        rows[i],
-        i == 0,
-        runs[i],
-    )
+    &&& forall|i: int| 0 <= i < rows.len() ==> (#[trigger] rows[i]).0 == rows[0].0 + i && 0 < rows[i].0
+        <= model::LIMIT && holds(uid, rows[i], i == 0, runs[i])
 }
 
 pub open spec fn holds(uid: u128, r: (u64, Seq<u8>), first: bool, run: Seq<model::Delta>) -> bool {
@@ -80,7 +79,215 @@ pub open spec fn replay(runs: Seq<Seq<model::Delta>>) -> Option<model::User>
     }
 }
 
+/// A user's rows in database, and changes that went into each.
+pub ghost struct Disk {
+    pub rows: Seq<(u64, Seq<u8>)>,
+    pub runs: Seq<Seq<model::Delta>>,
+}
+
+impl Disk {
+    /// This program wrote them.
+    pub open spec fn is_of(self, uid: u128) -> bool {
+        written(uid, self.rows, self.runs)
+    }
+
+    /// version of newest row, zero without rows
+    pub open spec fn newest(self) -> int {
+        if self.rows.len() == 0 { 0 } else { self.rows.last().0 as int }
+    }
+
+    pub open spec fn user(self) -> Option<model::User> {
+        replay(self.runs)
+    }
+
+    pub open spec fn push(self, row: (u64, Seq<u8>), run: Seq<model::Delta>) -> Disk {
+        Disk { rows: self.rows.push(row), runs: self.runs.push(run) }
+    }
+}
+
+/// how row begins
+pub open spec fn head(row: Seq<u8>) -> Seq<u8> {
+    row.take(HEAD as int)
+}
+
+/// `v` is `u`, or what later changes made of `u`.
+pub open spec fn reaches(u: Option<model::User>, v: Option<model::User>) -> bool {
+    exists|ds: Seq<model::Delta>| #[trigger] model::fold(u, ds) == v
+}
+
+/// Newest row of a user, as this server left it.
+pub ghost struct Last {
+    pub version: u64,
+    pub row: Seq<u8>,
+    pub run: Seq<model::Delta>,
+    /// user before it, and after
+    pub was: Option<model::User>,
+    pub then: Option<model::User>,
+    /// on its way: database may not have it
+    pub out: bool,
+}
+
+impl Last {
+    pub open spec fn is_of(self, uid: u128) -> bool {
+        self.out ==> self.version > 0 && holds(uid, (self.version, self.row), self.version == 1, self.run) && self.then
+            == model::fold(self.was, self.run)
+    }
+
+    /// Nobody else wrote.
+    pub open spec fn fits(self, disk: Disk) -> bool {
+        ||| disk.newest() == self.version && disk.user() == self.then
+        ||| self.out && disk.newest() + 1 == self.version && disk.user() == self.was
+    }
+
+    /// Others may have written since, behind what they found. No row of theirs begins like this one.
+    pub open spec fn may_fit(self, disk: Disk) -> bool {
+        ||| disk.newest() >= self.version && reaches(self.then, disk.user())
+        ||| self.out && disk.newest() + 1 == self.version && disk.user() == self.was
+        ||| self.out && disk.newest() >= self.version && reaches(self.was, disk.user()) && (disk.newest()
+            == self.version ==> head(disk.rows.last().1) != head(self.row))
+    }
+}
+
+/// An answer shows this user, with changes that row `version` holds or will hold.
 #[cfg_attr(not(verus_keep_ghost), expect(dead_code, reason = "the proofs read the rest"))]
+#[derive(Clone, Copy)]
+pub struct Shown {
+    uid: u128,
+    version: u64,
+    what: Ghost<Option<model::User>>,
+}
+
+impl Shown {
+    pub closed spec fn uid(self) -> u128 {
+        self.uid
+    }
+
+    pub closed spec fn version(self) -> u64 {
+        self.version
+    }
+
+    /// user it shows
+    pub closed spec fn what(self) -> Option<model::User> {
+        self.what@
+    }
+
+    /// Database has what it shows, or what later changes made of that.
+    pub open spec fn is_true(self, disk: Disk) -> bool {
+        self.version() <= disk.newest() && reaches(self.what(), disk.user())
+    }
+
+    /// Will be, once its row is there.
+    pub open spec fn will_be(self, last: Last) -> bool {
+        &&& self.version() <= last.version + 1
+        &&& self.version() <= last.version ==> reaches(self.what(), last.then)
+        &&& self.version() < last.version ==> reaches(self.what(), last.was)
+    }
+}
+
+/// On answers about a user who had to leave.
+#[must_use]
+pub struct Verdict {
+    uid: u128,
+    /// row that is there
+    saved: u64,
+    /// row that is not, and never will be
+    lost: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fate {
+    Saved,
+    Lost,
+    Unknown,
+}
+
+impl Verdict {
+    pub closed spec fn uid(self) -> u128 {
+        self.uid
+    }
+
+    pub closed spec fn says(self, a: Shown) -> Fate {
+        if a.version <= self.saved {
+            Fate::Saved
+        } else if a.version >= self.lost {
+            Fate::Lost
+        } else {
+            Fate::Unknown
+        }
+    }
+
+    pub open spec fn is_right(self, last: Last, disk: Disk) -> bool {
+        forall|a: Shown| #![trigger self.says(a)]
+            a.uid() == self.uid() && a.will_be(last) ==> match self.says(a) {
+                Fate::Saved => a.is_true(disk),
+                // its row was never sent, or is not there
+                Fate::Lost => a.version() > last.version || a.version() > disk.newest(),
+                Fate::Unknown => true,
+            }
+    }
+
+    /// None: shows somebody else.
+    pub fn on(&self, a: &Shown) -> (f: Option<Fate>)
+        ensures
+            f is Some == (a.uid() == self.uid()),
+            f is Some ==> f->0 == self.says(*a),
+    {
+        if a.uid != self.uid {
+            None
+        } else if a.version <= self.saved {
+            Some(Fate::Saved)
+        } else if a.version >= self.lost {
+            Some(Fate::Lost)
+        } else {
+            Some(Fate::Unknown)
+        }
+    }
+}
+
+/// User had to leave with changes that database may lack.
+#[cfg_attr(not(verus_keep_ghost), expect(dead_code, reason = "the proofs read the rest"))]
+struct Doubt {
+    /// as in `Log`
+    version: u64,
+    tip: Vec<u8>,
+    out: bool,
+    last: Ghost<Last>,
+}
+
+impl Doubt {
+    spec fn fits(&self, uid: u128) -> bool {
+        let l = self.last@;
+        &&& l.is_of(uid) && l.version == self.version <= model::LIMIT && l.out == self.out
+        &&& self.out ==> self.tip@ == head(l.row)
+    }
+
+    /// `newest`: row there is now, and how it begins. None: nobody can tell.
+    fn settle(self, uid: u128, newest: Option<(u64, &[u8])>, Ghost(disk): Ghost<Disk>) -> (v: Verdict)
+        requires
+            self.fits(uid),
+        ensures
+            v.uid() == uid,
+            self.last@.may_fit(disk) && (newest is Some ==> (newest->0).0 == disk.newest() && (disk.newest() > 0
+                ==> (newest->0).1@ == head(disk.rows.last().1))) ==> v.is_right(self.last@, disk),
+    {
+        proof {
+            reaches_further(self.last@.was, disk.user());
+            reaches_further(self.last@.then, disk.user());
+        }
+        let next = self.version + 1;
+        if !self.out {
+            return Verdict { uid, saved: self.version, lost: next };
+        }
+        match newest {
+            Some((version, _)) if version < self.version => Verdict { uid, saved: version, lost: self.version },
+            Some((version, tip)) if version == self.version && tip == self.tip.as_slice() => {
+                Verdict { uid, saved: version, lost: next }
+            },
+            _ => Verdict { uid, saved: self.version - 1, lost: next },
+        }
+    }
+}
+
 struct Log {
     /// of newest row, zero without rows
     version: u64,
@@ -91,27 +298,27 @@ struct Log {
     grown: u64,
     /// user exists after newest row
     there: bool,
+    /// newest row is on its way
+    out: bool,
     /// changes for next row
     payload: Vec<u8>,
     fresh: Ghost<Seq<model::Delta>>,
-    then: Ghost<Option<model::User>>,
-    /// did this program write the rows, and what they hold
-    known: Ghost<bool>,
-    rows: Ghost<Seq<(u64, Seq<u8>)>>,
-    runs: Ghost<Seq<Seq<model::Delta>>>,
+    last: Ghost<Last>,
 }
 
 impl Log {
-    spec fn rebuilds(&self, uid: u128, u: Option<model::User>) -> bool {
-        &&& model::fold(self.then@, self.fresh@) == u
+    spec fn fits(&self, uid: u128, u: Option<model::User>) -> bool {
+        let l = self.last@;
+        &&& l.is_of(uid) && l.version == self.version <= model::LIMIT && l.out == self.out
+        &&& self.there == (l.then is Some)
+        &&& self.version > 0 ==> self.tip@ == head(l.row)
+        &&& u == model::fold(l.then, self.fresh@)
         &&& self.payload@ == encoded_all(self.fresh@)
         &&& sound(self.fresh@)
-        &&& self.there == (self.then@ is Some)
-        &&& self.known@ ==> {
-            &&& written(uid, self.rows@, self.runs@)
-            &&& replay(self.runs@) == self.then@
-            &&& self.version == if self.rows@.len() == 0 { 0 } else { self.rows@.last().0 }
-        }
+    }
+
+    spec fn is_saved(&self) -> bool {
+        !self.out && self.fresh@.len() == 0
     }
 }
 
@@ -119,6 +326,10 @@ pub struct Engine {
     state: State,
     /// users in memory, and those known not to exist
     logs: Table<Log>,
+    /// those among them who have what database may lack
+    unsaved: Table<()>,
+    /// of users who are not in memory
+    doubts: Table<Doubt>,
 }
 
 pub struct Row {
@@ -152,6 +363,81 @@ proof fn fold_push(u: Option<model::User>, ds: Seq<model::Delta>, d: model::Delt
     assert(ds.push(d).drop_last() =~= ds);
 }
 
+proof fn fold_concat(u: Option<model::User>, a: Seq<model::Delta>, b: Seq<model::Delta>)
+    ensures
+        model::fold(model::fold(u, a), b) == model::fold(u, a + b),
+    decreases b.len(),
+{
+    if b.len() == 0 {
+        assert(a + b =~= a);
+    } else {
+        fold_concat(u, a, b.drop_last());
+        assert((a + b).drop_last() =~= a + b.drop_last());
+    }
+}
+
+/// What is reached goes on.
+proof fn reaches_on(v: Option<model::User>, ds: Seq<model::Delta>)
+    ensures
+        forall|u: Option<model::User>| #[trigger] reaches(u, v) ==> reaches(u, model::fold(v, ds)),
+{
+    assert forall|u: Option<model::User>| #[trigger] reaches(u, v) implies reaches(u, model::fold(v, ds)) by {
+        let first = choose|first: Seq<model::Delta>| #[trigger] model::fold(u, first) == v;
+        fold_concat(u, first, ds);
+        assert(model::fold(u, first + ds) == model::fold(v, ds));
+    }
+}
+
+proof fn reaches_itself(u: Option<model::User>)
+    ensures
+        reaches(u, u),
+{
+    assert(model::fold(u, Seq::empty()) == u);
+}
+
+proof fn reaches_further(u: Option<model::User>, v: Option<model::User>)
+    ensures
+        reaches(u, v) ==> forall|t: Option<model::User>| #[trigger] reaches(t, u) ==> reaches(t, v),
+{
+    if reaches(u, v) {
+        reaches_on(u, choose|ds: Seq<model::Delta>| #[trigger] model::fold(u, ds) == v);
+    }
+}
+
+proof fn no_bytes_no_changes(ds: Seq<model::Delta>)
+    ensures
+        encoded_all(ds).len() == 0 <==> ds.len() == 0,
+{
+    if ds.len() > 0 {
+        assert(encoded(ds[0]).len() > 0);
+    }
+}
+
+fn keys<V>(t: &Table<V>) -> (all: Vec<u128>)
+    ensures
+        forall|x: u128| #[trigger] all@.contains(x) <==> t@.contains_key(x),
+{
+    let pairs = t.pairs();
+    let mut all = Vec::with_capacity(pairs.len());
+    for p in it: pairs
+        invariant
+            it.seq() == pairs@,
+            all.len() == it.index@,
+            forall|i: int| 0 <= i < it.index@ ==> all@[i] == (#[trigger] pairs@[i]).0,
+    {
+        all.push(p.0);
+    }
+    assert forall|x: u128| #[trigger] t@.contains_key(x) implies all@.contains(x) by {
+        let i = choose|i: int| 0 <= i < pairs.len() && (#[trigger] pairs@[i]).0 == x;
+        assert(all@[i] == x);
+    }
+    assert forall|x: u128| #[trigger] all@.contains(x) implies t@.contains_key(x) by {
+        let i = choose|i: int| 0 <= i < all.len() && all@[i] == x;
+        assert(pairs@[i].0 == x);
+    }
+    all
+}
+
 fn note(out: &mut Vec<u8>, log: &mut Ghost<Seq<model::Delta>>, d: &Delta)
     requires
         old(out)@ == encoded_all(old(log)@),
@@ -180,8 +466,12 @@ fn note(out: &mut Vec<u8>, log: &mut Ghost<Seq<model::Delta>>, d: &Delta)
 impl Engine {
     #[verifier::type_invariant]
     spec fn well_formed(&self) -> bool {
-        &&& forall|x: u128| #[trigger] self.logs@.contains_key(x) ==> self.logs@[x].rebuilds(x, self.state@.get(x))
+        &&& forall|x: u128| #[trigger]
+            self.logs@.contains_key(x) ==> self.logs@[x].fits(x, self.state@.get(x)) && !self.doubts@.contains_key(x)
         &&& forall|x: u128| #[trigger] self.state@.contains_key(x) ==> self.logs@.contains_key(x)
+        &&& forall|x: u128| #[trigger]
+            self.unsaved@.contains_key(x) == (self.logs@.contains_key(x) && !self.logs@[x].is_saved())
+        &&& forall|x: u128| #[trigger] self.doubts@.contains_key(x) ==> self.doubts@[x].fits(x)
     }
 
     /// users in memory
@@ -194,45 +484,61 @@ impl Engine {
         self.logs@.contains_key(x)
     }
 
+    /// had to leave, and rows were not read since
+    pub closed spec fn doubts(&self, x: u128) -> bool {
+        self.doubts@.contains_key(x)
+    }
+
+    /// of user in memory or in doubt
+    pub closed spec fn last(&self, x: u128) -> Last {
+        if self.doubts@.contains_key(x) { self.doubts@[x].last@ } else { self.logs@[x].last@ }
+    }
+
+    /// Row that holds newest change, or will.
+    pub closed spec fn due(&self, x: u128) -> int {
+        self.logs@[x].version + if self.logs@[x].fresh@.len() > 0 { 1int } else { 0 }
+    }
+
     /// what is in memory is as in `all`
     pub open spec fn copies(&self, all: model::State) -> bool {
         forall|x: u128| #[trigger] self.has(x) ==> self@.get(x) == all.get(x)
     }
 
-    /// In database once all that was sealed is saved, or a fold of them.
-    pub closed spec fn rows(&self, x: u128) -> Seq<(u64, Seq<u8>)> {
-        self.logs@[x].rows@
+    /// This may be what database has of `x`.
+    pub open spec fn allows(&self, x: u128, disk: Disk) -> bool {
+        &&& disk.is_of(x)
+        &&& self.has(x) ==> self.last(x).fits(disk)
+        &&& self.doubts(x) ==> self.last(x).may_fit(disk)
     }
 
-    pub closed spec fn runs(&self, x: u128) -> Seq<Seq<model::Delta>> {
-        self.logs@[x].runs@
-    }
-
-    /// This program wrote the rows, `open` makes this user of them.
-    pub open spec fn saves(&self, x: u128, u: Option<model::User>) -> bool {
-        self.known(x) && written(x, self.rows(x), self.runs(x)) && replay(self.runs(x)) == u
-    }
-
-    pub closed spec fn known(&self, x: u128) -> bool {
-        self.logs@[x].known@
-    }
-
-    /// others are as in `old`
-    pub open spec fn differs_only_at(&self, old: Engine, x: u128) -> bool {
-        forall|y: u128| y != x ==> {
-            &&& #[trigger] self.has(y) == old.has(y)
-            &&& self@.get(y) == old@.get(y)
-            &&& self.rows(y) == old.rows(y)
-            &&& self.runs(y) == old.runs(y)
-            &&& self.known(y) == old.known(y)
+    /// Answer is true, or will be if its row gets there.
+    pub open spec fn stands(&self, a: Shown, disk: Disk) -> bool {
+        if self.has(a.uid()) {
+            a.will_be(self.last(a.uid())) && a.version() <= self.due(a.uid()) && reaches(a.what(), self@.get(a.uid()))
+        } else if self.doubts(a.uid()) {
+            a.will_be(self.last(a.uid()))
+        } else {
+            a.is_true(disk)
         }
+    }
+
+    /// Step from `old` to this forgot nothing, and answers of `x` stand as they did.
+    pub open spec fn keeps(&self, old: Engine, x: u128) -> bool {
+        forall|disk: Disk| #[trigger] old.allows(x, disk) ==> self.allows(x, disk) && forall|a: Shown|
+            a.uid() == x && #[trigger] old.stands(a, disk) ==> self.stands(a, disk)
+    }
+
+    /// Whoever is still in memory is as before.
+    pub open spec fn shows(&self, old: Engine) -> bool {
+        forall|x: u128| #[trigger] self.has(x) ==> old.has(x) && self@.get(x) == old@.get(x)
     }
 
     pub fn new() -> (e: Engine)
         ensures
-            forall|x: u128| !e.has(x),
+            forall|x: u128| !#[trigger] e.has(x),
+            forall|x: u128| !#[trigger] e.doubts(x),
     {
-        Engine { state: State::new(), logs: Table::new() }
+        Engine { state: State::new(), logs: Table::new(), unsaved: Table::new(), doubts: Table::new() }
     }
 
     /// None: open user first.
@@ -260,9 +566,7 @@ impl Engine {
             out.1 is Some ==> (out.0@, (out.1->0).0) == model::step(self@, r@, now),
             out.1 is None ==> out.0@ == self@,
             forall|x: u128| #[trigger] out.0.has(x) == self.has(x),
-            forall|x: u128| #[trigger] out.0.rows(x) == self.rows(x),
-            forall|x: u128| #[trigger] out.0.runs(x) == self.runs(x),
-            forall|x: u128| #[trigger] out.0.known(x) == self.known(x),
+            forall|x: u128| #[trigger] out.0.keeps(self, x),
     {
         proof { use_type_invariant(&self); }
         let uid = r.subject();
@@ -284,7 +588,7 @@ impl Engine {
         let mut log = match log {
             Some(log) => log,
             None => {
-                let e = Engine { state: state.put(uid, user), logs };
+                let e = Engine { state: state.put(uid, user), logs, unsaved: self.unsaved, doubts: self.doubts };
                 assert(e@ =~= self@);
                 assert(self.logs@.remove(uid) =~= self.logs@);
                 return (e, None);
@@ -302,7 +606,8 @@ impl Engine {
                 opt(user) == model::fold(u, deltas(all.take(it.index@))),
                 payload@ == encoded_all(fresh@),
                 sound(fresh@),
-                model::fold(was.then@, fresh@) == opt(user),
+                fresh@.len() == was.fresh@.len() + it.index@,
+                model::fold(was.last@.then, fresh@) == opt(user),
         {
             proof {
                 let i = it.index@;
@@ -316,8 +621,12 @@ impl Engine {
         assert(all.take(all.len() as int) =~= all);
         log.payload = payload;
         log.fresh = fresh;
-        let e = Engine { state: state.put(uid, user), logs: logs.insert(uid, log) };
-        assert(e@ =~= model::set(self@, uid, opt(user)));
+        let (logs, unsaved) = (logs.insert(uid, log), self.unsaved.insert(uid, ()));
+        let e = Engine { state: state.put(uid, user), logs, unsaved, doubts: self.doubts };
+        proof {
+            assert(e@ =~= model::set(self@, uid, opt(user)));
+            reaches_on(u, deltas(all));
+        }
         (e, Some((resp, true)))
     }
 
@@ -337,59 +646,122 @@ impl Engine {
         }
     }
 
-    /// Takes what waits as next row. Caller saves it, then answers.
+    /// Newest row is on its way.
+    pub fn is_out(&self, uid: u128) -> bool {
+        self.unsaved.has(uid) && match self.logs.get(uid) {
+            Some(log) => log.out,
+            None => false,
+        }
+    }
+
+    /// Database has all that is known of this user.
+    pub fn is_saved(&self, uid: u128) -> bool {
+        !self.unsaved.has(uid) && !self.doubts.has(uid)
+    }
+
+    /// Users who have what database may lack.
+    pub fn unsaved(&self) -> (all: Vec<u128>)
+        ensures
+            forall|x: u128| #[trigger] all@.contains(x) ==> self.has(x),
+    {
+        proof { use_type_invariant(self); }
+        keys(&self.unsaved)
+    }
+
+    pub fn has_unsaved(&self) -> bool {
+        self.unsaved.len() > 0
+    }
+
+    pub fn is_doubtful(&self, uid: u128) -> bool {
+        self.doubts.has(uid)
+    }
+
+    /// Whom to read again.
+    pub fn doubtful(&self) -> (all: Vec<u128>)
+        ensures
+            forall|x: u128| #[trigger] self.doubts(x) ==> all@.contains(x),
+    {
+        keys(&self.doubts)
+    }
+
+    /// For answer that shows this user as they are now. None: database has all of it.
+    pub fn shown(&self, uid: u128) -> (a: Option<Shown>)
+        ensures
+            a is Some ==> a->0.uid() == uid && a->0.what() == self@.get(uid) && forall|disk: Disk| #[trigger]
+                self.stands(a->0, disk),
+            a is None && self.has(uid) ==> forall|disk: Disk| #[trigger]
+                self.allows(uid, disk) ==> disk.user() == self@.get(uid),
+    {
+        proof { use_type_invariant(self); }
+        if !self.unsaved.has(uid) {
+            return None;
+        }
+        let log = match self.logs.get(uid) {
+            Some(log) => log,
+            None => return None,
+        };
+        let ghost now = self@.get(uid);
+        proof {
+            no_bytes_no_changes(log.fresh@);
+            reaches_itself(now);
+        }
+        let version = if log.payload.is_empty() { log.version } else { log.version + 1 };
+        Some(Shown { uid, version, what: Ghost(now) })
+    }
+
+    /// False: answer is true.
+    pub fn waits(&self, a: &Shown) -> (b: bool)
+        ensures
+            !b ==> forall|disk: Disk| #[trigger]
+                self.allows(a.uid(), disk) && self.stands(*a, disk) ==> a.is_true(disk),
+    {
+        proof { use_type_invariant(self); }
+        match self.logs.get(a.uid) {
+            Some(log) => a.version > log.version || a.version == log.version && log.out,
+            None => self.doubts.has(a.uid),
+        }
+    }
+
+    /// Takes what waits as next row. Caller asks database to add it behind the last. None: nothing waits, or last is still
+    /// on its way.
     pub fn seal(self, uid: u128) -> (out: (Engine, Option<Sealed>))
         ensures
-            out.0@ == self@,
-            out.0.has(uid) == self.has(uid),
-            out.0.differs_only_at(self, uid),
-            match out.1 {
-                None => out.0.rows(uid) == self.rows(uid),
-                Some(s) => {
-                    &&& self.known(uid) ==> out.0.saves(uid, self@.get(uid))
-                    &&& out.0.rows(uid) == self.rows(uid).push(s.row@)
-                },
+            out.0.shows(self),
+            forall|x: u128| #[trigger] out.0.has(x) == self.has(x),
+            forall|x: u128| #[trigger] out.0.keeps(self, x),
+            out.1 is Some ==> {
+                let (l, new) = (self.last(uid), out.0.last(uid));
+                &&& self.has(uid) && !l.out && new.out
+                &&& new.version == l.version + 1 && new.then == self@.get(uid)
+                &&& (out.1->0).row@ == (new.version, new.row)
             },
     {
         proof { use_type_invariant(&self); }
         let (logs, log) = match self.logs.remove(uid) {
             (logs, Some(log)) => (logs, log),
             (logs, None) => {
-                let e = Engine { state: self.state, logs };
+                let e = Engine { state: self.state, logs, unsaved: self.unsaved, doubts: self.doubts };
                 assert(self.logs@.remove(uid) =~= self.logs@);
                 return (e, None);
             },
         };
-        if log.payload.len() == 0 || log.version >= model::LIMIT {
-            let e = Engine { state: self.state, logs: logs.insert(uid, log) };
+        if log.out || log.payload.is_empty() || log.version >= model::LIMIT {
+            let logs = logs.insert(uid, log);
+            let e = Engine { state: self.state, logs, unsaved: self.unsaved, doubts: self.doubts };
             assert(self.logs@.remove(uid).insert(uid, log) =~= self.logs@);
             return (e, None);
         }
-        let ghost u = self@.get(uid);
-        let ghost (rows, runs, fresh) = (log.rows@, log.runs@, log.fresh@);
         let version = log.version + 1;
         let first = log.version == 0;
         let row = enclose(uid, version, first, log.payload);
         let there = self.state.user(uid).is_some();
         let joins = there && !log.there;
         let (base, grown) = if first { (row.size(), 0) } else { (log.base, log.grown.saturating_add(row.size())) };
-        let ghost known = log.known@;
-        let ghost now_rows = rows.push(row@);
-        let ghost now_runs = runs.push(fresh);
+        let ghost now = self@.get(uid);
+        let ghost last = Last { version, row: row@.1, run: log.fresh@, was: log.last@.then, then: now, out: true };
         proof {
-            assert(now_runs.drop_last() =~= runs);
-            if known {
-                assert(first == (rows.len() == 0));
-                assert forall|i: int| 0 <= i < now_rows.len() implies (#[trigger] now_rows[i]).0 == now_rows[0].0 + i
-                    && now_rows[i].0 > 0 && holds(uid, now_rows[i], i == 0, now_runs[i]) by {
-                    if i < rows.len() {
-                        assert(now_rows[i] == rows[i]);
-                        assert(now_rows[0] == rows[0]);
-                    } else if rows.len() > 0 {
-                        assert(rows[rows.len() - 1].0 == rows[0].0 + rows.len() - 1);
-                    }
-                }
-            }
+            no_bytes_no_changes(log.fresh@);
+            assert(head(row@.1) =~= row.head@);
         }
         let log = Log {
             version,
@@ -397,149 +769,144 @@ impl Engine {
             base,
             grown,
             there,
+            out: true,
             payload: Vec::new(),
             fresh: Ghost(Seq::empty()),
-            then: Ghost(u),
-            known: Ghost(known),
-            rows: Ghost(now_rows),
-            runs: Ghost(now_runs),
+            last: Ghost(last),
         };
-        assert(replay(now_runs) == u || !known);
-        assert(log.rebuilds(uid, u));
-        (Engine { state: self.state, logs: logs.insert(uid, log) }, Some(Sealed { row, joins }))
+        assert(log.fits(uid, now));
+        let e = Engine { state: self.state, logs: logs.insert(uid, log), unsaved: self.unsaved, doubts: self.doubts };
+        (e, Some(Sealed { row, joins }))
     }
 
-    /// Only way into memory. Rows oldest first, none = no such user.
-    ///
-    /// Fails if anything is missing, changed or out of place. Never fails on rows this program wrote, and gives the user that was saved.
-    #[verifier::loop_isolation(false)]
-    pub fn open(self, uid: u128, rows: &Vec<(u64, &[u8])>, Ghost(runs): Ghost<Seq<Seq<model::Delta>>>) -> (out: (
-        Engine,
-        Result<(), Fault>,
-    ))
+    /// Database says newest row is there.
+    pub fn landed(self, uid: u128) -> (e: Engine)
         ensures
-            out.0.differs_only_at(self, uid),
-            out.1 is Ok ==> out.0.has(uid) && intact(uid, plain(rows@)),
-            out.1 is Err ==> !out.0.has(uid),
-            written(uid, plain(rows@), runs) ==> out.1 is Ok && out.0@.get(uid) == replay(runs) && out.0.saves(
-                uid,
-                replay(runs),
-            ) && out.0.rows(uid) == plain(rows@),
+            e.shows(self),
+            forall|x: u128| #[trigger] e.has(x) == self.has(x),
+            forall|x: u128| x != uid ==> #[trigger] e.keeps(self, x),
+            self.has(uid) ==> !e.last(uid).out,
+            forall|disk: Disk| #[trigger]
+                self.allows(uid, disk) && self.has(uid) && disk.newest() == self.last(uid).version ==> e.allows(uid, disk)
+                    && forall|a: Shown| a.uid() == uid && #[trigger] self.stands(a, disk) ==> e.stands(a, disk),
     {
-        let ghost stored = plain(rows@);
-        let ghost sure = written(uid, stored, runs);
-        let e = self.drop(uid);
-        proof { use_type_invariant(&e); }
-        assert(e.differs_only_at(self, uid));
-        let mut user: Option<User> = None;
-        let (mut base, mut grown): (u64, u64) = (0, 0);
-        let mut last = 0;
-        let mut i = 0;
-        assert(runs.take(0) =~= Seq::empty());
-        while i < rows.len()
-            invariant
-                i <= rows.len(),
-                forall|j: int| 0 <= j < i ==> (#[trigger] stored[j]).0 == stored[0].0 + j && stored[j].1.len() >= HEAD
-                    && stored[j].1 == row(uid, stored[j].0, j == 0, stored[j].1.skip(HEAD as int)),
-                last == if i == 0 { 0 } else { stored[i - 1].0 },
-                sure ==> opt(user) == replay(runs.take(i as int)),
-            decreases rows.len() - i,
-        {
-            let (version, body) = rows[i];
-            assert(stored[i as int] == (version, body@));
-            let follows = if i == 0 { version > 0 } else { version > last && version - last == 1 };
-            proof {
-                if sure {
-                    assert(stored[i as int].0 == stored[0].0 + i);
-                    assert(i > 0 ==> stored[i - 1].0 == stored[0].0 + i - 1);
-                }
-            }
-            if !follows || !authentic(uid, version, i == 0, body, Ghost(encoded_all(runs[i as int]))) {
-                let newer = body.len() > 0 && body[0] > FORMAT;
-                return (e, Err(Fault { version, newer }));
-            }
-            let payload = slice_subrange(body, HEAD, body.len());
-            assert(payload@ =~= body@.skip(HEAD as int));
-            user = match load(payload, user, Ghost(runs[i as int])) {
-                Some(user) => user,
-                None => return (e, Err(Fault { version, newer: false })),
-            };
-            if i == 0 {
-                base = body.len() as u64;
-            } else {
-                grown = grown.saturating_add(body.len() as u64);
-            }
-            proof {
-                if sure {
-                    assert(runs.take(i + 1).drop_last() =~= runs.take(i as int));
-                    assert(runs.take(i + 1).last() == runs[i as int]);
-                }
-            }
-            last = version;
-            i += 1;
-        }
-        proof {
-            if sure {
-                assert(runs.take(rows.len() as int) =~= runs);
-            }
-        }
-        let tip = if rows.len() > 0 {
-            slice_to_vec(slice_subrange(rows[rows.len() - 1].1, 0, HEAD))
-        } else {
-            Vec::new()
+        proof { use_type_invariant(&self); }
+        let (logs, log) = self.logs.remove(uid);
+        let (logs, unsaved) = match log {
+            Some(mut log) => {
+                proof { no_bytes_no_changes(log.fresh@); }
+                log.out = false;
+                log.last = Ghost(Last { out: false, ..log.last@ });
+                let unsaved = if log.payload.is_empty() { self.unsaved.remove(uid).0 } else { self.unsaved };
+                (logs.insert(uid, log), unsaved)
+            },
+            None => {
+                assert(self.logs@.remove(uid) =~= self.logs@);
+                (logs, self.unsaved)
+            },
         };
-        let log = Log {
-            version: last,
-            tip,
-            base,
-            grown,
-            there: user.is_some(),
-            payload: Vec::new(),
-            fresh: Ghost(Seq::empty()),
-            then: Ghost(opt(user)),
-            known: Ghost(sure),
-            rows: Ghost(stored),
-            runs: Ghost(runs),
-        };
-        assert(log.rebuilds(uid, opt(user)));
-        let ghost u = opt(user);
-        let out = Engine { state: e.state.put(uid, user), logs: e.logs.insert(uid, log) };
-        assert(out@.get(uid) == u);
-        assert forall|y: u128| y != uid implies {
-            &&& #[trigger] out.has(y) == self.has(y)
-            &&& out@.get(y) == self@.get(y)
-            &&& out.rows(y) == self.rows(y)
-            &&& out.runs(y) == self.runs(y)
-            &&& out.known(y) == self.known(y)
-        } by {
-            assert(e.has(y) == self.has(y));
-        }
-        assert(out.differs_only_at(self, uid));
-        (out, Ok(()))
+        Engine { state: self.state, logs, unsaved, doubts: self.doubts }
     }
 
-    /// Opened elsewhere, by other engine.
-    pub fn adopt(self, uid: u128, other: Engine) -> (e: Engine)
+    /// Leaves memory whatever database has. With unsaved changes: in doubt until read again.
+    pub fn lose(self, uid: u128) -> (e: Engine)
         ensures
-            e.differs_only_at(self, uid),
-            e.has(uid) == other.has(uid),
-            e@.get(uid) == other@.get(uid),
-            e.rows(uid) == other.rows(uid) && e.runs(uid) == other.runs(uid) && e.known(uid) == other.known(uid)
-                || !other.has(uid),
+            e.shows(self),
+            forall|x: u128| #[trigger] e.has(x) == (self.has(x) && x != uid),
+            forall|x: u128| #[trigger] e.keeps(self, x),
+    {
+        proof {
+            use_type_invariant(&self);
+            reaches_itself(self.last(uid).then);
+        }
+        let (logs, log) = self.logs.remove(uid);
+        let doubts = match log {
+            Some(log) if self.unsaved.has(uid) => {
+                self.doubts.insert(uid, Doubt { version: log.version, tip: log.tip, out: log.out, last: log.last })
+            },
+            _ => self.doubts,
+        };
+        Engine { state: self.state.take(uid).0, logs, unsaved: self.unsaved.remove(uid).0, doubts }
+    }
+
+    /// Makes room. False: has something that database may lack, so stays.
+    pub fn leave(self, uid: u128) -> (out: (Engine, bool))
+        ensures
+            out.0.shows(self),
+            forall|x: u128| #[trigger] out.0.has(x) == (self.has(x) && !(x == uid && out.1)),
+            forall|x: u128| #[trigger] out.0.keeps(self, x),
+    {
+        if self.is_saved(uid) { (self.lose(uid), true) } else { (self, false) }
+    }
+
+    /// just opened from these rows
+    pub open spec fn is_opened(&self, uid: u128, disk: Disk) -> bool {
+        let l = self.last(uid);
+        &&& self.has(uid) && !self.doubts(uid)
+        &&& l.version == disk.newest() && l.then == disk.user() && l.was == disk.user() && !l.out
+        &&& disk.newest() > 0 ==> l.row == disk.rows.last().1
+        &&& self@.get(uid) == disk.user()
+    }
+
+    /// Only way into memory. Whoever is here already may have changes that no row has, and stays. Verdict: user was in
+    /// doubt.
+    pub fn adopt(self, uid: u128, other: Engine, Ghost(disk): Ghost<Disk>) -> (out: (Engine, Option<Verdict>))
+        ensures
+            forall|x: u128| x != uid ==> #[trigger] out.0.keeps(self, x),
+            forall|x: u128| x != uid ==> #[trigger] out.0.has(x) == self.has(x) && out.0@.get(x) == self@.get(x),
+            out.0.has(uid) == (self.has(uid) || other.has(uid)),
+            self.has(uid) ==> out.1 is None && out.0@.get(uid) == self@.get(uid) && out.0.keeps(self, uid),
+            !self.has(uid) && other.is_opened(uid, disk) && self.allows(uid, disk) ==> {
+                &&& out.0.is_opened(uid, disk) && out.0.allows(uid, disk)
+                &&& out.1 is Some == self.doubts(uid)
+                &&& out.1 is Some ==> out.1->0.uid() == uid && out.1->0.is_right(self.last(uid), disk)
+                &&& forall|a: Shown| a.uid() == uid && #[trigger] a.is_true(disk) ==> out.0.stands(a, disk)
+            },
     {
         proof {
             use_type_invariant(&self);
             use_type_invariant(&other);
         }
-        let (_, u) = other.state.take(uid);
-        let (_, log) = other.logs.remove(uid);
-        Engine {
-            state: self.state.put(uid, u),
-            logs: match log {
-                Some(log) => self.logs.insert(uid, log),
-                None => self.logs.remove(uid).0,
-            },
+        if self.logs.has(uid) {
+            return (self, None);
         }
+        let (_, log) = other.logs.remove(uid);
+        let log = match log {
+            Some(log) => log,
+            None => return (self, None),
+        };
+        let (_, u) = other.state.take(uid);
+        let (doubts, doubt) = self.doubts.remove(uid);
+        let verdict = match doubt {
+            Some(doubt) => Some(doubt.settle(uid, Some((log.version, log.tip.as_slice())), Ghost(disk))),
+            None => None,
+        };
+        let logs = self.logs.insert(uid, log);
+        // other may have changes of its own
+        let unsaved = if other.unsaved.has(uid) { self.unsaved.insert(uid, ()) } else { self.unsaved };
+        (Engine { state: self.state.put(uid, u), logs, unsaved, doubts }, verdict)
+    }
+
+    /// Nobody can read this user's rows. Verdict: user was in doubt.
+    pub fn give_up(self, uid: u128, Ghost(disk): Ghost<Disk>) -> (out: (Engine, Option<Verdict>))
+        ensures
+            out.0.shows(self),
+            forall|x: u128| #[trigger] out.0.has(x) == self.has(x),
+            forall|x: u128| x != uid ==> #[trigger] out.0.keeps(self, x),
+            !out.0.doubts(uid) && out.1 is Some == self.doubts(uid),
+            if self.doubts(uid) { !self.has(uid) } else { out.0.keeps(self, uid) },
+            out.1 is Some && self.allows(uid, disk) ==> out.1->0.uid() == uid && out.1->0.is_right(
+                self.last(uid),
+                disk,
+            ),
+    {
+        proof { use_type_invariant(&self); }
+        let (doubts, doubt) = self.doubts.remove(uid);
+        let verdict = match doubt {
+            Some(doubt) => Some(doubt.settle(uid, None, Ghost(disk))),
+            None => None,
+        };
+        (Engine { state: self.state, logs: self.logs, unsaved: self.unsaved, doubts }, verdict)
     }
 
     /// (first row, those behind)
@@ -561,10 +928,9 @@ impl Engine {
     /// `grown` bytes of rows went into first one, which now has `base`.
     pub fn folded(self, uid: u128, base: u64, grown: u64) -> (e: Engine)
         ensures
-            e@ == self@,
-            e.has(uid) == self.has(uid) && e.rows(uid) == self.rows(uid) && e.runs(uid) == self.runs(uid)
-                && e.known(uid) == self.known(uid),
-            e.differs_only_at(self, uid),
+            e.shows(self),
+            forall|x: u128| #[trigger] e.has(x) == self.has(x),
+            forall|x: u128| #[trigger] e.keeps(self, x),
     {
         proof { use_type_invariant(&self); }
         let (logs, log) = self.logs.remove(uid);
@@ -579,18 +945,70 @@ impl Engine {
                 logs
             },
         };
-        Engine { state: self.state, logs }
+        Engine { state: self.state, logs, unsaved: self.unsaved, doubts: self.doubts }
     }
+}
 
-    /// What was not saved is lost.
-    pub fn drop(self, uid: u128) -> (e: Engine)
-        ensures
-            !e.has(uid),
-            e.differs_only_at(self, uid),
-    {
-        proof { use_type_invariant(&self); }
-        Engine { state: self.state.take(uid).0, logs: self.logs.remove(uid).0 }
+proof fn one_more(uid: u128, disk: Disk, row: (u64, Seq<u8>), run: Seq<model::Delta>)
+    requires
+        disk.is_of(uid),
+        row.0 == disk.newest() + 1 <= model::LIMIT,
+        holds(uid, row, row.0 == 1, run),
+    ensures
+        disk.push(row, run).is_of(uid),
+        disk.push(row, run).user() == model::fold(disk.user(), run),
+{
+    let (now, then) = (disk.rows.push(row), disk.runs.push(run));
+    assert(then.drop_last() =~= disk.runs);
+    assert forall|i: int| 0 <= i < now.len() implies (#[trigger] now[i]).0 == now[0].0 + i && 0 < now[i].0
+        <= model::LIMIT && holds(uid, now[i], i == 0, then[i]) by {
+        if disk.rows.len() > 0 {
+            assert(now[0] == disk.rows[0]);
+            assert(disk.rows[disk.rows.len() - 1].0 == disk.rows[0].0 + disk.rows.len() - 1);
+        }
+        if i < disk.rows.len() {
+            assert(now[i] == disk.rows[i]);
+        }
     }
+}
+
+/// Row on its way may get there at any time, even after its session was lost.
+pub proof fn row_may_land(tracked e: &Engine, uid: u128, disk: Disk)
+    requires
+        e.has(uid) || e.doubts(uid),
+        e.last(uid).out,
+        e.last(uid).version == disk.newest() + 1,
+        e.allows(uid, disk),
+    ensures
+        ({
+            let l = e.last(uid);
+            e.allows(uid, disk.push((l.version, l.row), l.run))
+        }),
+{
+    use_type_invariant(e);
+    let l = e.last(uid);
+    one_more(uid, disk, (l.version, l.row), l.run);
+    reaches_itself(l.then);
+}
+
+/// Behind rows of user who is not in memory, other server may add its own.
+pub proof fn rows_may_be_added(tracked e: &Engine, uid: u128, disk: Disk, row: (u64, Seq<u8>), run: Seq<model::Delta>)
+    requires
+        !e.has(uid),
+        e.doubts(uid) && row.0 == e.last(uid).version ==> head(row.1) != head(e.last(uid).row),
+        e.allows(uid, disk),
+        disk.push(row, run).is_of(uid),
+    ensures
+        e.allows(uid, disk.push(row, run)),
+        forall|a: Shown| a.uid() == uid && #[trigger] e.stands(a, disk) ==> e.stands(a, disk.push(row, run)),
+{
+    let now = disk.push(row, run);
+    assert(now.runs.drop_last() =~= disk.runs);
+    assert(disk.rows.len() > 0 ==> now.rows[disk.rows.len() - 1] == disk.rows.last());
+    assert(disk.rows.len() > 0 ==> now.rows[0] == disk.rows[0]);
+    assert(now.rows.last() == row);
+    reaches_itself(disk.user());
+    reaches_on(disk.user(), run);
 }
 
 /// Missing copy changes no answer: same as with all users in memory.
@@ -608,6 +1026,99 @@ proof fn answers_do_not_depend_on_memory(tracked some: Engine, all: model::State
     assert(some@.get(x) == all.get(x));
 }
 
+/// Rows oldest first, none = no such user.
+///
+/// Fails if anything is missing, changed or out of place. Never fails on rows this program wrote, and gives the user that was saved.
+#[verifier::loop_isolation(false)]
+pub fn open_rows(uid: u128, rows: &Vec<(u64, &[u8])>, Ghost(runs): Ghost<Seq<Seq<model::Delta>>>) -> (out: Result<
+    Engine,
+    Fault,
+>)
+    ensures
+        out is Ok ==> intact(uid, plain(rows@)),
+        written(uid, plain(rows@), runs) ==> out is Ok && out->Ok_0.is_opened(uid, Disk { rows: plain(rows@), runs }),
+{
+    let ghost stored = plain(rows@);
+    let ghost sure = written(uid, stored, runs);
+    let mut user: Option<User> = None;
+    let (mut base, mut grown): (u64, u64) = (0, 0);
+    let mut last = 0;
+    let mut i = 0;
+    assert(runs.take(0) =~= Seq::empty());
+    while i < rows.len()
+        invariant
+            i <= rows.len(),
+            forall|j: int| 0 <= j < i ==> (#[trigger] stored[j]).0 == stored[0].0 + j && stored[j].1.len() >= HEAD
+                && stored[j].1 == row(uid, stored[j].0, j == 0, stored[j].1.skip(HEAD as int)),
+            last == if i == 0 { 0 } else { stored[i - 1].0 },
+            last <= model::LIMIT,
+            sure ==> opt(user) == replay(runs.take(i as int)),
+        decreases rows.len() - i,
+    {
+        let (version, body) = rows[i];
+        assert(stored[i as int] == (version, body@));
+        let follows = if i == 0 { version > 0 } else { version > last && version - last == 1 };
+        proof {
+            if sure {
+                assert(stored[i as int].0 == stored[0].0 + i);
+                assert(i > 0 ==> stored[i - 1].0 == stored[0].0 + i - 1);
+            }
+        }
+        if !follows || version > model::LIMIT || !authentic(uid, version, i == 0, body, Ghost(encoded_all(runs[i as int]))) {
+            let newer = body.len() > 0 && body[0] > FORMAT;
+            return Err(Fault { version, newer });
+        }
+        let payload = slice_subrange(body, HEAD, body.len());
+        assert(payload@ =~= body@.skip(HEAD as int));
+        user = match load(payload, user, Ghost(runs[i as int])) {
+            Some(user) => user,
+            None => return Err(Fault { version, newer: false }),
+        };
+        if i == 0 {
+            base = body.len() as u64;
+        } else {
+            grown = grown.saturating_add(body.len() as u64);
+        }
+        proof {
+            if sure {
+                assert(runs.take(i + 1).drop_last() =~= runs.take(i as int));
+                assert(runs.take(i + 1).last() == runs[i as int]);
+            }
+        }
+        last = version;
+        i += 1;
+    }
+    proof {
+        if sure {
+            assert(runs.take(rows.len() as int) =~= runs);
+        }
+    }
+    let tip = if rows.len() > 0 {
+        slice_to_vec(slice_subrange(rows[rows.len() - 1].1, 0, HEAD))
+    } else {
+        Vec::new()
+    };
+    let ghost u = opt(user);
+    let ghost row = if rows.len() > 0 { stored.last().1 } else { Seq::empty() };
+    assert(rows.len() > 0 ==> tip@ =~= head(row));
+    let log = Log {
+        version: last,
+        tip,
+        base,
+        grown,
+        there: user.is_some(),
+        out: false,
+        payload: Vec::new(),
+        fresh: Ghost(Seq::empty()),
+        last: Ghost(Last { version: last, row, run: Seq::empty(), was: u, then: u, out: false }),
+    };
+    let (state, logs) = (State::new().put(uid, user), Table::new().insert(uid, log));
+    let e = Engine { state, logs, unsaved: Table::new(), doubts: Table::new() };
+    assert(log.fits(uid, u));
+    assert(e@.get(uid) == u);
+    Ok(e)
+}
+
 /// this row alone makes user that these runs make
 pub open spec fn folds(uid: u128, whole: (u64, Seq<u8>), runs: Seq<Seq<model::Delta>>) -> bool {
     exists|run: Seq<model::Delta>| holds(uid, whole, true, run) && #[trigger] model::fold(None, run) == replay(runs)
@@ -622,10 +1133,10 @@ fn fold_rows(uid: u128, rows: &Vec<(u64, &[u8])>, Ghost(runs): Ghost<Seq<Seq<mod
     if rows.len() == 0 {
         return Err(Fault { version: 0, newer: false });
     }
-    let (e, result) = Engine::new().open(uid, rows, Ghost(runs));
-    if let Err(fault) = result {
-        return Err(fault);
-    }
+    let e = match open_rows(uid, rows, Ghost(runs)) {
+        Ok(e) => e,
+        Err(fault) => return Err(fault),
+    };
     proof { use_type_invariant(&e); }
     let (payload, run) = snapshot(e.state.user(uid));
     let whole = enclose(uid, rows[rows.len() - 1].0, true, payload);
@@ -639,7 +1150,7 @@ fn fold_rows(uid: u128, rows: &Vec<(u64, &[u8])>, Ghost(runs): Ghost<Seq<Seq<mod
 }
 
 /// Fold of oldest rows can replace them at any time, whatever was added behind: `open` finds nothing missing, and same user.
-proof fn folding_changes_nothing(
+pub proof fn folding_changes_nothing(
     uid: u128,
     rows: Seq<(u64, Seq<u8>)>,
     runs: Seq<Seq<model::Delta>>,
@@ -652,13 +1163,18 @@ proof fn folding_changes_nothing(
         whole.0 == rows[n - 1].0,
         folds(uid, whole, runs.take(n)),
     ensures
-        exists|run: Seq<model::Delta>| written(uid, seq![whole] + rows.skip(n), #[trigger] (seq![run] + runs.skip(n)))
-            && replay(seq![run] + runs.skip(n)) == replay(runs),
+        exists|run: Seq<model::Delta>| {
+            let now = Disk { rows: seq![whole] + rows.skip(n), runs: #[trigger] (seq![run] + runs.skip(n)) };
+            now.is_of(uid) && now.user() == replay(runs) && now.newest() == (Disk { rows, runs }).newest()
+        },
 {
     let run = choose|run: Seq<model::Delta>|
         holds(uid, whole, true, run) && #[trigger] model::fold(None, run) == replay(runs.take(n));
     folded_rows_fit(uid, rows, runs, n, whole, run);
     folded_runs_do_the_same(runs, n, run);
+    let now = Disk { rows: seq![whole] + rows.skip(n), runs: seq![run] + runs.skip(n) };
+    assert(n < rows.len() ==> now.rows.last() == rows.last());
+    assert(now.is_of(uid) && now.user() == replay(runs) && now.newest() == (Disk { rows, runs }).newest());
 }
 
 proof fn folded_runs_do_the_same(runs: Seq<Seq<model::Delta>>, n: int, run: Seq<model::Delta>)
@@ -727,8 +1243,18 @@ pub open spec fn plain(rows: Seq<(u64, &[u8])>) -> Seq<(u64, Seq<u8>)> {
 }
 
 /// Outside proofs.
-pub fn open(e: Engine, uid: u128, rows: &Vec<(u64, &[u8])>) -> (Engine, Result<(), Fault>) {
-    e.open(uid, rows, Ghost(arbitrary()))
+pub fn open(uid: u128, rows: &Vec<(u64, &[u8])>) -> Result<Engine, Fault> {
+    open_rows(uid, rows, Ghost(arbitrary()))
+}
+
+/// Outside proofs.
+pub fn adopt(e: Engine, uid: u128, other: Engine) -> (Engine, Option<Verdict>) {
+    e.adopt(uid, other, Ghost(arbitrary()))
+}
+
+/// Outside proofs.
+pub fn give_up(e: Engine, uid: u128) -> (Engine, Option<Verdict>) {
+    e.give_up(uid, Ghost(arbitrary()))
 }
 
 /// Outside proofs.
@@ -758,6 +1284,7 @@ fn enclose(uid: u128, version: u64, first: bool, payload: Vec<u8>) -> (r: Row)
     ensures
         r@ == (version, row(uid, version, first, payload@)),
         r@.1.len() == HEAD + payload@.len(),
+        r.head.len() == HEAD,
 {
     let start = begin(uid, version, first);
     let hash = hash2(start.as_slice(), payload.as_slice());

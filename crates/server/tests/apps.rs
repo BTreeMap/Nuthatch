@@ -481,6 +481,53 @@ fn folders_trash_and_bulk() {
 }
 
 #[test]
+fn many_items_change_though_another_device_deleted_one() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    let mut item = |name: &str| app.call("POST", "/api/ciphers", cipher(name)).ok().json()["id"].clone();
+    let [one, gone, two] = ["2.a|a|a", "2.b|b|b", "2.c|c|c"].map(&mut item);
+    let path = |id: &Value| format!("/api/ciphers/{}", id.as_str().unwrap());
+    app.call("DELETE", &path(&gone), Value::Null).ok();
+    let mut socket = listen(&s, &app);
+    assert_eq!(socket.hears(), b"{}\x1e");
+    socket.heard();
+    let ids = json!({"ids": [one, gone, two]});
+    let mut other = App::login(&s, &key, 2);
+    other.call("PUT", "/api/ciphers/delete", ids.clone()).ok();
+    assert!(!socket.heard().is_empty());
+    assert!(app.sync()["ciphers"].as_array().unwrap().iter().all(|c| c["deletedDate"].is_string()));
+    let back = other.call("PUT", "/api/ciphers/restore", ids.clone()).ok().json();
+    assert_eq!(back["data"].as_array().unwrap().len(), 2);
+    other.call("DELETE", "/api/ciphers", ids).ok();
+    assert_eq!(app.sync()["ciphers"], json!([]));
+    // one alone: app must know
+    assert_eq!(other.call("PUT", &format!("{}/delete", path(&gone)), Value::Null).status, 404);
+    assert_eq!(other.call("DELETE", &path(&gone), Value::Null).status, 404);
+}
+
+#[test]
+fn text_is_kept_however_an_app_escapes_it() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    // iOS writes every slash so, and two of three encrypted names have one
+    let mut call = |path: &str, body: String| {
+        app.send("POST", path, &body.replace('/', r"\/"));
+        app.http.read().unwrap().ok().json()
+    };
+    let folder = call("/api/folders", json!({"name": "2.a/b|c/d|e/f"}).to_string());
+    assert_eq!(folder["name"], "2.a/b|c/d|e/f");
+    let item = call("/api/ciphers", cipher("2.g/h|i|j").to_string());
+    assert_eq!(item["name"], "2.g/h|i|j");
+    let about = json!({"key": "2.k/l|m|n", "fileName": "2.o/p|q|r", "fileSize": 5}).to_string();
+    let told = call(&format!("/api/ciphers/{}/attachment/v2", item["id"].as_str().unwrap()), about);
+    let file = &told["cipherResponse"]["attachments"][0];
+    assert_eq!((&file["fileName"], &file["key"]), (&json!("2.o/p|q|r"), &json!("2.k/l|m|n")));
+    assert_eq!(app.sync()["folders"][0], folder);
+}
+
+#[test]
 fn an_export_code_is_the_one_the_page_shows() {
     let s = Server::start();
     let (key, other) = (join(&s, "a@example.org"), join(&s, "b@example.org"));

@@ -119,8 +119,14 @@ pub struct Sent {
     base: Option<u64>,
 }
 
-pub fn string(v: &RawValue) -> Option<&str> {
+/// Of what is never escaped.
+fn string(v: &RawValue) -> Option<&str> {
     serde_json::from_str(v.get()).ok()
+}
+
+/// Stored as sent: iOS writes `/` as `\/`.
+pub fn is_text(v: &RawValue) -> bool {
+    v.get().starts_with('"')
 }
 
 impl Sent {
@@ -341,19 +347,28 @@ fn room_for(app: &App, c: &Claims, ids: &[u128]) -> Answer {
     app.allow(u.bytes as usize + BODY * all)
 }
 
+/// Of many, those that another device deleted meanwhile are passed over.
+fn unless_gone<T>(ids: &[u128], found: Answer<T>) -> Answer<Option<T>> {
+    match found {
+        Err(Refusal(404, _)) if ids.len() > 1 => Ok(None),
+        found => found.map(Some),
+    }
+}
+
 pub fn mark(app: &mut App, c: &Claims, ids: &[u128], mark: Mark) -> Answer {
     room_for(app, c, ids)?;
     let now = app.now;
     let mut rev = now;
     for id in ids {
-        rev = change(app, c, *id, |head| match mark {
+        let new = change(app, c, *id, |head| match mark {
             Mark::Trash => head.deleted = now,
             Mark::Restore => head.deleted = 0,
             Mark::Archive => head.archived = now,
             Mark::Unarchive => head.archived = 0,
             Mark::Move(folder) => head.folder = folder,
             Mark::Partial(folder, favorite) => (head.folder, head.favorite) = (folder, favorite),
-        })?;
+        });
+        rev = unless_gone(ids, new)?.unwrap_or(rev);
     }
     match ids {
         [id] => told(app, c, Topic::CipherUpdated, *id, rev),
@@ -365,7 +380,8 @@ pub fn mark(app: &mut App, c: &Claims, ids: &[u128], mark: Mark) -> Answer {
 pub fn erase(app: &mut App, c: &Claims, ids: &[u128]) -> Answer {
     let mut rev = app.now;
     for id in ids {
-        if Head::of(&find(app, c, *id, CIPHER)?.blob).is_some_and(|h| h.files) {
+        let Some(item) = unless_gone(ids, find(app, c, *id, CIPHER))? else { continue };
+        if Head::of(&item.blob).is_some_and(|h| h.files) {
             file::cut_all(app, c, *id)?;
         }
         rev = app.act(c, Op::Cut { id: *id })?;
@@ -403,8 +419,7 @@ pub struct FolderSent<'a> {
 }
 
 pub fn folder_blob(sent: &FolderSent) -> Answer<Vec<u8>> {
-    string(sent.name).ok_or(UNREADABLE)?;
-    Ok([&[FOLDER], sent.name.get().as_bytes()].concat())
+    if is_text(sent.name) { Ok([&[FOLDER], sent.name.get().as_bytes()].concat()) } else { Err(UNREADABLE) }
 }
 
 pub fn put_folder_name(app: &mut App, c: &Claims, id: Option<u128>, raw: &[u8]) -> Answer<u128> {

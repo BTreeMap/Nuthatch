@@ -8,7 +8,7 @@ use crate::json::Put;
 use crate::parts::Name;
 use crate::text::{b64, unb64_exact, uuid_text};
 use crate::transfer::ROOM;
-use crate::vault::{self, CIPHER, FILE, change, find, string, told};
+use crate::vault::{self, CIPHER, FILE, change, find, is_text, told};
 use nuthatch_core::state::{Claims, Item, Op, User};
 use nuthatch_core::token::{SEALED, link, open_link};
 use serde::Deserialize;
@@ -131,7 +131,9 @@ pub fn add(app: &mut App, c: &Claims, cipher: u128, raw: &[u8]) -> Answer<u128> 
     if size > LARGEST as u64 {
         return Err(TOO_LARGE);
     }
-    string(sent.file_name).ok_or(UNREADABLE)?;
+    if !is_text(sent.file_name) {
+        return Err(UNREADABLE);
+    }
     find(app, c, cipher, CIPHER)?;
     let all = app.user(c)?.items.pairs().into_iter().filter_map(|(_, item)| Entry::of(item));
     if all.map(|entry| entry.size).sum::<u64>() + size > STORAGE {
@@ -193,7 +195,7 @@ pub fn follow(app: &App, text: &str) -> Answer<(Name, u64)> {
 
 fn cut(app: &mut App, c: &Claims, file: u128) -> Answer {
     app.act(c, Op::Cut { id: file })?;
-    app.erased.push(Name { owner: c.uid, file });
+    app.erase(Name { owner: c.uid, file });
     Ok(())
 }
 

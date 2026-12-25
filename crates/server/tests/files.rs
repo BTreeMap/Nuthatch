@@ -204,6 +204,59 @@ fn files_survive_a_kill_and_leftovers_do_not() {
 }
 
 #[test]
+fn a_file_outlives_a_deletion_that_is_not_saved() {
+    let s = Server::steady().may_say(&LOST);
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    let item = item(&mut app, "2.a|b|c");
+    let data = noise(CHUNK + 5);
+    for path in ["attachment", ""] {
+        let file = attach(&mut app, &item, &data);
+        let path = format!("/api/ciphers/{item}/{path}/{file}");
+        let path = path.split("//").next().unwrap();
+        s.asleep(|| {
+            app.send("DELETE", path, "");
+            disconnect(&s, IDLE);
+            eventually(|| connections(&s).is_empty());
+        });
+        let answer = app.http.read().unwrap();
+        assert_eq!((answer.status, answer.message().contains("could not save")), (503, true));
+        // this deletion is saved, and erased behind the other
+        let next = attach(&mut app, &item, &data);
+        app.call("DELETE", &format!("/api/ciphers/{item}/attachment/{next}"), Value::Null).ok();
+        eventually(|| s.sql(&format!("SELECT FROM nuthatch_file WHERE file = '{next}'")).is_empty());
+        assert!(fetch(&mut app, &item, &file) == data);
+        app.call("DELETE", &format!("/api/ciphers/{item}/attachment/{file}"), Value::Null).ok();
+        eventually(|| s.parts() == 0);
+    }
+}
+
+#[test]
+fn an_upload_whose_end_is_not_saved_can_be_repeated_at_once() {
+    let (s, _, mut app) = start();
+    let s = s.may_say(&["the disk is full"]);
+    let item = item(&mut app, "2.a|b|c");
+    let data = noise(PART + 5);
+    let file = text(&announce(&mut app, &item, data.len())["attachmentId"]);
+    s.sql("CREATE SEQUENCE saves");
+    s.sql(
+        "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS \
+         'BEGIN IF nextval(''saves'') = 1 THEN RAISE EXCEPTION ''the disk is full''; END IF; RETURN NEW; END'",
+    );
+    s.sql("CREATE TRIGGER refuse BEFORE INSERT ON nuthatch_log FOR EACH ROW EXECUTE FUNCTION refuse()");
+    let bearer = format!("Bearer {}", app.token);
+    let path = format!("/api/ciphers/{item}/attachment/{file}");
+    // second is there before first is answered
+    for _ in 0..2 {
+        app.http.send("POST", &path, &[("authorization", &bearer), FORM], &form(&data)).unwrap();
+    }
+    assert_eq!(app.http.read().unwrap().status, 503);
+    app.http.read().unwrap().ok();
+    assert!(fetch(&mut app, &item, &file) == data);
+    assert_eq!(s.parts(), 2);
+}
+
+#[test]
 fn attachments_have_five_gigabytes() {
     let (_s, _, mut app) = start();
     let item = item(&mut app, "2.a|b|c");
