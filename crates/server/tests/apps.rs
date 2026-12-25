@@ -481,6 +481,32 @@ fn folders_trash_and_bulk() {
 }
 
 #[test]
+fn many_items_change_though_another_device_deleted_one() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    let mut item = |name: &str| app.call("POST", "/api/ciphers", cipher(name)).ok().json()["id"].clone();
+    let [one, gone, two] = ["2.a|a|a", "2.b|b|b", "2.c|c|c"].map(&mut item);
+    let path = |id: &Value| format!("/api/ciphers/{}", id.as_str().unwrap());
+    app.call("DELETE", &path(&gone), Value::Null).ok();
+    let mut socket = listen(&s, &app);
+    assert_eq!(socket.hears(), b"{}\x1e");
+    socket.heard();
+    let ids = json!({"ids": [one, gone, two]});
+    let mut other = App::login(&s, &key, 2);
+    other.call("PUT", "/api/ciphers/delete", ids.clone()).ok();
+    assert!(!socket.heard().is_empty());
+    assert!(app.sync()["ciphers"].as_array().unwrap().iter().all(|c| c["deletedDate"].is_string()));
+    let back = other.call("PUT", "/api/ciphers/restore", ids.clone()).ok().json();
+    assert_eq!(back["data"].as_array().unwrap().len(), 2);
+    other.call("DELETE", "/api/ciphers", ids).ok();
+    assert_eq!(app.sync()["ciphers"], json!([]));
+    // one alone: app must know
+    assert_eq!(other.call("PUT", &format!("{}/delete", path(&gone)), Value::Null).status, 404);
+    assert_eq!(other.call("DELETE", &path(&gone), Value::Null).status, 404);
+}
+
+#[test]
 fn text_is_kept_however_an_app_escapes_it() {
     let s = Server::start();
     let key = join(&s, "a@example.org");
