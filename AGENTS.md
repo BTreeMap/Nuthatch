@@ -74,7 +74,7 @@ Damage stays where it is, and is never covered up:
 - Fold = user's rows up to a saved one become one row. Made from rows alone, each checked, never from memory: else damage gets a fresh checksum. Proved: changes nothing at any time, whatever was added behind meanwhile. Takes place of newest of them, only if that still begins with same `tip`, so newest row never goes away. Old rows go by `DELETE`, never `TRUNCATE`: a dump under way must see them.
 
 Attachment is whole or absent:
-- Attachment = entry in log (`file.rs`) plus contents in `nuthatch_file` (`parts.rs`), raw bytes, one part per page, own connection. Entry says whole only after all parts are in; parts go only after log without entry is saved. So crash leaves only parts nobody names. `Loop::clear` deletes them, first time user is in memory in a session. That connection does not wait for disk: log's next commit flushes all WAL before it.
+- Attachment = entry in log (`file.rs`) plus contents in `nuthatch_file` (`parts.rs`), raw bytes, one part per page, own connection. Entry says whole only after all parts are in; parts go only after log without entry is saved. So crash leaves only parts nobody names. `Loop::clear` deletes them, first time user is in memory in a session and after a refused save. Until it has, upload starts with a delete: leftovers would refuse same file. That connection does not wait for disk: log's next commit flushes all WAL before it.
 - App keeps answer to announcement (`attachment/v2`) as its copy of item. So item changes there; end of upload changes only entry. Item changed at end = app's next edit refused.
 - Versions of one item never share a second, account revision rises with every change. Some apps cut revision to seconds, so core compares seconds.
 

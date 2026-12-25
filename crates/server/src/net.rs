@@ -100,7 +100,7 @@ pub struct Loop {
     /// rows may be worth folding
     folds: HashSet<u128>,
     folding: Option<Folding>,
-    /// files were compared with what is stored, in this session
+    /// have no contents left over from earlier uploads
     checked: HashSet<u128>,
 
     /// over half of memory in use, or was and a third still is
@@ -410,7 +410,17 @@ impl Loop {
                         }
                         Ok((c, item, file)) => {
                             let name = Name { owner: c.uid, file };
-                            if self.coming.insert(name) { Ok((c, item, name)) } else { Err(UNREADABLE) }
+                            if self.coming.insert(name) {
+                                // what an earlier try left would refuse this one
+                                if !self.checked.contains(&c.uid)
+                                    && let Some(store) = &mut self.store
+                                {
+                                    store.parts.erase(name);
+                                }
+                                Ok((c, item, name))
+                            } else {
+                                Err(UNREADABLE)
+                            }
                         }
                         Err(refusal) => Err(refusal),
                     };

@@ -274,7 +274,7 @@ impl Loop {
             }
             if self.app.is_nobody(uid) {
                 nobody.push(uid);
-            } else if self.checked.insert(uid)
+            } else if !self.checked.contains(&uid)
                 && let Some(store) = &mut self.store
             {
                 store.parts.list(uid);
@@ -301,9 +301,9 @@ impl Loop {
     pub(super) fn clear(&mut self, owner: u128, files: Vec<u128>) {
         // unsaved change may yet come to nothing
         if !self.app.is_settled(owner) {
-            self.checked.remove(&owner);
             return;
         }
+        self.checked.insert(owner);
         let Some(store) = &mut self.store else { return };
         for file in files {
             let whole = self.app.peek(owner).is_some_and(|u| file::is_whole(u, file));

@@ -62,6 +62,8 @@ impl Loop {
         for (uid, there) in done {
             if !there {
                 self.app.lose(uid);
+                // end of an upload may be among what is lost
+                self.checked.remove(&uid);
                 self.wanted.first(Who::Id(uid), self.time);
                 continue;
             }
