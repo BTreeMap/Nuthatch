@@ -20,6 +20,22 @@ pub const ORIGIN: &str = "https://vault.example.org";
 pub const EXTENSION: &str = "chrome-extension://nngceckbapebfimnlniiiahkandclblb";
 pub const SECRET: &str = "a secret for tests only, 32 characters or more";
 
+/// xorshift64
+pub struct Dice(pub u64);
+
+impl Dice {
+    pub fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) as usize % sides.max(1)
+    }
+
+    pub fn one<'a, T>(&mut self, of: &'a [T]) -> Option<&'a T> {
+        of.get(self.roll(of.len()))
+    }
+}
+
 /// Longer than anything takes on busy machine: only what never comes takes this long.
 pub const LATE: Duration = Duration::from_secs(60);
 

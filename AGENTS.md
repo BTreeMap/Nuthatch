@@ -150,6 +150,7 @@ Here:
 - Proof claims in README and `docs/operations.md` = what `scripts/check.sh` checks. App support = what ran: State above.
 - Server tests (`crates/server/tests`) = real binary over TCP, software passkey. `eventually`, `hears`, `heard`, `says` wait; `LATE` is one limit for all, only hang reaches it. Rule about time = `pass` moves server's clock (file in `NUTHATCH_TEST_CLOCK`, debug builds only), once just before its end, once just after.
 - Server line that no test expects fails that test. Test makes trouble = it names line with `may_say`.
+- `tests/histories.rs` = devices ask at once while server is killed, sessions end, saves are refused. Model in it is written from what apps expect, never from server's code. New route that changes vault = new `Op` there. Change to saves, copies or attachments = `HISTORIES=200`, and once with `HISTORY_CRASH`.
 - `tests/answers/session.txt` = every route, whole answer, what other devices hear. New route or field = new lines there: `ANSWERS=write cargo test --test answers`, then read diff as app would.
 - Test never looks for free port by bind and close. Program that other thread starts holds copy of listener from fork to exec: connects succeed, then all reset. Server binds port 0 and prints it. Printed line = ready. Connect that succeeds = not proof.
 - `vault/item.ts` is total; `item.test.ts` checks it on 20,000 random shapes. e2e compares page's backup with app's own export and imports it.

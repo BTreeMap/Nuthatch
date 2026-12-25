@@ -21,18 +21,6 @@ fn import(items: usize, note: usize) -> Value {
     json!({"ciphers": ciphers, "folders": [], "folderRelationships": []})
 }
 
-/// xorshift64
-struct Dice(u64);
-
-impl Dice {
-    fn roll(&mut self, sides: usize) -> usize {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) as usize % sides.max(1)
-    }
-}
-
 struct Side {
     server: Server,
     keys: Vec<Passkey>,
