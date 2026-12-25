@@ -481,6 +481,27 @@ fn folders_trash_and_bulk() {
 }
 
 #[test]
+fn text_is_kept_however_an_app_escapes_it() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    // iOS writes every slash so, and two of three encrypted names have one
+    let mut call = |path: &str, body: String| {
+        app.send("POST", path, &body.replace('/', r"\/"));
+        app.http.read().unwrap().ok().json()
+    };
+    let folder = call("/api/folders", json!({"name": "2.a/b|c/d|e/f"}).to_string());
+    assert_eq!(folder["name"], "2.a/b|c/d|e/f");
+    let item = call("/api/ciphers", cipher("2.g/h|i|j").to_string());
+    assert_eq!(item["name"], "2.g/h|i|j");
+    let about = json!({"key": "2.k/l|m|n", "fileName": "2.o/p|q|r", "fileSize": 5}).to_string();
+    let told = call(&format!("/api/ciphers/{}/attachment/v2", item["id"].as_str().unwrap()), about);
+    let file = &told["cipherResponse"]["attachments"][0];
+    assert_eq!((&file["fileName"], &file["key"]), (&json!("2.o/p|q|r"), &json!("2.k/l|m|n")));
+    assert_eq!(app.sync()["folders"][0], folder);
+}
+
+#[test]
 fn an_export_code_is_the_one_the_page_shows() {
     let s = Server::start();
     let (key, other) = (join(&s, "a@example.org"), join(&s, "b@example.org"));

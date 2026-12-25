@@ -119,8 +119,14 @@ pub struct Sent {
     base: Option<u64>,
 }
 
-pub fn string(v: &RawValue) -> Option<&str> {
+/// Of what is never escaped.
+fn string(v: &RawValue) -> Option<&str> {
     serde_json::from_str(v.get()).ok()
+}
+
+/// Stored as sent: iOS writes `/` as `\/`.
+pub fn is_text(v: &RawValue) -> bool {
+    v.get().starts_with('"')
 }
 
 impl Sent {
@@ -403,8 +409,7 @@ pub struct FolderSent<'a> {
 }
 
 pub fn folder_blob(sent: &FolderSent) -> Answer<Vec<u8>> {
-    string(sent.name).ok_or(UNREADABLE)?;
-    Ok([&[FOLDER], sent.name.get().as_bytes()].concat())
+    if is_text(sent.name) { Ok([&[FOLDER], sent.name.get().as_bytes()].concat()) } else { Err(UNREADABLE) }
 }
 
 pub fn put_folder_name(app: &mut App, c: &Claims, id: Option<u128>, raw: &[u8]) -> Answer<u128> {

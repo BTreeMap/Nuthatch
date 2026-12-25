@@ -125,6 +125,7 @@ What apps do, found by running them:
 - Android opens vault after approval only when token answer has `Key`, and as trusted device would ask for approval after every lock: it gets `KeyConnectorOption` instead. Apps differ in case of request names: Bitwarden's server ignores it.
 - Android hides attachment whose `url` in item is null.
 - Store item members server does not own exactly as sent, unknown kinds too. Members apps expect though absent = `KNOWN`, sent as null.
+- iOS writes `/` in JSON as `\/`, and base64 is full of them: text may come escaped, never borrow it as `&str`. Ran: its own encoder, and its own decoders on every answer (2026.12.0, compiled on Linux). App itself not.
 - RP ID = exact hostname of `NUTHATCH_ORIGIN`: extension derives it from server URL. Permanent; changing it locks every vault.
 - App syncs once SignalR handshake is answered. Device signing in: answer 3 seconds after its last sync. Sooner = two syncs meet, extension 2026.11 shows empty list. Later = sync takes back what user just saved. Any other device: answer at once.
 - Push carries item's revision, never clock: apps skip news no newer than own copy.
