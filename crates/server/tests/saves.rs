@@ -22,7 +22,7 @@ fn disconnect(s: &Server, which: &str) -> usize {
 }
 
 /// By process in PostgreSQL.
-fn connections(s: &Server) -> Vec<Vec<bytes::Bytes>> {
+fn connections(s: &Server) -> Vec<Row> {
     s.sql(
         "SELECT pid FROM pg_stat_activity WHERE datname = current_database() \
          AND application_name = 'nuthatch' AND pid <> pg_backend_pid()",
@@ -369,7 +369,7 @@ fn requests_wait_for_the_database_and_not_for_ever() {
     let waiting = "SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
                    AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
     std::thread::scope(|scope| {
-        let holds = scope.spawn(|| holder.rows(&format!("SELECT pg_advisory_lock({lock})")).map(drop));
+        let holds = scope.spawn(|| holder.run(&format!("SELECT pg_advisory_lock({lock})")).map(drop));
         eventually(|| s.sql(waiting).len() == 1);
         disconnect(&s, IDLE);
         holds.join().unwrap().unwrap();
@@ -395,7 +395,7 @@ fn requests_wait_for_the_database_and_not_for_ever() {
     second.send("GET", "/api/sync?excludeDomains=true", "");
     s.pass(0);
     assert!(second.http.waits());
-    holder.rows(&format!("SELECT pg_advisory_unlock({lock})")).unwrap();
+    holder.run(&format!("SELECT pg_advisory_unlock({lock})")).unwrap();
     assert_eq!(second.http.read().unwrap().ok().json(), before);
 }
 
@@ -415,15 +415,15 @@ fn an_upload_ends_with_the_connection_and_can_be_repeated() {
     let headers = [("authorization", &*bearer), ("content-type", "multipart/form-data; boundary=b")];
     // all has come, none is saved
     let mut slow = database(&s.database);
-    slow.rows("BEGIN").unwrap();
-    slow.rows("LOCK TABLE nuthatch_file IN EXCLUSIVE MODE").unwrap();
+    slow.run("BEGIN").unwrap();
+    slow.run("LOCK TABLE nuthatch_file IN EXCLUSIVE MODE").unwrap();
     let http = &mut app.http;
     let answer = std::thread::scope(|scope| {
         let send = scope.spawn(|| http.call("POST", &path, &headers, &body));
         while disconnect(&s, WAITING) == 0 {
             std::thread::sleep(Duration::from_millis(1));
         }
-        slow.rows("COMMIT").unwrap();
+        slow.run("COMMIT").unwrap();
         send.join().unwrap()
     });
     assert_eq!((answer.status, answer.message().contains("could not save this file")), (500, true));
@@ -439,8 +439,8 @@ fn an_answer_that_waits_too_long_says_that_it_does_not_know() {
     let [mut a, mut b] = [0, 1].map(|n| App::login(&s, &keys[n], 1));
     let before = b.sync();
     let mut slow = database(&s.database);
-    slow.rows("BEGIN").unwrap();
-    slow.rows("LOCK TABLE nuthatch_log IN EXCLUSIVE MODE").unwrap();
+    slow.run("BEGIN").unwrap();
+    slow.run("LOCK TABLE nuthatch_log IN EXCLUSIVE MODE").unwrap();
     a.send("POST", "/api/ciphers", &cipher("2.slow|x|y").to_string());
     s.pass(0);
     s.pass(2);
@@ -450,7 +450,7 @@ fn an_answer_that_waits_too_long_says_that_it_does_not_know() {
     let answer = a.http.read().unwrap();
     assert_eq!((answer.status, answer.message().contains("may not have been saved")), (503, true));
     assert_eq!(b.sync(), before);
-    slow.rows("COMMIT").unwrap();
+    slow.run("COMMIT").unwrap();
     assert_eq!(names(&mut a).get("2.slow|x|y"), Some(&1));
 }
 

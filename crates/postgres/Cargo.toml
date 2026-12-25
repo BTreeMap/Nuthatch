@@ -1,0 +1,21 @@
+[package]
+name = "nuthatch-postgres"
+description = "PostgreSQL client for a program with its own event loop."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+bytes = "1"
+fallible-iterator = "0.2"
+percent-encoding = "2"
+postgres-protocol = "0.6"
+rustix = { version = "1", features = ["net"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dev-dependencies]
+rustix = { version = "1", features = ["event"] }

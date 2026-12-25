@@ -1,8 +1,9 @@
 use super::PATIENCE;
 use crate::app::{Need, Shown};
+use crate::http::Manner;
 use crate::hub::Socket;
 use crate::memory::BODY;
-use crate::transfer::{Manner, ROOM, Transfer};
+use crate::transfer::{ROOM, Transfer};
 use rustix::event::epoll;
 use std::os::fd::OwnedFd;
 

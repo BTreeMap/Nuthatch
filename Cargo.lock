@@ -377,15 +377,12 @@ dependencies = [
  "anyhow",
  "aws-lc-rs",
  "base64",
- "bytes",
- "fallible-iterator",
  "form_urlencoded",
- "httparse",
- "memchr",
  "mimalloc",
  "nuthatch-core",
+ "nuthatch-http",
+ "nuthatch-postgres",
  "percent-encoding",
- "postgres-protocol",
  "rustix",
  "serde",
  "serde_json",
@@ -401,6 +398,25 @@ dependencies = [
  "verus_builtin",
  "verus_builtin_macros",
  "vstd",
+]
+
+[[package]]
+name = "nuthatch-http"
+version = "0.1.0"
+dependencies = [
+ "httparse",
+ "memchr",
+]
+
+[[package]]
+name = "nuthatch-postgres"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "fallible-iterator",
+ "percent-encoding",
+ "postgres-protocol",
+ "rustix",
 ]
 
 [[package]]

@@ -28,11 +28,13 @@ pub struct Form {
 #[derive(Debug, PartialEq)]
 pub struct Malformed;
 
-impl Form {
-    pub fn new() -> Form {
+impl Default for Form {
+    fn default() -> Form {
         Form { at: At::Start, mark: b"\r\n".to_vec(), found: false }
     }
+}
 
+impl Form {
     /// Moves file's bytes from `input` to `out`, at most `room`. Returns bytes used: rest must come again with more behind.
     /// `last`: nothing comes behind.
     pub fn read(
@@ -105,7 +107,7 @@ mod tests {
 
     /// In pieces of `step` bytes, as loop does.
     fn read(body: &[u8], step: usize, room: usize) -> Result<Vec<u8>, Malformed> {
-        let (mut form, mut input, mut all, mut fed) = (Form::new(), Vec::new(), Vec::new(), 0);
+        let (mut form, mut input, mut all, mut fed) = (Form::default(), Vec::new(), Vec::new(), 0);
         loop {
             let n = step.min(body.len() - fed);
             input.extend_from_slice(&body[fed..fed + n]);

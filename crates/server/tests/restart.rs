@@ -199,7 +199,7 @@ fn damage_shuts_one_account_and_no_other() {
     });
 }
 
-fn count(rows: Vec<Vec<bytes::Bytes>>) -> i64 {
+fn count(rows: Vec<Row>) -> i64 {
     i64::from_be_bytes(rows[0][0][..].try_into().unwrap())
 }
 
@@ -239,8 +239,8 @@ fn a_backup_made_while_the_server_works_can_be_restored() {
     let before = [a.sync(), b.sync()];
     // as pg_dump: one snapshot, then rows
     let mut dump = database(&s.database);
-    dump.rows("BEGIN ISOLATION LEVEL REPEATABLE READ").unwrap();
-    let rows = count(dump.rows("SELECT count(*) FROM nuthatch_log").unwrap());
+    dump.run("BEGIN ISOLATION LEVEL REPEATABLE READ").unwrap();
+    let rows = count(dump.run("SELECT count(*) FROM nuthatch_log").unwrap());
     let path = format!("/api/ciphers/{}/partial", made["id"].as_str().unwrap());
     let mut most = rows;
     while count(s.sql("SELECT count(*) FROM nuthatch_log")) >= most {

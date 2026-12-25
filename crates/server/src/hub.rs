@@ -1,8 +1,10 @@
-//! WebSocket frames with SignalR's MessagePack messages.
+//! SignalR over WebSocket: its handshake, its MessagePack messages, and who hears what.
 
 use crate::text::{b64_standard, uuid_text};
 use nuthatch_core::crypto::sha1;
 use nuthatch_core::state::Claims;
+use nuthatch_http::response::Response;
+use nuthatch_http::websocket::{self, Frame};
 
 /// Apps' numbers.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -129,20 +131,10 @@ fn signalr(m: &[u8]) -> Vec<u8> {
     out
 }
 
-fn frame(op: u8, body: &[u8]) -> Vec<u8> {
-    let mut out = vec![0x80 | op];
-    if body.len() < 126 {
-        out.push(body.len() as u8);
-    } else {
-        out.push(126);
-        out.extend((body.len() as u16).to_be_bytes());
-    }
-    out.extend_from_slice(body);
-    out
-}
-
 fn binary(body: &[u8]) -> Vec<u8> {
-    frame(2, body)
+    let mut out = Vec::with_capacity(body.len() + 4);
+    websocket::write(&mut out, websocket::BINARY, body);
+    out
 }
 
 /// SignalR's own. Apps hang up after half a minute without.
@@ -150,8 +142,16 @@ pub fn ping() -> Vec<u8> {
     binary(&[0x02, 0x91, 0x06])
 }
 
-pub fn accept(key: &[u8]) -> String {
+fn accept(key: &[u8]) -> String {
     b64_standard(&sha1(&[key, b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"].concat()))
+}
+
+pub fn upgrade(out: &mut Vec<u8>, key: &[u8]) {
+    Response::new(out, 101)
+        .field(&["upgrade: websocket"])
+        .field(&["connection: upgrade"])
+        .field(&["sec-websocket-accept: ", &accept(key)])
+        .bare();
 }
 
 /// Apps have no reason to send more.
@@ -198,47 +198,25 @@ impl Socket {
     }
 }
 
-/// From front of `buf`. Returns bytes used. `Err`: close.
-pub fn receive(socket: &mut Socket, buf: &mut [u8], out: &mut Vec<u8>) -> Result<usize, ()> {
+/// From front of `buf`. Returns bytes used. None: close.
+pub fn receive(socket: &mut Socket, buf: &mut [u8], out: &mut Vec<u8>) -> Option<usize> {
     let mut at = 0;
-    loop {
-        let b = &mut buf[at..];
-        if b.len() < 2 {
-            return Ok(at);
-        }
-        let (first, len) = (b[0], usize::from(b[1] & 127));
-        // apps send whole, masked messages
-        if first & 0x80 == 0 || b[1] & 0x80 == 0 {
-            return Err(());
-        }
-        let (head, len) = match len {
-            126 if b.len() >= 4 => (4, usize::from(u16::from_be_bytes([b[2], b[3]]))),
-            126 => return Ok(at),
-            127 => return Err(()),
-            len => (2, len),
-        };
-        if len > MAX_FRAME {
-            return Err(());
-        }
-        let end = head + 4 + len;
-        if b.len() < end {
-            return Ok(at);
-        }
-        let mask: [u8; 4] = b[head..head + 4].try_into().expect("four bytes");
-        let body = &mut b[head + 4..end];
-        body.iter_mut().enumerate().for_each(|(i, x)| *x ^= mask[i % 4]);
-        match first & 15 {
+    while let Some(Frame { opcode, body, len }) = websocket::read(&mut buf[at..], MAX_FRAME).ok()? {
+        at += len;
+        match opcode {
             // SignalR's handshake
-            1 | 2 if body.ends_with(b"\x1e") && body.starts_with(b"{") => socket.asked = true,
-            8 => {
-                out.extend(frame(8, &body[..body.len().min(2)]));
-                return Err(());
+            websocket::TEXT | websocket::BINARY if body.ends_with(b"\x1e") && body.starts_with(b"{") => {
+                socket.asked = true
             }
-            9 => out.extend(frame(10, body)),
+            websocket::CLOSE => {
+                websocket::write(out, websocket::CLOSE, &body[..body.len().min(2)]);
+                return None;
+            }
+            websocket::PING => websocket::write(out, websocket::PONG, body),
             _ => {}
         }
-        at += end;
     }
+    Some(at)
 }
 
 #[cfg(test)]
@@ -264,7 +242,7 @@ mod tests {
         let mut out = Vec::new();
         let update = Push::account(1, Topic::Vault, 0, 0);
         socket.answer(&mut out);
-        assert_eq!(receive(&mut socket, &mut handshake(), &mut out), Ok(9));
+        assert_eq!(receive(&mut socket, &mut handshake(), &mut out), Some(9));
         socket.tell(&update, b"first", &mut out);
         assert_eq!(out, b"");
         socket.answer(&mut out);
@@ -278,19 +256,8 @@ mod tests {
         let mut socket =
             Socket::new(Seat::User(Claims { uid: 1, epoch: 0, exp: 0, client: Client::App { dev: 2 } }));
         let mut out = Vec::new();
-        assert_eq!(receive(&mut socket, &mut handshake(), &mut out), Ok(9));
+        assert_eq!(receive(&mut socket, &mut handshake(), &mut out), Some(9));
         socket.tell(&Push::account(1, Topic::SignedOut, 0, 0), b"bye", &mut out);
         assert_eq!(out, [HELLO, b"bye"].concat());
-    }
-
-    #[test]
-    fn waits_for_the_rest_of_a_frame() {
-        let mut out = Vec::new();
-        let mut receive = |sent: &mut [u8]| {
-            receive(&mut Socket::new(Seat::Guest { uid: 1, rq: 1, until: 0 }), sent, &mut out)
-        };
-        assert_eq!(receive(&mut [0x81]), Ok(0));
-        assert_eq!(receive(&mut [0x89, 0x82, 1, 2, 3, 4, 5]), Ok(0));
-        assert_eq!(receive(&mut [0x01, 0x80, 0, 0, 0, 0]), Err(()));
     }
 }
