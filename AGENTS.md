@@ -279,7 +279,7 @@ EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concur
 | `frontend/src/ui`, `frontend/src/vault` | Account screens; vault, read-only |
 | `frontend/src/kit` | Look, loading and failure, same files in all four apps |
 | `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser |
-| `frontend/icon/mark.svg` | Icon source. `frontend/scripts/icons.sh` makes `frontend/public` from it |
+| `frontend/icon/mark.svg` | Icon source. `frontend/src/kit/icons.sh` makes `frontend/public` from it |
 
 ## Commits and releases
 
