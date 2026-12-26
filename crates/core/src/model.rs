@@ -103,7 +103,7 @@ pub enum Req {
 
 #[allow(inconsistent_fields)]
 pub enum Op {
-    /// `base`: revision that edit started from, none for new item
+    /// `base`: revision that edit started from, none for new item. New item's id names request that made it
     Put { id: u128, base: Option<u64>, blob: Seq<u8> },
     Cut { id: u128 },
     Profile { profile: Seq<u8> },
@@ -232,8 +232,12 @@ pub open spec fn decide_op(u: User, c: Claims, op: Op, now: u64) -> (Change, Res
         Op::Put { id, base, blob } => {
             let old = u.items.contains_key(id);
             let current = if old { base is Some && same_second(base->0, u.items[id].rev) } else { base is None };
+            // came before, only its answer was lost
+            let again = old && (base is None || u.items[id].blob == blob);
             let t = if old { beyond(u.items[id].rev, t) } else { t };
-            if !current {
+            if !current && again {
+                (Change::Keep, Resp::Rev(u.items[id].rev))
+            } else if !current {
                 (Change::Keep, Resp::Conflict)
             } else if old && u.items[id].rev >= LIMIT {
                 deny

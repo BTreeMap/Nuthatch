@@ -86,6 +86,12 @@ impl Side {
             let now = app.call("GET", path, Value::Null);
             if now.status == 200 { now.json()["revisionDate"].clone() } else { Value::Null }
         };
+        // both servers get same bytes
+        let cipher = |text: &str| {
+            let mut item = cipher(text);
+            item["key"] = json!(text);
+            item
+        };
         let app = &mut self.apps[app];
         let null = Value::Null;
         let answer = match what {
@@ -200,7 +206,7 @@ fn answers_do_not_tell_who_was_in_memory() {
         let text = match what {
             23 => ["2.a@example.org", "2.b@example.org", "2.nobody@example.org"][app / 2 + dice.roll(8) / 7]
                 .to_owned(),
-            _ => format!("2.{}|x|y", dice.roll(1000)),
+            _ => format!("2.{n}|x|y"),
         };
         let [steady, forgetful] = sides.each_mut().map(|side| side.act(what, app, ids, &text));
         let why = differ("", &steady.1, &forgetful.1);
@@ -227,23 +233,23 @@ fn a_full_vault_still_works() {
     let mut app = App::login(&s, &join(&s, "a@example.org"), 1);
     // nearly a quarter of vault: item counts as 12,300 bytes with what is around it
     let items = (megabytes / 8).min(256) * (1 << 20) / 4 / 12_900;
-    let quarter = import(items, 10_000);
+    let quarter = || import(items, 10_000);
     for _ in 0..4 {
-        app.call("POST", "/api/ciphers/import", quarter.clone()).ok();
+        app.call("POST", "/api/ciphers/import", quarter()).ok();
     }
     let full = |answer: Answer| {
         assert_eq!((answer.status, answer.message().contains("vault is full")), (400, true));
     };
-    full(app.call("POST", "/api/ciphers/import", quarter));
+    full(app.call("POST", "/api/ciphers/import", quarter()));
     let ids = |app: &mut App| -> Vec<String> {
         let all = app.sync();
         all["ciphers"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap().to_owned()).collect()
     };
     let mut before = ids(&mut app);
     assert_eq!(before.len(), 4 * items);
-    let large = cipher(&format!("2.a|{}|y", "x".repeat(700_000)));
+    let large = || cipher(&format!("2.a|{}|y", "x".repeat(700_000)));
     let last = loop {
-        let made = app.call("POST", "/api/ciphers", large.clone());
+        let made = app.call("POST", "/api/ciphers", large());
         if made.status != 200 {
             full(made);
             break before.last().unwrap().clone();
@@ -254,9 +260,8 @@ fn a_full_vault_still_works() {
     let mut less = cipher("2.a|b|y");
     less["lastKnownRevisionDate"] = app.get(&format!("/api/ciphers/{last}"))["revisionDate"].clone();
     app.call("PUT", &format!("/api/ciphers/{last}"), less).ok();
-    before
-        .push(app.call("POST", "/api/ciphers", large.clone()).ok().json()["id"].as_str().unwrap().to_owned());
-    full(app.call("POST", "/api/ciphers", large));
+    before.push(app.call("POST", "/api/ciphers", large()).ok().json()["id"].as_str().unwrap().to_owned());
+    full(app.call("POST", "/api/ciphers", large()));
 
     let first = |s: &Server| s.sql("SELECT min(version) FROM nuthatch_log")[0][0].clone();
     let old = first(&s);

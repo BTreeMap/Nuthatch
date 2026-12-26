@@ -98,6 +98,7 @@ The part of the server that decides who may sign in, which device may join and w
 - Only the account page can add or remove a passkey, within two minutes of using one. The last passkey cannot be removed.
 - A removed passkey no longer signs in. If you sign a device out, its session ends at once.
 - When two devices edit the same version of an item, the second edit is refused, so nothing is overwritten unseen.
+- An edit that arrives twice, because the app did not hear the first answer, is made once.
 - An account read from the database is the one that was saved. If a row in between is missing, or a row was changed or belongs to someone else, the server refuses it.
 - An app is told that a change is saved only after the database has stored it, even if the connection to the database is lost at that moment.
 

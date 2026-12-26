@@ -58,6 +58,8 @@ without "removal that ends no session" 'Delta::RemovePasskey { cred } => Some(Us
     'Delta::RemovePasskey { cred } => Some(ended(User { passkeys: u.passkeys.remove(cred), ..u }))'
 without "epoch step"                   '(u.epoch + 1) as u64' 'u.epoch'
 without "revision check"               'if !current {' 'if false {'
+without "same answer to same change"   'let again = old && ' 'let again = false && '
+without "same bytes for same change"   '(base is None || u.items[id].blob == blob)' 'true'
 without "a new second for a new version" 'let t = if old { beyond(u.items[id].rev, t) } else { t };' ''
 without "a new second on rotation"     'let t = beyond(u.rev, t);' ''
 without "rising revisions"             'if now > u.rev { now }' 'if true { now }'

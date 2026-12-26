@@ -527,6 +527,8 @@ impl User {
                         return (Vec::new(), Resp::Denied);
                     },
                     (None, None) => t,
+                    (Some(item), None) => return (Vec::new(), Resp::Rev(item.rev)),
+                    (Some(item), _) if item.blob == blob => return (Vec::new(), Resp::Rev(item.rev)),
                     _ => return (Vec::new(), Resp::Conflict),
                 };
                 (one(Delta::Put { rev: t, id, item: Item { rev: t, blob } }), Resp::Rev(t))

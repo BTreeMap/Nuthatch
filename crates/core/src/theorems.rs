@@ -287,6 +287,7 @@ proof fn sign_out_holds(u: User, c: Claims, old: Claims, dev: u128, op: Op, t1: 
 /// Two edits from one revision: the second is refused.
 proof fn stale_put_refused(u: User, c: Claims, id: u128, b1: Seq<u8>, b2: Seq<u8>, base: Option<u64>, t1: u64, t2: u64)
     requires
+        base is Some && b1 != b2,
         forall|i: u128| #[trigger] u.items.contains_key(i) ==> u.items[i].rev <= u.rev,
         decide(Some(u), Req::Authed { claims: c, op: Op::Put { id, base, blob: b1 } }, t1).1 is Rev,
     ensures
@@ -294,6 +295,22 @@ proof fn stale_put_refused(u: User, c: Claims, id: u128, b1: Seq<u8>, b2: Seq<u8
             let v = effect(Some(u), decide(Some(u), Req::Authed { claims: c, op: Op::Put { id, base, blob: b1 } }, t1).0);
             let second = decide(v, Req::Authed { claims: c, op: Op::Put { id, base, blob: b2 } }, t2);
             second.0 is Keep && (second.1 is Conflict || second.1 is Denied)
+        }),
+{
+}
+
+/// A change sent twice is made once, and both answers are the same. New item's second copy may differ in its time.
+proof fn sent_twice_made_once(u: User, c: Claims, id: u128, b1: Seq<u8>, b2: Seq<u8>, base: Option<u64>, t1: u64, t2: u64)
+    requires
+        forall|i: u128| #[trigger] u.items.contains_key(i) ==> u.items[i].rev <= u.rev,
+        base is None && !u.items.contains_key(id) || b1 == b2,
+        decide(Some(u), Req::Authed { claims: c, op: Op::Put { id, base, blob: b1 } }, t1).1 is Rev,
+    ensures
+        ({
+            let first = decide(Some(u), Req::Authed { claims: c, op: Op::Put { id, base, blob: b1 } }, t1);
+            let v = effect(Some(u), first.0);
+            let second = decide(v, Req::Authed { claims: c, op: Op::Put { id, base, blob: b2 } }, t2);
+            second.0 is Keep && (second.1 == first.1 || second.1 is Denied)
         }),
 {
 }

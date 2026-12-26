@@ -8,7 +8,7 @@ use crate::json::Put;
 use crate::parts::Name;
 use crate::text::{b64, unb64_exact, uuid_text};
 use crate::transfer::ROOM;
-use crate::vault::{self, CIPHER, FILE, change, find, is_text, told};
+use crate::vault::{self, CIPHER, FILE, change, find, is_text, told, unless_gone};
 use nuthatch_core::state::{Claims, Item, Op, User};
 use nuthatch_core::token::{SEALED, link, open_link};
 use serde::Deserialize;
@@ -139,7 +139,7 @@ pub fn add(app: &mut App, c: &Claims, cipher: u128, raw: &[u8]) -> Answer<u128> 
     if all.map(|entry| entry.size).sum::<u64>() + size > STORAGE {
         return Err(NO_STORAGE);
     }
-    let id = App::id();
+    let id = App::named(c, cipher, raw);
     let mut blob = Entry { cipher, size, whole: false }.bytes().to_vec();
     blob.raw(r#""fileName":"#).raw(sent.file_name.get());
     blob.raw(r#","key":"#).raw(sent.key.map_or("null", RawValue::get));
@@ -200,7 +200,9 @@ fn cut(app: &mut App, c: &Claims, file: u128) -> Answer {
 }
 
 pub fn remove(app: &mut App, c: &Claims, cipher: u128, file: u128) -> Answer {
-    entry(app, c, cipher, file)?;
+    if unless_gone(entry(app, c, cipher, file))?.is_none() {
+        return Ok(());
+    }
     cut(app, c, file)?;
     let more = !Files::of(app.user(c)?).on(cipher).is_empty();
     let rev = change(app, c, cipher, |head| head.files = more)?;

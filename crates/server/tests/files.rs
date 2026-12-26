@@ -43,7 +43,7 @@ fn item(app: &mut App, name: &str) -> String {
 
 fn announce(app: &mut App, item: &str, size: usize) -> Value {
     let about =
-        json!({"key": "2.k|e|y", "fileName": "2.f|n|m", "fileSize": size, "lastKnownRevisionDate": null});
+        json!({"key": sealed(), "fileName": "2.f|n|m", "fileSize": size, "lastKnownRevisionDate": null});
     app.call("POST", &format!("/api/ciphers/{item}/attachment/v2"), about).ok().json()
 }
 
@@ -104,7 +104,8 @@ fn a_file_comes_back_as_sent() {
     assert_eq!(shown[9]["url"], format!("/api/ciphers/{item}/attachment/{}", files[9].0));
     assert_eq!(shown[9]["size"], "5000000");
     assert_eq!(shown[9]["sizeName"], "4.77 MB");
-    assert_eq!((&shown[9]["fileName"], &shown[9]["key"]), (&json!("2.f|n|m"), &json!("2.k|e|y")));
+    assert_eq!(shown[9]["fileName"], "2.f|n|m");
+    assert!(shown[9]["key"].is_string() && shown[9]["key"] != shown[8]["key"]);
     assert_eq!(app.sync()["ciphers"][0]["attachments"], shown);
     assert_eq!(app.get("/api/ciphers")["data"][0]["attachments"], shown);
     for (file, _) in files.drain(..9) {
@@ -350,9 +351,9 @@ fn nobody_reaches_the_files_of_others() {
     let theirs = item(&mut other, "2.d|e|f");
     for item in [&mine, &theirs] {
         let path = format!("/api/ciphers/{item}/attachment/{file}");
-        for method in ["GET", "DELETE"] {
-            assert_eq!(other.call(method, &path, Value::Null).status, 404);
-        }
+        assert_eq!(other.call("GET", &path, Value::Null).status, 404);
+        // as if it was gone already
+        other.call("DELETE", &path, Value::Null);
         assert_eq!(send(&mut other, item, &file, &form(b"x")).status, 404);
     }
     let about = json!({"key": "2.k|e|y", "fileName": "2.f|n|m", "fileSize": 1});

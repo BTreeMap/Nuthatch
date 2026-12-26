@@ -40,6 +40,18 @@ test("several devices and people", (t) => path(t, async (w) => {
   await laptop.save("Item added");
   await joe.reads("Door code");
 
+  // connection drops before answer: Chrome sends again by itself, and that is not a second item, nor an edit too late
+  w.lose("POST /api/ciphers");
+  await laptop.add("Note", "Bike");
+  await laptop.save("Item added");
+  await laptop.view("Bike");
+  await laptop.press("Edit");
+  await laptop.page.getByLabel(/Item name/).fill("Bike lock");
+  w.lose("PUT /api/ciphers/");
+  await laptop.save("Item saved");
+  assert.equal(w.journal.filter((line) => line.includes("200 PUT /api/ciphers/")).length, 2, "it was sent twice");
+  await joe.lists(["Bike lock", "Door code", "Wifi"]);
+
   // two edits of one version: second is refused, not lost silently
   await joe.view("Wifi");
   await joe.press("Edit");
@@ -50,7 +62,7 @@ test("several devices and people", (t) => path(t, async (w) => {
   await joe.page.getByLabel(/Item name/).fill("Wifi upstairs");
   await joe.save(/changed since you opened it/);
   w.expect("400 PUT /api/ciphers/");
-  await joe.lists(["Door code", "Wifi at home"]);
+  await joe.lists(["Bike lock", "Door code", "Wifi at home"]);
 
   // signed out from account page, device loses vault
   await joe.signInToPage();
@@ -81,5 +93,5 @@ test("several devices and people", (t) => path(t, async (w) => {
   await joe.reads(/error/i);
   await w.boot();
   await joe.save("Item saved");
-  await joe.lists(["Garage code", "Wifi at home"]);
+  await joe.lists(["Bike lock", "Garage code", "Wifi at home"]);
 }));

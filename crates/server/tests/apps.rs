@@ -399,35 +399,6 @@ fn items_change_only_from_their_latest_revision() {
     assert_eq!(b.call("PUT", &path, cipher("2.blind|x|y")).status, 400, "does not say what it edits");
 }
 
-/// App skips news of its own change. If it never heard that this one was saved, only refusal shows that its copy is old.
-#[test]
-fn an_app_with_an_old_copy_is_told_to_fetch_the_item() {
-    let s = Server::start();
-    let key = join(&s, "a@example.org");
-    let (mut app, other) = (App::login(&s, &key, 1), App::login(&s, &key, 2));
-    let made = app.call("POST", "/api/ciphers", cipher("2.a|x|y")).ok().json();
-    let path = format!("/api/ciphers/{}", made["id"].as_str().unwrap());
-    let edit = |name: &str| {
-        let mut edit = cipher(name);
-        edit["lastKnownRevisionDate"] = made["revisionDate"].clone();
-        edit
-    };
-    app.call("PUT", &path, edit("2.b|x|y")).ok();
-    let mut sockets = [&app, &other].map(|app| listen(&s, app));
-    for socket in &mut sockets {
-        assert_eq!(socket.hears(), HELLO);
-        socket.heard();
-    }
-    assert_eq!(app.call("PUT", &path, edit("2.c|x|y")).status, 400);
-    let [mine, others] = sockets.map(|mut socket| socket.heard());
-    let [news] = &mine[..] else { panic!("{mine:?}") };
-    let says = |text: &str| news.windows(text.len()).any(|w| w == text.as_bytes());
-    assert!(says(made["id"].as_str().unwrap()));
-    // app skips news with its own name on it
-    assert!(!says(&device_id(1)));
-    assert!(others.is_empty());
-}
-
 /// Extension 2026.11.2 sends revision back without fraction. Good edit passes, stale one does not, however fast edits come.
 #[test]
 fn a_revision_cut_to_seconds_still_names_one_version() {
@@ -440,6 +411,7 @@ fn a_revision_cut_to_seconds_still_names_one_version() {
         let mut edit = cipher(&format!("2.{i}|x|y"));
         edit["lastKnownRevisionDate"] = json!(format!("{}Z", &seen["revisionDate"].as_str().unwrap()[..19]));
         let next = app.call("PUT", &path, edit.clone()).ok().json();
+        edit["name"] = json!("2.late|x|y");
         assert_eq!(app.call("PUT", &path, edit).status, 400, "stale within the same second");
         seen = next;
     }
@@ -532,7 +504,87 @@ fn many_items_change_though_another_device_deleted_one() {
     assert_eq!(app.sync()["ciphers"], json!([]));
     // one alone: app must know
     assert_eq!(other.call("PUT", &format!("{}/delete", path(&gone)), Value::Null).status, 404);
-    assert_eq!(other.call("DELETE", &path(&gone), Value::Null).status, 404);
+}
+
+/// Line drops between change and its answer: Chrome and Android then send request again, and tell nobody.
+#[test]
+fn a_request_that_comes_twice_is_done_once() {
+    let mut s = Server::start();
+    let key = join(&s, "a@example.org");
+    let (mut app, mut other) = (App::login(&s, &key, 1), App::login(&s, &key, 2));
+    let mut twice = |s: &mut Server, verb: &str, path: &str, body: Value| {
+        let first = app.call(verb, path, body.clone()).ok();
+        // nothing in memory of first one
+        s.kill();
+        s.boot();
+        app.reconnect(s);
+        let again = app.call(verb, path, body).ok();
+        let [first, again] = [first, again].map(|a| if a.body.is_empty() { Value::Null } else { a.json() });
+        // item has a file more: that is another version of it
+        let of = |answer: &Value| answer.get("attachmentId").unwrap_or(answer).clone();
+        assert_eq!(of(&first), of(&again), "{verb} {path}");
+        first
+    };
+    let made = twice(&mut s, "POST", "/api/ciphers", cipher("2.a|x|y"));
+    let path = format!("/api/ciphers/{}", made["id"].as_str().unwrap());
+    let mut edit = cipher("2.b|x|y");
+    edit["lastKnownRevisionDate"] = made["revisionDate"].clone();
+    let edited = twice(&mut s, "PUT", &path, edit.clone());
+    let folder = twice(&mut s, "POST", "/api/folders", json!({"name": "2.f|x|y"}));
+    // same words twice in one import are two items
+    let import = json!({"ciphers": [cipher("2.c|x|y"), cipher("2.c|x|y")], "folders": [{"name": "2.g|x|y"}], "folderRelationships": []});
+    twice(&mut s, "POST", "/api/ciphers/import", import);
+    let about = json!({"key": "2.k|x|y", "fileName": "2.n|x|y", "fileSize": 5});
+    let announced = twice(&mut s, "POST", &format!("{path}/attachment/v2"), about);
+    other.reconnect(&s);
+    let sync = other.sync();
+    let count = |of: &str| sync[of].as_array().unwrap().len();
+    assert_eq!((count("ciphers"), count("folders")), (3, 2));
+    let now = sync["ciphers"].as_array().unwrap().iter().find(|c| c["id"] == made["id"]).unwrap();
+    assert_eq!((&now["name"], now["attachments"].as_array().unwrap().len()), (&edited["name"], 1));
+
+    // too late: another device went on from there
+    let mut next = cipher("2.d|x|y");
+    next["lastKnownRevisionDate"] = now["revisionDate"].clone();
+    other.call("PUT", &path, next).ok();
+    assert_eq!(app.call("PUT", &path, edit).status, 400);
+
+    let file = format!("{path}/attachment/{}", announced["attachmentId"].as_str().unwrap());
+    let folder = format!("/api/folders/{}", folder["id"].as_str().unwrap());
+    for path in [file, folder, path] {
+        app.call("DELETE", &path, Value::Null).ok();
+        app.call("DELETE", &path, Value::Null).ok();
+    }
+    assert_eq!(app.sync()["ciphers"].as_array().unwrap().len(), 2);
+}
+
+/// App skips news of its own change. If it never heard that this one was saved, only refusal shows that its copy is old.
+#[test]
+fn an_app_with_an_old_copy_is_told_to_fetch_the_item() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let (mut app, other) = (App::login(&s, &key, 1), App::login(&s, &key, 2));
+    let made = app.call("POST", "/api/ciphers", cipher("2.a|x|y")).ok().json();
+    let path = format!("/api/ciphers/{}", made["id"].as_str().unwrap());
+    let edit = |name: &str| {
+        let mut edit = cipher(name);
+        edit["lastKnownRevisionDate"] = made["revisionDate"].clone();
+        edit
+    };
+    app.call("PUT", &path, edit("2.b|x|y")).ok();
+    let mut sockets = [&app, &other].map(|app| listen(&s, app));
+    for socket in &mut sockets {
+        assert_eq!(socket.hears(), HELLO);
+        socket.heard();
+    }
+    assert_eq!(app.call("PUT", &path, edit("2.c|x|y")).status, 400);
+    let [mine, others] = sockets.map(|mut socket| socket.heard());
+    let [news] = &mine[..] else { panic!("{mine:?}") };
+    let says = |text: &str| news.windows(text.len()).any(|w| w == text.as_bytes());
+    assert!(says(made["id"].as_str().unwrap()));
+    // app skips news with its own name on it
+    assert!(!says(&device_id(1)));
+    assert!(others.is_empty());
 }
 
 #[test]
@@ -664,7 +716,8 @@ fn accounts_cannot_reach_each_other() {
     edit["lastKnownRevisionDate"] = made["revisionDate"].clone();
     assert_eq!(b.call("GET", &path, Value::Null).status, 404);
     assert_eq!(b.call("PUT", &path, edit).status, 404);
-    assert_eq!(b.call("DELETE", &path, Value::Null).status, 404);
+    // as for what was never there
+    b.call("DELETE", &path, Value::Null).ok();
     assert_eq!(b.sync()["ciphers"], json!([]));
     assert_eq!(a.get(&path), made);
 

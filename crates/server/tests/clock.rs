@@ -259,8 +259,8 @@ fn a_file_that_never_comes_is_dropped_after_a_day_and_no_other() {
     let (mut s, _, mut app) = start();
     let item = app.call("POST", "/api/ciphers", cipher("2.a|x|y")).ok().json()["id"].clone();
     let item = format!("/api/ciphers/{}", item.as_str().unwrap());
-    let announce = |app: &mut App| {
-        let about = json!({"key": null, "fileName": "2.f|n|m", "fileSize": 5});
+    let announce = |app: &mut App, name: &str| {
+        let about = json!({"key": null, "fileName": name, "fileSize": 5});
         app.call("POST", &format!("{item}/attachment/v2"), about).ok().json()["attachmentId"].clone()
     };
     let left = |app: &mut App| -> Vec<Value> {
@@ -268,15 +268,15 @@ fn a_file_that_never_comes_is_dropped_after_a_day_and_no_other() {
         let files = sync["ciphers"][0]["attachments"].as_array().cloned().unwrap_or_default();
         files.iter().map(|file| file["id"].clone()).collect()
     };
-    let whole = announce(&mut app);
+    let whole = announce(&mut app, "2.a|n|m");
     let bearer = format!("Bearer {}", app.token);
     let form = [("authorization", &*bearer), ("content-type", "multipart/form-data; boundary=x")];
     let body = b"--x\r\ncontent-disposition: form-data; name=\"data\"\r\n\r\nabcde\r\n--x--\r\n";
     app.http.call("POST", &format!("{item}/attachment/{}", whole.as_str().unwrap()), &form, body).ok();
-    let old = announce(&mut app);
+    let old = announce(&mut app, "2.b|n|m");
     s.pass(DAY - HOUR);
     wake(&s, &mut app);
-    let new = announce(&mut app);
+    let new = announce(&mut app, "2.c|n|m");
     assert_eq!(left(&mut app), [whole.clone(), old, new.clone()]);
     s.pass(2 * HOUR);
     wake(&s, &mut app);

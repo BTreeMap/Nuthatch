@@ -1,7 +1,8 @@
 //! Random histories of two accounts, against a model written from what apps expect, while server, connections and saves fail.
 //!
 //! In each step a few devices ask at once. Some order of these requests must explain every answer and what is there after.
-//! Request without a clear answer may have happened or not; what any answer showed must have.
+//! Request without a clear answer may have happened or not; what any answer showed must have. Some devices do not hear
+//! their answer and send the same bytes again, as Chrome does by itself: that must not happen twice.
 //!
 //! `HISTORY_SEED`: repeats a run. `HISTORIES`: how many, `HISTORY_STEPS`: how long each. `HISTORY_CRASH`: command that
 //! crashes PostgreSQL and starts it again.
@@ -10,7 +11,7 @@ mod common;
 
 use common::*;
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -55,6 +56,8 @@ struct Vault {
     folders: BTreeMap<String, Value>,
     /// Attachments by id. None: contents are still to come.
     files: BTreeMap<String, Option<Vec<u8>>>,
+    /// requests of this step that made something
+    made: BTreeSet<usize>,
 }
 
 /// What is there, as one device sees it.
@@ -102,7 +105,7 @@ impl Vault {
         // announcement without an answer: file is new here
         let file = |one: &Value| (id(one), self.files.get(&id(one)).cloned().flatten());
         let files = ciphers.values().flat_map(attachments).map(file).collect();
-        Some(Vault { name: self.name.clone(), ciphers, folders, files })
+        Some(Vault { name: self.name.clone(), ciphers, folders, files, made: self.made.clone() })
     }
 
     /// For whoever looks into a failure.
@@ -161,7 +164,8 @@ enum Op {
     Rename(String, String),
     EraseFolder(String),
     Import(Vec<Value>, Vec<String>, Vec<(usize, usize)>),
-    Announce(String, usize),
+    /// bytes, and what tells it from others: apps never announce twice in same words
+    Announce(String, usize, usize),
     /// bytes, first one
     Upload(String, String, usize, usize),
     Detach(String, String),
@@ -282,8 +286,8 @@ impl Op {
                 let all = json!({"ciphers": ciphers, "folders": folders, "folderRelationships": links});
                 app.try_call("POST", "/api/ciphers/import", all)
             }
-            Op::Announce(id, size) => {
-                let about = json!({"key": "2.k|e|y", "fileName": format!("2.{size}|n|m"), "fileSize": size});
+            Op::Announce(id, size, name) => {
+                let about = json!({"key": "2.k|e|y", "fileName": format!("2.{name}|n|m"), "fileSize": size});
                 app.try_call("POST", &format!("{}/attachment/v2", cipher(id)), about)
             }
             Op::Upload(id, file, size, first) => {
@@ -316,7 +320,7 @@ impl Op {
         }
     }
 
-    /// `n`: tells new things of a step apart. None: server must refuse.
+    /// `n`: tells new things of a step apart; same one again changes nothing. Error: server must refuse.
     fn act(&self, v: &Vault, n: usize) -> Result<Vault, u16> {
         let mut v = v.clone();
         // of many, those that are gone are passed over
@@ -324,19 +328,23 @@ impl Op {
             [one] if !v.ciphers.contains_key(one) => Err(404_u16),
             _ => Ok(ids.iter().filter(|id| v.ciphers.contains_key(*id)).cloned().collect::<Vec<_>>()),
         };
+        let makes = matches!(self, Op::Create(_) | Op::Folder(_) | Op::Import(..) | Op::Announce(..));
+        let again = makes && !v.made.insert(n);
         match self {
             Op::Sync => {}
+            Op::Create(_) | Op::Folder(_) | Op::Import(..) if again => {}
             Op::Name(name) if name.len() > 256 => return Err(400),
             Op::Name(name) => v.name = json!(name),
             Op::Create(item) => drop(v.ciphers.insert(format!("*{n}"), shown(item))),
             Op::Edit(id, item) => {
                 let old = v.ciphers.get(id).ok_or(404_u16)?;
-                if old["revisionDate"] != item["lastKnownRevisionDate"] {
-                    return Err(400);
-                }
                 let mut new = shown(item);
                 for kept in ["id", "creationDate", "deletedDate", "archivedDate", "attachments"] {
                     new[kept] = old[kept].clone();
+                }
+                if old["revisionDate"] != item["lastKnownRevisionDate"] {
+                    new["revisionDate"] = old["revisionDate"].clone();
+                    return if new == *old { Ok(v) } else { Err(400) };
                 }
                 v.ciphers.insert(id.clone(), new);
             }
@@ -360,7 +368,7 @@ impl Op {
                 let item = v.touch(id).ok_or(404_u16)?;
                 (item["folderId"], item["favorite"]) = (folder.clone(), json!(favorite));
             }
-            Op::Erase(ids, _) => some(&v, ids)?.iter().for_each(|id| v.erase(id)),
+            Op::Erase(ids, _) => ids.iter().for_each(|id| v.erase(id)),
             Op::Folder(name) => {
                 let new = json!({"object": "folder", "id": ID, "revisionDate": DATE, "name": name});
                 v.folders.insert(format!("*{n}"), new);
@@ -370,7 +378,9 @@ impl Op {
                 (folder["name"], folder["revisionDate"]) = (json!(name), json!(DATE));
             }
             Op::EraseFolder(id) => {
-                v.folders.remove(id).ok_or(404_u16)?;
+                if v.folders.remove(id).is_none() {
+                    return Ok(v);
+                }
                 for item in v.ciphers.values_mut().filter(|item| item["folderId"] == json!(id)) {
                     (item["folderId"], item["revisionDate"]) = (Value::Null, json!(DATE));
                 }
@@ -387,13 +397,14 @@ impl Op {
                     v.ciphers.insert(format!("*{n} {i}"), new);
                 }
             }
-            Op::Announce(id, size) => {
+            Op::Announce(id, size, name) => {
                 let item = v.touch(id).ok_or(404_u16)?;
                 let file = json!({
                     "object": "attachment", "id": ID, "url": URL, "size": size.to_string(), "sizeName": size_name(*size),
-                    "fileName": format!("2.{size}|n|m"), "key": "2.k|e|y",
+                    "fileName": format!("2.{name}|n|m"), "key": "2.k|e|y",
                 });
                 match &mut item["attachments"] {
+                    _ if again => {}
                     Value::Array(all) => all.push(file),
                     none => *none = json!([file]),
                 }
@@ -412,7 +423,9 @@ impl Op {
                 }
             }
             Op::Detach(id, file) => {
-                v.files.remove(file).ok_or(404_u16)?;
+                if v.files.remove(file).is_none() {
+                    return if v.ciphers.contains_key(id) { Ok(v) } else { Err(404) };
+                }
                 let item = v.touch(id).ok_or(404_u16)?;
                 let left = item["attachments"].as_array_mut().unwrap();
                 left.retain(|one| one["id"] != json!(file));
@@ -428,7 +441,8 @@ impl Op {
     fn learn(&self, mut v: Vault, n: usize, said: &Value) -> Option<Vault> {
         let new = format!("*{n}");
         let name = |told: &mut BTreeMap<String, Value>, old: &str, seen: &Value| {
-            let one = told.remove(old)?;
+            // sync may have named it already
+            let one = told.remove(old).or_else(|| told.remove(&id(seen)))?;
             fits(&one, seen).then(|| drop(told.insert(id(seen), seen.clone())))
         };
         match self {
@@ -437,7 +451,7 @@ impl Op {
             Op::Folder(_) => name(&mut v.folders, &new, said)?,
             Op::Edit(id, _) | Op::Partial(id, ..) => name(&mut v.ciphers, id, said)?,
             Op::Rename(id, _) => name(&mut v.folders, id, said)?,
-            Op::Announce(id, _) => {
+            Op::Announce(id, ..) => {
                 let file = said["attachmentId"].as_str()?.to_owned();
                 name(&mut v.ciphers, id, &said["cipherResponse"])?;
                 v.files.insert(file, None);
@@ -560,7 +574,7 @@ fn random_op(d: &mut Dice, v: &Vault, old: &[(String, Value)]) -> Op {
         }
         21..24 => {
             let size = [0, 5, 8088, 9000, 300_000][d.roll(5)];
-            Op::Announce(some(d), size)
+            Op::Announce(some(d), size, d.roll(1 << 30))
         }
         24..29 => match d.one(&files) {
             Some((id, file)) if d.roll(4) == 0 => Op::Detach((*id).clone(), self::id(file)),
@@ -595,30 +609,29 @@ fn orders(n: usize) -> Vec<Vec<usize>> {
     }
 }
 
+/// What request `n` and its reply leave of a vault. `twice`: other upload of same file is under way.
+fn after(v: Vault, n: usize, (op, reply): &(Op, Reply), twice: bool) -> Vec<Vault> {
+    match (op.act(&v, n), reply) {
+        (Ok(new), Reply::Done(said)) => op.learn(new, n, said).into_iter().collect(),
+        (Err(told), Reply::Refused(status)) if told == *status => vec![v],
+        (_, Reply::Refused(500 | 503)) => vec![v],
+        (Ok(_), Reply::Refused(400)) if twice => vec![v],
+        (Ok(new), Reply::Unknown) => vec![new, v],
+        (Err(_), Reply::Unknown) => vec![v],
+        _ => vec![],
+    }
+}
+
 /// Every vault that this step may have left.
 fn explain(before: &Vault, asked: &[(Op, Reply)]) -> Vec<Vault> {
     let mut all = Vec::new();
     for order in orders(asked.len()) {
         let mut now = vec![before.clone()];
         for n in order {
-            let (op, reply) = &asked[n];
-            // one upload per file at a time, whatever becomes of it
-            let twice = matches!(op, Op::Upload(_, file, ..) if asked.iter().enumerate().any(
+            let twice = matches!(&asked[n].0, Op::Upload(_, file, ..) if asked.iter().enumerate().any(
                 |(other, (op, _))| other != n && matches!(op, Op::Upload(_, same, ..) if same == file),
             ));
-            let mut next = Vec::new();
-            for v in now {
-                match (op.act(&v, n), reply) {
-                    (Ok(new), Reply::Done(said)) => next.extend(op.learn(new, n, said)),
-                    (Err(told), Reply::Refused(status)) if told == *status => next.push(v),
-                    (_, Reply::Refused(500 | 503)) => next.push(v),
-                    (Ok(_), Reply::Refused(400)) if twice => next.push(v),
-                    (Ok(new), Reply::Unknown) => next.extend([new, v]),
-                    (Err(_), Reply::Unknown) => next.push(v),
-                    _ => {}
-                }
-            }
-            now = next;
+            now = now.into_iter().flat_map(|v| after(v, n, &asked[n], twice)).collect();
         }
         all.extend(now);
     }
@@ -771,7 +784,16 @@ fn history(seed: u64, steps: usize) {
             _ => {}
         }
         for ((account, asked), replies) in accounts.iter_mut().zip(asked).zip(replies) {
-            let asked: Vec<(Op, Reply)> = asked.into_iter().zip(replies).collect();
+            let mut asked: Vec<(Op, Reply)> = asked.into_iter().zip(replies).collect();
+            let mut again = Vec::new();
+            for (n, ((op, reply), app)) in asked.iter_mut().zip(&mut account.apps).enumerate() {
+                let deaf = matches!(reply, Reply::Unknown) || d.roll(4) == 0;
+                if deaf && !matches!(op, Op::Upload(..)) {
+                    app.reconnect(&s);
+                    *reply = Reply::Unknown;
+                    again.push((n, (op.clone(), op.reply(app))));
+                }
+            }
             let app = d.roll(DEVICES);
             let seen = loop {
                 account.apps.iter_mut().for_each(|app| app.reconnect(&s));
@@ -779,14 +801,17 @@ fn history(seed: u64, steps: usize) {
                     break seen;
                 }
             };
-            let may = explain(&account.vault, &asked);
+            let mut may = explain(&account.vault, &asked);
+            for (n, one) in &again {
+                may = may.into_iter().flat_map(|v| after(v, *n, one, false)).collect();
+            }
             let Some(now) = may.iter().find_map(|v| {
                 let v = v.settled(&seen.sync)?;
                 (v.files == seen.files).then_some(v)
             }) else {
                 let least = may.iter().map(|v| v.differences(&seen)).min_by_key(Vec::len).unwrap_or_default();
                 panic!(
-                    "HISTORY_SEED={seed}, step {step}, {trouble:?}: nothing explains {asked:#?}\nBest try:\n{}",
+                    "HISTORY_SEED={seed}, step {step}, {trouble:?}: nothing explains {asked:#?}\nthen {again:#?}\nBest try:\n{}",
                     least.join("\n")
                 );
             };
@@ -799,7 +824,7 @@ fn history(seed: u64, steps: usize) {
                     account.old.push((id.clone(), item["revisionDate"].clone()));
                 }
             }
-            account.vault = now;
+            account.vault = Vault { made: BTreeSet::new(), ..now };
         }
     }
     // what is there is there for good, and nothing else
@@ -813,6 +838,7 @@ fn history(seed: u64, steps: usize) {
         assert!(account.vault.files == seen.files, "HISTORY_SEED={seed}: after a restart");
         parts += seen.files.values().flatten().map(|data| data.len().div_ceil(8088)).sum::<usize>();
     }
+    println!("HISTORY_SEED={seed}: {parts} parts have a name, {} are there", s.parts());
     eventually(|| s.parts() == parts);
 }
 
