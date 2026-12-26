@@ -131,7 +131,9 @@ pub fn is_text(v: &RawValue) -> bool {
 
 impl Sent {
     pub fn read(raw: &[u8]) -> Answer<Sent> {
-        let Members(members) = serde_json::from_slice(raw).map_err(|_| UNREADABLE)?;
+        // checked once: from bytes, parser checks each member by itself
+        let text = str::from_utf8(raw).map_err(|_| UNREADABLE)?;
+        let Members(members) = serde_json::from_str(text).map_err(|_| UNREADABLE)?;
         let mut sent = Sent { head: Head::default(), members: Vec::with_capacity(raw.len()), base: None };
         for (name, value) in members {
             let null = value.get() == "null";
@@ -219,6 +221,7 @@ impl<'a> Front<'a> {
     fn render(&mut self, head: Head) {
         self.head = head;
         self.text.clear();
+        self.text.reserve(AROUND);
         let out = &mut self.text;
         out.raw(r#"{"object":"cipherDetails","id":"#).id(0);
         out.raw(r#","revisionDate":"#).date(0);
@@ -311,7 +314,7 @@ pub fn told(app: &mut App, c: &Claims, topic: Topic, id: u128, rev: u64) {
 
 pub fn create(app: &mut App, c: &Claims, raw: &[u8]) -> Answer<u128> {
     let mut sent = Sent::read(raw)?;
-    let id = App::id();
+    let id = App::named(c, 0, raw);
     sent.head.created = app.now;
     let rev = app.act(c, Op::Put { id, base: None, blob: sent.blob() })?;
     told(app, c, Topic::CipherCreated, id, rev);
@@ -325,9 +328,17 @@ pub fn update(app: &mut App, c: &Claims, id: u128, raw: &[u8]) -> Answer {
         Head { folder: sent.head.folder, favorite: sent.head.favorite, known: sent.head.known, ..old };
     // edit that does not say what it started from cannot be checked
     let base = Some(sent.base.ok_or(STALE)?);
-    let rev = app.act(c, Op::Put { id, base, blob: sent.blob() })?;
-    told(app, c, Topic::CipherUpdated, id, rev);
-    Ok(())
+    let done = app.act(c, Op::Put { id, base, blob: sent.blob() });
+    match done {
+        Ok(rev) => told(app, c, Topic::CipherUpdated, id, rev),
+        // app does not know what is there: without this it shows old copy until its next sync
+        Err(STALE) => {
+            let at = find(app, c, id, CIPHER)?.rev;
+            app.announce(Push { only: c.device(), by: None, ..Push::vault(c, Topic::CipherUpdated, id, at) });
+        }
+        Err(_) => {}
+    }
+    done.map(drop)
 }
 
 #[derive(Clone, Copy)]
@@ -347,10 +358,10 @@ fn room_for(app: &App, c: &Claims, ids: &[u128]) -> Answer {
     app.allow(u.bytes as usize + BODY * all)
 }
 
-/// Of many, those that another device deleted meanwhile are passed over.
-fn unless_gone<T>(ids: &[u128], found: Answer<T>) -> Answer<Option<T>> {
+/// Another device deleted it meanwhile, or this one did, and its answer was lost.
+pub fn unless_gone<T>(found: Answer<T>) -> Answer<Option<T>> {
     match found {
-        Err(Refusal(404, _)) if ids.len() > 1 => Ok(None),
+        Err(Refusal(404, _)) => Ok(None),
         found => found.map(Some),
     }
 }
@@ -368,7 +379,10 @@ pub fn mark(app: &mut App, c: &Claims, ids: &[u128], mark: Mark) -> Answer {
             Mark::Move(folder) => head.folder = folder,
             Mark::Partial(folder, favorite) => (head.folder, head.favorite) = (folder, favorite),
         });
-        rev = unless_gone(ids, new)?.unwrap_or(rev);
+        rev = match ids {
+            [_] => new?,
+            _ => unless_gone(new)?.unwrap_or(rev),
+        };
     }
     match ids {
         [id] => told(app, c, Topic::CipherUpdated, *id, rev),
@@ -380,7 +394,7 @@ pub fn mark(app: &mut App, c: &Claims, ids: &[u128], mark: Mark) -> Answer {
 pub fn erase(app: &mut App, c: &Claims, ids: &[u128]) -> Answer {
     let mut rev = app.now;
     for id in ids {
-        let Some(item) = unless_gone(ids, find(app, c, *id, CIPHER))? else { continue };
+        let Some(item) = unless_gone(find(app, c, *id, CIPHER))? else { continue };
         if Head::of(&item.blob).is_some_and(|h| h.files) {
             file::cut_all(app, c, *id)?;
         }
@@ -429,14 +443,16 @@ pub fn put_folder_name(app: &mut App, c: &Claims, id: Option<u128>, raw: &[u8]) 
         None => None,
     };
     let topic = if id.is_some() { Topic::FolderUpdated } else { Topic::FolderCreated };
-    let id = id.unwrap_or_else(App::id);
+    let id = id.unwrap_or_else(|| App::named(c, 0, raw));
     let rev = app.act(c, Op::Put { id, base, blob })?;
     told(app, c, topic, id, rev);
     Ok(id)
 }
 
 pub fn erase_folder(app: &mut App, c: &Claims, id: u128) -> Answer {
-    find(app, c, id, FOLDER)?;
+    if unless_gone(find(app, c, id, FOLDER))?.is_none() {
+        return Ok(());
+    }
     let inside: Vec<u128> = ciphers(app.user(c)?)
         .filter(|(_, item)| Head::of(&item.blob).is_some_and(|h| h.folder == id))
         .map(|(id, _)| id)
@@ -470,8 +486,14 @@ struct Link {
 /// All is read before anything is stored.
 pub fn import(app: &mut App, c: &Claims, raw: &[u8]) -> Answer {
     let sent: Import = serde_json::from_slice(raw).map_err(|_| UNREADABLE)?;
-    let folders =
-        sent.folders.iter().map(|f| Ok((App::id(), folder_blob(f)?))).collect::<Answer<Vec<_>>>()?;
+    let request = App::named(c, 0, raw);
+    let mut ids = (0_u64..).map(|n| App::named(c, request, &n.to_be_bytes()));
+    let folders = sent
+        .folders
+        .iter()
+        .zip(&mut ids)
+        .map(|(f, id)| Ok((id, folder_blob(f)?)))
+        .collect::<Answer<Vec<_>>>()?;
     let mut ciphers =
         sent.ciphers.iter().map(|c| Sent::read(c.get().as_bytes())).collect::<Answer<Vec<_>>>()?;
     for cipher in &mut ciphers {
@@ -488,8 +510,8 @@ pub fn import(app: &mut App, c: &Claims, raw: &[u8]) -> Answer {
     for (id, blob) in folders {
         app.act(c, Op::Put { id, base: None, blob })?;
     }
-    for cipher in ciphers {
-        app.act(c, Op::Put { id: App::id(), base: None, blob: cipher.blob() })?;
+    for (cipher, id) in ciphers.iter().zip(ids) {
+        app.act(c, Op::Put { id, base: None, blob: cipher.blob() })?;
     }
     told(app, c, Topic::Vault, 0, app.user(c)?.rev);
     Ok(())

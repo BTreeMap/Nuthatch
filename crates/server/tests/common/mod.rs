@@ -826,10 +826,16 @@ impl App {
     }
 }
 
+/// Never same twice: app seals each item with fresh randomness.
+pub fn sealed() -> String {
+    static LAST: AtomicU32 = AtomicU32::new(0);
+    format!("2.{:08}|b|c", LAST.fetch_add(1, Ordering::Relaxed))
+}
+
 pub fn cipher(name: &str) -> Value {
     json!({
         "type": 1, "encryptedFor": "x", "folderId": null, "organizationId": null, "name": name, "notes": null,
-        "favorite": false, "reprompt": 0, "key": "2.a|b|c",
+        "favorite": false, "reprompt": 0, "key": sealed(),
         "login": {"uris": [{"uri": "2.u|v|w", "match": null}], "username": "2.n|a|m", "password": "2.p|w|d", "totp": null},
         "fields": [], "passwordHistory": null, "lastKnownRevisionDate": null,
     })

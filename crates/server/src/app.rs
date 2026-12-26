@@ -6,7 +6,7 @@ use crate::phone::Phones;
 use crate::reader::Who;
 use crate::text;
 use crate::webauthn::Site;
-use nuthatch_core::crypto::{Key, random};
+use nuthatch_core::crypto::{Key, hash2, random};
 use nuthatch_core::engine::{Engine, Fate, Row, Sealed, Shown, Verdict, adopt, give_up};
 use nuthatch_core::state::{Claims, Op, Req, Resp, State, User, cost};
 use nuthatch_core::token::{SEALED, open_access};
@@ -109,6 +109,7 @@ impl Profile {
 }
 
 /// Status, and words the app shows.
+#[derive(PartialEq)]
 pub struct Refusal(pub u16, pub &'static str);
 
 pub type Answer<T = ()> = Result<T, Refusal>;
@@ -117,7 +118,7 @@ pub const NOT_FOUND: Refusal = Refusal(404, "Not found. Sync and try again.");
 pub const UNREADABLE: Refusal =
     Refusal(400, "The server could not read this request. This version of the app may not be supported.");
 pub const SIGNED_OUT: Refusal = Refusal(401, "You are signed out. Sign in again.");
-pub const STALE: Refusal = Refusal(400, "Another device changed this item. Sync and try again.");
+pub const STALE: Refusal = Refusal(400, "This item has changed since you opened it. Sync and try again.");
 /// Waited too long for user, no database.
 const AWAY: Refusal = Refusal(503, "The server cannot reach its database. Try again later.");
 /// Waited too long, for user or memory.
@@ -577,6 +578,13 @@ impl App {
 
     pub fn id() -> u128 {
         u128::from_be_bytes(random())
+    }
+
+    /// Id of what this request makes. App whose answer is lost sends its request again, often unasked: then it is
+    /// there already. App seals each item with fresh randomness, so two items never have same bytes.
+    pub fn named(c: &Claims, place: u128, sent: &[u8]) -> u128 {
+        let hash = hash2(&[c.uid.to_be_bytes(), place.to_be_bytes()].concat(), sent);
+        u128::from_be_bytes(*hash.first_chunk().expect("a hash has 32 bytes"))
     }
 }
 

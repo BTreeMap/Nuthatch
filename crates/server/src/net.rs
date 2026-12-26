@@ -102,6 +102,8 @@ pub struct Loop {
     folding: Option<Folding>,
     /// have no contents left over from earlier uploads
     checked: HashSet<u128>,
+    /// Users with their files that have contents: looked through once their change is saved.
+    unchecked: Vec<(u128, Vec<u128>)>,
 
     /// over half of memory in use, or was and a third still is
     scarce: bool,
@@ -157,6 +159,7 @@ impl Loop {
             folds: HashSet::new(),
             folding: None,
             checked: HashSet::new(),
+            unchecked: Vec::new(),
             scarce: false,
             charged: 0,
             lent: 0,

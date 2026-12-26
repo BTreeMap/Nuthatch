@@ -73,6 +73,9 @@ impl Loop {
             }
         }
         self.release();
+        for (owner, files) in std::mem::take(&mut self.unchecked) {
+            self.clear(owner, files);
+        }
     }
 
     /// Answers whose row is there wait no more: `release` sends them.
@@ -143,6 +146,7 @@ impl Loop {
         self.folding = None;
         self.lent = 0;
         self.checked.clear();
+        self.unchecked.clear();
         self.app.lose_all();
         self.app.cut_off = true;
         for i in 0..self.conns.len() {

@@ -299,8 +299,11 @@ impl Loop {
 
     /// Of files this user does not have: stop between two steps left them.
     pub(super) fn clear(&mut self, owner: u128, files: Vec<u128>) {
-        // unsaved change may yet come to nothing
         if !self.app.is_settled(owner) {
+            // unsaved change may yet come to nothing
+            if self.app.is_here(owner) {
+                self.unchecked.push((owner, files));
+            }
             return;
         }
         self.checked.insert(owner);

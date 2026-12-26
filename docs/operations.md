@@ -8,6 +8,8 @@ This document covers deployment, the database, recovery, connections to other se
 
 The server speaks HTTP/1.1 without TLS. The reverse proxy or tunnel in front of it terminates TLS and must forward WebSockets, through which the browser extension and the desktop app learn of changes. The compose file publishes the port on `127.0.0.1` only, for a proxy on the same host.
 
+The proxy should offer HTTP/2 to the apps, as Cloudflare and Caddy do by default and nginx does with `http2 on`. A router that restarts forgets its connections, and a device that is wired to a switch may not notice. In our test the extension was up to date again after 13 seconds over HTTP/2, and after 16 minutes over HTTP/1.1. It could not sync in between.
+
 `NUTHATCH_ORIGIN` is permanent. Its hostname is the WebAuthn relying party ID to which every passkey is bound, so under another hostname no passkey opens its vault.
 
 The proxy must accept request bodies as large as the attachments that users store, which Nuthatch limits to 100 MiB. nginx refuses bodies over 1 MB unless `client_max_body_size` is raised, and Cloudflare's free plan refuses those over 100 MB.
@@ -47,6 +49,8 @@ A change is committed to disk before the app is told that it is saved. Failures 
 |---|---|
 | PostgreSQL restarts or the connection breaks | The server reconnects. Requests wait for up to about 10 seconds and then fail with 503 |
 | A change cannot be saved | The app gets an error and the change is undone |
+| An app does not receive the answer to a change | Browsers send the same request again. The server makes the change once and answers as before |
+| The connection to an app breaks | The extension connects again after 2 to 5 minutes, or at once when someone returns to a computer that was unused for 5 minutes. Until then it can show an old copy of an item, and an edit of that copy is refused |
 | Rows of an account are damaged | The server logs it and refuses that account. Other accounts are not affected |
 
 ## Backup and recovery
@@ -84,7 +88,7 @@ NUTHATCH_PUSH_KEY=<installation key>
 
 For an ID from the EU region, also set `NUTHATCH_PUSH_RELAY=https://api.bitwarden.eu` and `NUTHATCH_PUSH_IDENTITY=https://identity.bitwarden.eu`.
 
-The relay learns the time and kind of a change, the random IDs of the user, the item and the device, and the address that Apple or Google assigned to the phone. It learns no names, email addresses or vault contents. If the relay is unavailable, only push stops working. Push requires the apps from the App Store or Google Play.
+The relay learns the time and kind of a change, the IDs of the user, the item and the device, and the address that Apple or Google assigned to the phone. It learns no names, email addresses or vault contents. If the relay is unavailable, only push stops working. Push requires the apps from the App Store or Google Play.
 
 We have tested push against a stand-in for the relay, and not yet with Bitwarden's relay and a phone.
 

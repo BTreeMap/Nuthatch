@@ -112,6 +112,8 @@ async function start() {
 
   /** every answer of server */
   const journal = [];
+  /** answer to next request that begins so never arrives */
+  let lost;
   const refused = [];
   const t0 = Date.now();
   const proxy = tls.createServer({ key: readFileSync(file("key.pem")), cert }, (outer) => {
@@ -123,6 +125,10 @@ async function start() {
       inner.on("data", (d) => {
         const status = d.toString("latin1").match(/^HTTP\/1\.1 (\d+)/)?.[1];
         if (!status) return;
+        if (lost && asked?.startsWith(lost)) {
+          lost = undefined;
+          outer.destroy();
+        }
         const line = `${status} ${asked?.replace(/(token=|code=|files\/).*/i, "$1...")}`;
         journal.push(`${((Date.now() - t0) / 1000).toFixed(1)}s ${line}`);
         // app guesses where website changes passwords
@@ -197,6 +203,7 @@ async function start() {
 
   return {
     journal, refused, icons, contexts, file, boot, kill, browser, desktop,
+    lose: (begin) => (lost = begin),
     invite: (email) => execFileSync(binary, ["invite", email], { env }).toString().trim(),
     /** Refusals that must have come: taken off list. */
     expect: (line) => {

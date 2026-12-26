@@ -625,7 +625,7 @@ heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"000
 
 > browser PUT /api/ciphers/id-3 {"type": 1, "name": "2.late|b|c"}
 400
-refused: Another device changed this item. Sync and try again.
+refused: This item has changed since you opened it. Sync and try again.
 
 > browser PUT /api/ciphers/id-4/partial {"folderId": "id-2", "favorite": true}
 200
