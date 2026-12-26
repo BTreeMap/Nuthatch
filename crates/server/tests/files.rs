@@ -204,6 +204,22 @@ fn files_survive_a_kill_and_leftovers_do_not() {
 }
 
 #[test]
+fn leftovers_go_though_a_change_comes_first() {
+    let (mut s, _, mut app) = start();
+    s.sql(
+        "CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql AS \
+         'BEGIN PERFORM pg_sleep(0.2); RETURN NEW; END'",
+    );
+    s.sql("CREATE TRIGGER slow BEFORE INSERT ON nuthatch_log FOR EACH ROW EXECUTE FUNCTION slow()");
+    s.kill();
+    s.sql("INSERT INTO nuthatch_file SELECT owner, uuidv4(), 0, 'x' FROM nuthatch_address");
+    s.boot();
+    app.reconnect(&s);
+    item(&mut app, "2.a|b|c");
+    eventually(|| s.parts() == 0);
+}
+
+#[test]
 fn a_file_outlives_a_deletion_that_is_not_saved() {
     let s = Server::steady().may_say(&LOST);
     let key = join(&s, "a@example.org");
