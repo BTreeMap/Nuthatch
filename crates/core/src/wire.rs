@@ -153,6 +153,10 @@ fn put_frame(out: &mut Vec<u8>, tag: u8, ns: &[u128], ps: &[&Vec<u8>])
 {
     let ghost start = out@;
     let ghost texts = ps@.map_values(|p: &Vec<u8>| p@);
+    // at once: in most records first text is by far the longest
+    if ps.len() > 0 {
+        out.reserve(ps[0].len().saturating_add(128));
+    }
     out.push(tag);
     out.push(ns.len() as u8);
     out.push(ps.len() as u8);

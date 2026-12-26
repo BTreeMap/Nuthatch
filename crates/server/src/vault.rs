@@ -131,7 +131,9 @@ pub fn is_text(v: &RawValue) -> bool {
 
 impl Sent {
     pub fn read(raw: &[u8]) -> Answer<Sent> {
-        let Members(members) = serde_json::from_slice(raw).map_err(|_| UNREADABLE)?;
+        // checked once: from bytes, parser checks each member by itself
+        let text = str::from_utf8(raw).map_err(|_| UNREADABLE)?;
+        let Members(members) = serde_json::from_str(text).map_err(|_| UNREADABLE)?;
         let mut sent = Sent { head: Head::default(), members: Vec::with_capacity(raw.len()), base: None };
         for (name, value) in members {
             let null = value.get() == "null";
@@ -219,6 +221,7 @@ impl<'a> Front<'a> {
     fn render(&mut self, head: Head) {
         self.head = head;
         self.text.clear();
+        self.text.reserve(AROUND);
         let out = &mut self.text;
         out.raw(r#"{"object":"cipherDetails","id":"#).id(0);
         out.raw(r#","revisionDate":"#).date(0);
