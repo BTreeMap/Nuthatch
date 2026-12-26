@@ -392,11 +392,40 @@ fn items_change_only_from_their_latest_revision() {
     };
     let after = a.call("PUT", &path, edit("2.two|x|y", &made)).ok().json();
     let late = b.call("PUT", &path, edit("2.three|x|y", &seen));
-    assert_eq!((late.status, late.message().contains("Another device changed this item")), (400, true));
+    assert_eq!((late.status, late.message().contains("changed since you opened it")), (400, true));
     assert_eq!(b.get(&path)["name"], "2.two|x|y");
     assert!(after["revisionDate"].as_str() > made["revisionDate"].as_str());
     assert_eq!(after["creationDate"], made["creationDate"]);
     assert_eq!(b.call("PUT", &path, cipher("2.blind|x|y")).status, 400, "does not say what it edits");
+}
+
+/// App skips news of its own change. If it never heard that this one was saved, only refusal shows that its copy is old.
+#[test]
+fn an_app_with_an_old_copy_is_told_to_fetch_the_item() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let (mut app, other) = (App::login(&s, &key, 1), App::login(&s, &key, 2));
+    let made = app.call("POST", "/api/ciphers", cipher("2.a|x|y")).ok().json();
+    let path = format!("/api/ciphers/{}", made["id"].as_str().unwrap());
+    let edit = |name: &str| {
+        let mut edit = cipher(name);
+        edit["lastKnownRevisionDate"] = made["revisionDate"].clone();
+        edit
+    };
+    app.call("PUT", &path, edit("2.b|x|y")).ok();
+    let mut sockets = [&app, &other].map(|app| listen(&s, app));
+    for socket in &mut sockets {
+        assert_eq!(socket.hears(), HELLO);
+        socket.heard();
+    }
+    assert_eq!(app.call("PUT", &path, edit("2.c|x|y")).status, 400);
+    let [mine, others] = sockets.map(|mut socket| socket.heard());
+    let [news] = &mine[..] else { panic!("{mine:?}") };
+    let says = |text: &str| news.windows(text.len()).any(|w| w == text.as_bytes());
+    assert!(says(made["id"].as_str().unwrap()));
+    // app skips news with its own name on it
+    assert!(!says(&device_id(1)));
+    assert!(others.is_empty());
 }
 
 /// Extension 2026.11.2 sends revision back without fraction. Good edit passes, stale one does not, however fast edits come.

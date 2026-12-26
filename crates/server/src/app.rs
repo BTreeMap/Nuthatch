@@ -109,6 +109,7 @@ impl Profile {
 }
 
 /// Status, and words the app shows.
+#[derive(PartialEq)]
 pub struct Refusal(pub u16, pub &'static str);
 
 pub type Answer<T = ()> = Result<T, Refusal>;
@@ -117,7 +118,7 @@ pub const NOT_FOUND: Refusal = Refusal(404, "Not found. Sync and try again.");
 pub const UNREADABLE: Refusal =
     Refusal(400, "The server could not read this request. This version of the app may not be supported.");
 pub const SIGNED_OUT: Refusal = Refusal(401, "You are signed out. Sign in again.");
-pub const STALE: Refusal = Refusal(400, "Another device changed this item. Sync and try again.");
+pub const STALE: Refusal = Refusal(400, "This item has changed since you opened it. Sync and try again.");
 /// Waited too long for user, no database.
 const AWAY: Refusal = Refusal(503, "The server cannot reach its database. Try again later.");
 /// Waited too long, for user or memory.

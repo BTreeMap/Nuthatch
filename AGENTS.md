@@ -130,6 +130,8 @@ What apps do, found by running them:
 - RP ID = exact hostname of `NUTHATCH_ORIGIN`: extension derives it from server URL. Permanent; changing it locks every vault.
 - App syncs once SignalR handshake is answered. Device signing in: answer 3 seconds after its last sync. Sooner = two syncs meet, extension 2026.11 shows empty list. Later = sync takes back what user just saved. Any other device: answer at once.
 - Push carries item's revision, never clock: apps skip news no newer than own copy.
+- App skips news with own name on it. So refused edit = its copy is old and stays old: server tells that device alone, without name, and it fetches item.
+- Extension closes its socket when nobody touches computer for 5 minutes; connects and syncs at once when person is back. Socket lost otherwise = it tries again once, after 2 to 5 minutes. That try fails = no other (2026.11.2: `scheduleReconnect` in `signalr-connection.service.ts` takes failed try for one still waiting) until person was away or browser starts again. Meanwhile it shows old copies, and edits of those are refused: not server's fault.
 - Attachments: 100 MB each (phone apps' limit, and Cloudflare's), 5 GB per account (Bitwarden Premium's). Apps cannot be told a lower number, so server refuses at announcement.
 
 Client is someone else's software, value may be pasted from anywhere: honest one is never refused, never cut.

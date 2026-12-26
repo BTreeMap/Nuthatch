@@ -48,7 +48,7 @@ test("several devices and people", (t) => path(t, async (w) => {
   await laptop.page.getByLabel(/Item name/).fill("Wifi at home");
   await laptop.save("Item saved");
   await joe.page.getByLabel(/Item name/).fill("Wifi upstairs");
-  await joe.save(/Another device changed this item/);
+  await joe.save(/changed since you opened it/);
   w.expect("400 PUT /api/ciphers/");
   await joe.lists(["Door code", "Wifi at home"]);
 

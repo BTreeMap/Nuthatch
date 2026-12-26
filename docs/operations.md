@@ -47,6 +47,7 @@ A change is committed to disk before the app is told that it is saved. Failures 
 |---|---|
 | PostgreSQL restarts or the connection breaks | The server reconnects. Requests wait for up to about 10 seconds and then fail with 503 |
 | A change cannot be saved | The app gets an error and the change is undone |
+| The connection to an app breaks | The extension connects again after 2 to 5 minutes, or at once when someone returns to a computer that was unused for 5 minutes. Until then it can show an old copy of an item, and an edit of that copy is refused |
 | Rows of an account are damaged | The server logs it and refuses that account. Other accounts are not affected |
 
 ## Backup and recovery

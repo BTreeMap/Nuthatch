@@ -328,9 +328,17 @@ pub fn update(app: &mut App, c: &Claims, id: u128, raw: &[u8]) -> Answer {
         Head { folder: sent.head.folder, favorite: sent.head.favorite, known: sent.head.known, ..old };
     // edit that does not say what it started from cannot be checked
     let base = Some(sent.base.ok_or(STALE)?);
-    let rev = app.act(c, Op::Put { id, base, blob: sent.blob() })?;
-    told(app, c, Topic::CipherUpdated, id, rev);
-    Ok(())
+    let done = app.act(c, Op::Put { id, base, blob: sent.blob() });
+    match done {
+        Ok(rev) => told(app, c, Topic::CipherUpdated, id, rev),
+        // app does not know what is there: without this it shows old copy until its next sync
+        Err(STALE) => {
+            let at = find(app, c, id, CIPHER)?.rev;
+            app.announce(Push { only: c.device(), by: None, ..Push::vault(c, Topic::CipherUpdated, id, at) });
+        }
+        Err(_) => {}
+    }
+    done.map(drop)
 }
 
 #[derive(Clone, Copy)]
