@@ -8,6 +8,8 @@ This document covers deployment, the database, recovery, connections to other se
 
 The server speaks HTTP/1.1 without TLS. The reverse proxy or tunnel in front of it terminates TLS and must forward WebSockets, through which the browser extension and the desktop app learn of changes. The compose file publishes the port on `127.0.0.1` only, for a proxy on the same host.
 
+The proxy should offer HTTP/2 to the apps, as Cloudflare and Caddy do by default and nginx does with `http2 on`. A router that restarts forgets its connections, and a device that is wired to a switch may not notice. In our test the extension was up to date again after 13 seconds over HTTP/2, and after 16 minutes over HTTP/1.1. It could not sync in between.
+
 `NUTHATCH_ORIGIN` is permanent. Its hostname is the WebAuthn relying party ID to which every passkey is bound, so under another hostname no passkey opens its vault.
 
 The proxy must accept request bodies as large as the attachments that users store, which Nuthatch limits to 100 MiB. nginx refuses bodies over 1 MB unless `client_max_body_size` is raised, and Cloudflare's free plan refuses those over 100 MB.
