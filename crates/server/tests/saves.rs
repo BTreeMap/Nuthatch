@@ -455,7 +455,7 @@ fn a_made_up_account_is_looked_for_and_forgotten() {
         std::io::Write::write_all(&mut app.http.stream, &[head.as_bytes(), &body].concat().repeat(3))
             .unwrap();
         for _ in 0..3 {
-            assert_eq!(app.http.read().unwrap().status, 401);
+            assert_eq!(app.http.read().unwrap().status, 400);
         }
     }
     app.sync();
@@ -479,7 +479,7 @@ fn a_made_up_account_is_looked_for_and_forgotten() {
                         ("client_id", "browser"),
                         ("refresh_token", &refresh),
                     ]);
-                    assert_eq!(http.call("POST", "/identity/connect/token", &[], &body).status, 401);
+                    assert_eq!(http.call("POST", "/identity/connect/token", &[], &body).status, 400);
                     lookups.fetch_add(1, Ordering::Relaxed);
                 }
             });

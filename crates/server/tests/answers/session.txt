@@ -110,7 +110,7 @@ refused: Not found. Sync and try again.
 refused: This server does not support this sign-in method.
 
 > nobody POST /identity/connect/token grant_type=refresh_token&refresh_token=x
-401
+400
 refused: You are signed out. Sign in again.
 
 > desktop OPTIONS /api/sync

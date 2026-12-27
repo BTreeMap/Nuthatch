@@ -128,6 +128,7 @@ What apps do, found by running them:
 - Store item members server does not own exactly as sent, unknown kinds too. Members apps expect though absent = `KNOWN`, sent as null.
 - iOS writes `/` in JSON as `\/`, and base64 is full of them: text may come escaped, never borrow it as `&str`. Ran: its own encoder, and its own decoders on every answer (2026.12.0, compiled on Linux). App itself not.
 - RP ID = exact hostname of `NUTHATCH_ORIGIN`: extension derives it from server URL. Permanent; changing it locks every vault.
+- Renewal of token refused = 400 with `invalid_grant`, as in OAuth. With 401 there, extension and iPhone app stay signed in and keep their vault: device removed while it slept never finds out.
 - App syncs once SignalR handshake is answered. Device signing in: answer 3 seconds after its last sync. Sooner = two syncs meet, extension 2026.11 shows empty list. Later = sync takes back what user just saved. Any other device: answer at once.
 - Push carries item's revision, never clock: apps skip news no newer than own copy.
 - Answer lost on its way = same bytes come again, and app tells nobody: Chrome does it by itself when connection is reset, or silent for 10 s after a pause (phone in tunnel). Sealed item never has same bytes twice, so same bytes = same request: done once, answered as first time. New thing: id = hash of request that makes it (`App::named`), never random. Edit: proved (`sent_twice_made_once`). Delete of what is gone = done.

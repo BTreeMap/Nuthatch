@@ -839,6 +839,10 @@ fn a_device_signed_out_is_out_and_an_account_stays() {
     let b_id = b.device.clone();
     a.call("POST", &format!("/api/devices/{b_id}/deactivate"), Value::Null).ok();
     assert_eq!(b.call("GET", "/api/sync", Value::Null).status, 401);
+    // device that was away learns it when it renews its token, and only from this
+    let renew = form(&[("grant_type", "refresh_token"), ("refresh_token", &b.refresh)]);
+    let refused = b.http.call("POST", "/identity/connect/token", &[], &renew);
+    assert_eq!((refused.status, &refused.json()["error"]), (400, &json!("invalid_grant")));
     for session in [&mut a, &mut App::page(&s, &key)] {
         let refused = session.call("DELETE", "/api/accounts", Value::Null);
         assert_eq!(

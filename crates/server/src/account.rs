@@ -351,7 +351,9 @@ const REFRESH: usize = 16 + 16 + 32;
 pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
     let g = Grant::read(body);
     if g.kind == "refresh_token" {
-        let b = unb64_exact::<REFRESH>(g.refresh.as_bytes()).ok_or(SIGNED_OUT)?;
+        // as in OAuth: apps sign out on no other status here
+        const OVER: Refusal = Refusal(400, SIGNED_OUT.1);
+        let b = unb64_exact::<REFRESH>(g.refresh.as_bytes()).ok_or(OVER)?;
         let id = |at: usize| u128::from_be_bytes(b[at..at + 16].try_into().expect("sixteen bytes"));
         return match app.serve(Req::Refresh { uid: id(0), dev: id(16), secret: hash(&b[32..]) })? {
             Resp::Token(c) => {
@@ -363,7 +365,7 @@ pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
                 out.raw("}");
                 Ok(())
             }
-            _ => Err(SIGNED_OUT),
+            _ => Err(OVER),
         };
     }
 

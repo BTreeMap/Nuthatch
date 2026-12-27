@@ -75,6 +75,26 @@ test("several devices and people", (t) => path(t, async (w) => {
   });
   await laptop.button("Log in with passkey").waitFor();
 
+  // asleep while it is signed out: loses vault when it is back
+  await laptop.page.locator("input[type=email]").fill("joe@example.org");
+  await laptop.press("Continue");
+  await laptop.press(/log in with device/i);
+  await joe.waiting().getByRole("button", { name: "Approve" }).click();
+  await laptop.page.waitForURL(/#\/tabs\/vault/);
+  await laptop.reads("Wifi at home");
+  await joe.rows("Devices").nth(1).waitFor();
+  await laptop.sleeps();
+  await joe.rows("Devices").last().getByRole("button", { name: /Sign out/ }).click();
+  await joe.rows("Devices").nth(1).waitFor({ state: "detached" });
+  await laptop.restarts(async () => {
+    const woken = await laptop.window();
+    // extension closes its own window when it signs out
+    woken.open("/tabs/vault").catch(() => {});
+    await woken.page.waitForEvent("close");
+  });
+  await laptop.button("Log in with passkey").waitFor();
+  w.expect("400 POST /identity/connect/token");
+
   // other person, other vault
   const anna = await w.browser();
   await anna.provider();

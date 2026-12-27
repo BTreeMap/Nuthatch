@@ -350,6 +350,24 @@ class Browser {
     await this.open("");
   }
 
+  /** Computer sleeps for two hours: extension's worker is gone, with its socket, and its token is old. */
+  async sleeps() {
+    await this.open("");
+    const cdp = await this.page.context().newCDPSession(this.page);
+    await cdp.send("ServiceWorker.enable");
+    await this.page.evaluate(async () => {
+      const all = await chrome.storage.session.get(null);
+      const name = Object.keys(all).find((key) => key.endsWith("_token_accessToken"));
+      const [head, about, tag] = JSON.parse(all[name].value).split(".");
+      // only extension reads this part, server never does
+      const old = JSON.stringify({ ...JSON.parse(atob(about)), exp: Date.now() / 1000 - 3600 });
+      const value = JSON.stringify([head, btoa(old).replace(/=+$/, ""), tag].join("."));
+      await chrome.storage.session.set({ [name]: { ...all[name], value } });
+    });
+    await this.page.goto("about:blank");
+    await cdp.send("ServiceWorker.stopAllWorkers");
+  }
+
   /** On account screen, from other window. */
   async leave(...names) {
     await this.page.goto("about:blank");
