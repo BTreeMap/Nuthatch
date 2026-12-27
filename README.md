@@ -53,22 +53,20 @@ On the login screen, choose **Self-hosted** and enter your server's URL.
 
 Set up a PIN or biometrics in these other apps next. Without one, an app signs out when it restarts and needs your approval again. On Android, also change the session timeout action to **Lock**.
 
-| App | Status |
-|---|---|
-| Chromium extension 2026.10.1 and 2026.10.2 | Tested on every change |
-| Chromium extension 2026.11.2 | Tested once with the same tests |
-| Linux desktop app 2026.10.1 and 2026.10.4 | Tested on every change |
-| Android 2026.12.0 | Tested by hand in an emulator, without push |
-| iPhone | Not tried yet. The app's own code for reading answers and sending attachments works with this server |
-| Firefox and Safari extensions, desktop apps on macOS and Windows | Not tried yet |
+Apps must be version 2026.10.1 or later. These were tested with Nuthatch:
 
-Apps from before 2026.10.1 are not supported.
+| App | Tested |
+|---|---|
+| Chromium extension 2026.10.1 and 2026.10.2 | On every change |
+| Linux desktop app 2026.10.1 and 2026.10.4 | On every change |
+| Chromium extension 2026.11.2 | Once, with the same tests |
+| Android 2026.12.0 | By hand, in an emulator |
 
 ## Without an app
 
 Open your server's URL and sign in with your passkey. **Vault** has your passwords, notes, one-time codes and attachments, to search, copy and download. Your browser opens the items. The key is gone when you close the tab, reload it or sign out, and 15 minutes after you last used your passkey.
 
-This page is tested with Chromium on every change. It was also tried in WebKit, the engine of Safari, but not yet on an iPhone.
+This page is tested with Chromium on every change, and was also tried in WebKit, the engine of Safari.
 
 ## Backups
 
