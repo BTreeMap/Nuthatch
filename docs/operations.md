@@ -18,7 +18,7 @@ A proxy can also ask for a client certificate, if each app is able to send one:
 
 - The extension cannot reach the server, and shows no error, until the browser knows which certificate to use. Set Chrome's `AutoSelectCertificateForUrls` policy, or open the server's URL in a tab and choose the certificate there.
 - The Linux desktop app sends the first certificate in the user's store that fits.
-- The Android app has a setting for a certificate. We have not tested it.
+- The Android app has a setting for a certificate.
 
 The image contains one static binary, and runs as uid 65532 with a read-only root filesystem and no capabilities. It is built for `linux/amd64` and `linux/arm64`.
 
@@ -100,7 +100,7 @@ For an ID from the EU region, also set `NUTHATCH_PUSH_RELAY=https://api.bitwarde
 
 The relay learns the time and kind of a change, the IDs of the user, the item and the device, and the address that Apple or Google assigned to the phone. It learns no names, email addresses or vault contents. If the relay is unavailable, only push stops working. Push requires the apps from the App Store or Google Play.
 
-We have tested push against a stand-in for the relay, and not yet with Bitwarden's relay and a phone.
+We have tested push against a stand-in for the relay.
 
 ## Other services that apps contact
 

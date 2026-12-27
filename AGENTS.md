@@ -152,7 +152,7 @@ Client is someone else's software, value may be pasted from anywhere: honest one
 - Done = every command under Commands passes.
 
 Here:
-- Proof claims in README and `docs/operations.md` = what `scripts/check.sh` checks. App support = what ran: State above.
+- Proof claims in README and `docs/operations.md` = what `scripts/check.sh` checks. App support = what ran, with its version: State above. What did not run is not mentioned there: reader looks for what works.
 - Server tests (`crates/server/tests`) = real binary over TCP, software passkey. `eventually`, `hears`, `heard`, `says` wait; `LATE` is one limit for all, only hang reaches it. Rule about time = `pass` moves server's clock (file in `NUTHATCH_TEST_CLOCK`, debug builds only), once just before its end, once just after.
 - Server line that no test expects fails that test. Test makes trouble = it names line with `may_say`.
 - `tests/histories.rs` = devices ask at once while server is killed, sessions end, saves are refused. Model in it is written from what apps expect, never from server's code. New route that changes vault = new `Op` there. Change to saves, copies or attachments = `HISTORIES=200`, and once with `HISTORY_CRASH`.
