@@ -318,6 +318,19 @@ class Browser {
     await this.rows("Passkeys").first().waitFor();
   }
 
+  /** Returns path of file. */
+  async backUp() {
+    const file = this.page.waitForEvent("download");
+    await this.press("Download backup");
+    return (await file).path();
+  }
+
+  async chooseBackup(button, file) {
+    const dialog = this.page.waitForEvent("filechooser");
+    await this.press(button);
+    await (await dialog).setFiles(file);
+  }
+
   /** On account page: rows below heading, devices waiting to be let in. */
   rows = (heading) => this.page.locator("section").filter({ has: this.page.getByRole("heading", exact(heading)) }).locator("li");
   waiting = () => this.page.getByRole("region", { name: "Sign-in request" });
@@ -440,6 +453,19 @@ class Browser {
   async save(says) {
     await this.page.getByRole("button", { name: "Save", exact: true }).last().click();
     await this.reads(says);
+  }
+
+  /** `password`: of sealed file. */
+  async import(text, password) {
+    await this.open("/import");
+    await this.page.locator("bit-select").last().click();
+    await this.page.keyboard.type("Bitwarden (json)");
+    await this.page.keyboard.press("Enter");
+    await this.page.locator("textarea").last().fill(text);
+    await this.press("Import");
+    if (!password) return;
+    await this.dialog().locator("input").fill(password);
+    await this.answer(/Import/);
   }
 
   /** From item's menu, on vault screen or other. */

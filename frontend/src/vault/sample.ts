@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { CipherView } from "@bitwarden/sdk-internal";
+import * as accountKey from "../lib/accountKey.ts";
 import { unb64 } from "../lib/bytes.ts";
 import * as keys from "../keys.ts";
 import { Opener, type Sealed } from "./open.ts";
@@ -17,7 +18,9 @@ const { PureCrypto } = sdk;
 const user = { id: crypto.randomUUID(), email: "joe@example.org" };
 export const account = await keys.makeAccount(sdk, user.id);
 const client = await keys.unlock(sdk, user, account.vaultKey, account.keys.accountKeys);
-export const opener = new Opener(sdk, account.vaultKey, client);
+const prf = crypto.getRandomValues(new Uint8Array(32));
+const { wrappedAccountKey } = await accountKey.create(prf, new Uint8Array(16));
+export const opener = new Opener(sdk, account.vaultKey, client, accountKey.open(prf, wrappedAccountKey));
 
 // Sealed whole, as apps do now, and as server sends it.
 export async function whole(content: object): Promise<Sealed> {

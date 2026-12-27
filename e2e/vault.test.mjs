@@ -130,17 +130,12 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   await joe.reads("All items");
 
   // premium: health report finds leaked password
-  await joe.open("/import");
-  await page.locator("bit-select").last().click();
-  await page.keyboard.type("Bitwarden (json)");
-  await page.keyboard.press("Enter");
   const folder = "11111111-1111-4111-8111-111111111111";
-  await page.locator("textarea").last().fill(JSON.stringify({
+  await joe.import(JSON.stringify({
     encrypted: false,
     folders: [{ id: folder, name: "Old" }],
     items: [{ type: 1, name: "Old mail", folderId: folder, login: { username: "joe", password: LEAKED } }],
   }));
-  await joe.press("Import");
   await joe.reads("A total of 1 items were imported.");
   await joe.view("Old mail");
   await joe.reads("Old");
@@ -185,15 +180,17 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   assert.deepEqual(shop.fields.map((f) => [f.name, f.value]), [["PIN", "4242"]]);
   assert.equal(out.items.find((i) => i.name === "Wifi").notes, "guest, 你好");
 
-  // page makes same file as app, sealed with password
-  await joe.press(/^Backup/);
-  await joe.fill("Password", "correct horse 9");
-  const made = page.waitForEvent("download");
-  await joe.press("Download");
-  const backup = await (await made).path();
+  // page makes same file as app, sealed with a password that it finds again
+  await joe.reads("No backup yet");
+  const backup = await joe.backUp();
   await joe.reads("Attachments are not included");
-  assert.doesNotMatch(await joe.button(/^Backup/).innerText(), /No backup yet/);
-  assert.deepEqual(held(unlock(readFileSync(backup), "correct horse 9")), held(out));
+  assert.equal(await page.getByText("No backup yet").count(), 0);
+  const shown = () => joe.button(/^Copy password/).getAttribute("title");
+  const password = await shown();
+  assert.deepEqual(held(unlock(readFileSync(backup), password)), held(out));
+  await joe.signInToPage();
+  await joe.chooseBackup("Choose backup", backup);
+  assert.equal(await shown(), password);
   // page shows same vault, only reads
   await joe.signInToPage();
   const before = w.journal.length;
@@ -238,14 +235,7 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   await holds("Notes", "guest, 你好");
 
   // app takes backup back, page says vault has changed since
-  await app.open("/import");
-  await app.page.locator("bit-select").last().click();
-  await app.page.keyboard.type("Bitwarden (json)");
-  await app.page.keyboard.press("Enter");
-  await app.page.locator("textarea").last().fill(readFileSync(backup, "utf8"));
-  await app.press("Import");
-  await app.dialog().locator("input").fill("correct horse 9");
-  await app.answer(/Import/);
+  await app.import(readFileSync(backup, "utf8"), password);
   await app.reads("A total of 6 items were imported.");
   await joe.signInToPage();
   await joe.reads(/^Vault changed since/);

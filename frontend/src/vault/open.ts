@@ -1,7 +1,8 @@
 import type { Cipher, PasswordManagerClient } from "@bitwarden/sdk-internal";
 import type { Sdk } from "../keys.ts";
+import type { AccountKey, Passkey } from "../lib/accountKey.ts";
+import { seal } from "../lib/backup.ts";
 import { unb64 } from "../lib/bytes.ts";
-import { protect } from "../lib/protect.ts";
 import { isEmpty, show, UNREADABLE, type Attachment, type Item, type Text } from "./item.ts";
 
 export interface Sealed {
@@ -31,12 +32,14 @@ export class Opener {
     private readonly pure: Sdk["PureCrypto"];
     private readonly vaultKey: Uint8Array;
     private readonly client: PasswordManagerClient;
+    private readonly account: AccountKey;
     private isClosed = false;
 
-    constructor(sdk: Sdk, vaultKey: string, client: PasswordManagerClient) {
+    constructor(sdk: Sdk, vaultKey: string, client: PasswordManagerClient, account: AccountKey) {
         this.pure = sdk.PureCrypto;
         this.vaultKey = unb64(vaultKey);
         this.client = client;
+        this.account = account;
     }
 
     // Apps seal item whole (`data`), older apps each member. Fails if nothing is readable.
@@ -61,7 +64,7 @@ export class Opener {
 
     text = (sealed: string) => this.readable(sealed, this.vaultKey) as Text;
 
-    protect = (text: string, password: string) => protect(this.pure, text, password);
+    seal = (content: string, passkeys: readonly Passkey[]) => seal(this.pure, this.account, passkeys, content);
 
     // For long work: throws once keys gone.
     check(): void {

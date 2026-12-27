@@ -5,6 +5,7 @@ import * as keys from "./keys.ts";
 import * as passkey from "./passkey.ts";
 import { load } from "./sdk.ts";
 import * as accountKey from "./lib/accountKey.ts";
+import * as backup from "./lib/backup.ts";
 import { unb64, type Bytes } from "./lib/bytes.ts";
 import { Opener } from "./vault/open.ts";
 
@@ -73,7 +74,7 @@ async function enter({ prf, id, answer }: passkey.Touched): Promise<void> {
     const option = token.UserDecryptionOptions.WebAuthnPrfOption;
     const account = accountKey.open(prf, option.WrappedAccountKey);
     const vaultKey = await keys.unwrap(s, option, prf);
-    const opener = held?.opener ?? new Opener(s, vaultKey, await keys.unlock(s, user, vaultKey, token.AccountKeys));
+    const opener = held?.opener ?? new Opener(s, vaultKey, await keys.unlock(s, user, vaultKey, token.AccountKeys), account);
     held = { user, vaultKey, account, opener, passkey: id, touched: Date.now() };
     api.begin(token, () => signOut("Your session has ended"));
     if (!state.user) become({ user });
@@ -141,6 +142,22 @@ export async function removePasskey(id: string): Promise<void> {
     await write("DELETE", `api/webauthn/${id}`);
     // may be the one that signed in: next prompt takes any
     if (held) held.passkey = undefined;
+}
+
+// Of a backup. Signed in, any passkey of its account will do, also one added later.
+export async function passwordOf(contents: string): Promise<string> {
+    const file = backup.read(contents);
+    const { PureCrypto } = await loadSdk();
+    if (held) {
+        await recently();
+        const password = await backup.passwordByAccount(PureCrypto, file, mine().account);
+        if (password) return password;
+    }
+    // Only one that file lists. Server has no part in it, and may have lost its data.
+    const { prf, id } = await passkey.touch(passkey.unchecked(), backup.passkeysOf(file));
+    const password = await backup.passwordByPasskey(PureCrypto, file, prf, id);
+    if (!password) throw new Error("Damaged backup");
+    return password;
 }
 
 // Lets device in by sealing vault key to it, or turns it away.

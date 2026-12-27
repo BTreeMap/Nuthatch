@@ -37,7 +37,7 @@ interface CreateOptions extends Omit<PublicKeyCredentialCreationOptions, "challe
 export interface TouchOptions {
     challenge: string;
     rpId: string;
-    timeout: number;
+    timeout?: number;
     userVerification: UserVerificationRequirement;
 }
 
@@ -79,6 +79,9 @@ export async function create(options: CreateOptions) {
 
 // As in apps: one passkey opens vault everywhere.
 const SALT = "passwordless-login";
+
+// Without server: nobody checks answer, only secret counts.
+export const unchecked = (): TouchOptions => ({ challenge: b64url(crypto.getRandomValues(new Uint8Array(32))), rpId: location.hostname, userVerification: "required" });
 
 // By one of `ids`, or by any.
 export async function touch(options: TouchOptions, ids: readonly Bytes[] = []): Promise<Touched> {
