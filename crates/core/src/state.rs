@@ -29,6 +29,47 @@ pub struct Device {
     pub info: Vec<u8>,
 }
 
+pub enum Session {
+    Live { device: Device },
+    Ended { secret: Vec<u8> },
+}
+
+impl Session {
+    /// While it is signed in.
+    pub fn device(&self) -> (d: Option<&Device>)
+        ensures
+            match d {
+                Some(d) => self@ is Live && d@ == self@->device,
+                None => self@ is Ended,
+            },
+    {
+        match self {
+            Session::Live { device } => Some(device),
+            Session::Ended { .. } => None,
+        }
+    }
+
+    pub fn secret(&self) -> (secret: &Vec<u8>)
+        ensures
+            secret@ == self@.secret(),
+    {
+        match self {
+            Session::Live { device } => &device.secret,
+            Session::Ended { secret } => secret,
+        }
+    }
+
+    fn end(self) -> (s: Session)
+        ensures
+            s@ == self@.ended(),
+    {
+        match self {
+            Session::Live { device } => Session::Ended { secret: device.secret },
+            Session::Ended { .. } => self,
+        }
+    }
+}
+
 pub struct Ask {
     pub dev: u128,
     pub code: Vec<u8>,
@@ -43,7 +84,7 @@ pub struct User {
     pub profile: Vec<u8>,
     pub keys: Vec<u8>,
     pub passkeys: Table<Passkey>,
-    pub devices: Table<Device>,
+    pub devices: Table<Session>,
     pub items: Table<Item>,
     pub asks: Table<Ask>,
     /// what `items` cost
@@ -166,6 +207,17 @@ impl View for Device {
 
     open spec fn view(&self) -> model::Device {
         model::Device { secret: self.secret@, info: self.info@ }
+    }
+}
+
+impl View for Session {
+    type V = model::Session;
+
+    open spec fn view(&self) -> model::Session {
+        match *self {
+            Session::Live { device } => model::Session::Live { device: device@ },
+            Session::Ended { secret } => model::Session::Ended { secret: secret@ },
+        }
     }
 }
 
@@ -320,7 +372,10 @@ impl User {
             b == model::live(self@, *c, now),
     {
         c.epoch == self.epoch && now < c.exp && match c.client {
-            Client::App { dev } => self.devices.has(dev),
+            Client::App { dev } => match self.devices.get(dev) {
+                Some(session) => session.device().is_some(),
+                None => false,
+            },
             Client::Page { .. } => true,
         }
     }
@@ -422,13 +477,17 @@ impl User {
         ensures
             u@ == model::ended(self@),
     {
+        let end = |s: Session| -> (r: Session)
+            ensures
+                r@ == s@.ended(),
+            { s.end() };
         let u = User {
             epoch: if self.epoch < LIMIT { self.epoch + 1 } else { self.epoch },
-            devices: Table::new(),
+            devices: self.devices.map(end),
             asks: Table::new(),
             ..self
         };
-        assert(views(u.devices@) =~= Map::empty());
+        assert(views(u.devices@) =~= model::ended(self@).devices);
         assert(views(u.asks@) =~= Map::empty());
         u
     }
@@ -743,7 +802,7 @@ impl User {
                     Some(u)
                 },
                 Delta::Login { dev, device, cred, used } => {
-                    u.devices = u.devices.insert(dev, device);
+                    u.devices = u.devices.insert(dev, Session::Live { device });
                     let (keys, key) = u.passkeys.remove(cred);
                     u.passkeys = match key {
                         Some(key) => keys.insert(cred, Passkey { used, ..key }),
@@ -760,12 +819,16 @@ impl User {
                     Some(u)
                 },
                 Delta::Enter { dev, device, rq } => {
-                    u.devices = u.devices.insert(dev, device);
+                    u.devices = u.devices.insert(dev, Session::Live { device });
                     u.asks = u.asks.remove(rq).0;
                     Some(u)
                 },
                 Delta::DropDevice { dev } => {
-                    u.devices = u.devices.remove(dev).0;
+                    let (devices, session) = u.devices.remove(dev);
+                    u.devices = match session {
+                        Some(session) => devices.insert(dev, session.end()),
+                        None => devices,
+                    };
                     Some(u)
                 },
                 Delta::AddPasskey { cred, passkey } => {
@@ -901,7 +964,11 @@ impl State {
                 )
             },
             Req::Refresh { dev, secret, .. } => match u.devices.get(dev) {
-                Some(d) if d.secret == secret => (Vec::new(), grant(uid, u, now, Client::App { dev })),
+                Some(session) if *session.secret() == secret => if session.device().is_some() {
+                    (Vec::new(), grant(uid, u, now, Client::App { dev }))
+                } else {
+                    (Vec::new(), Resp::Ended)
+                },
                 _ => (Vec::new(), Resp::Denied),
             },
             Req::Knock { rq, dev, code, info, .. } => if u.asks.has(rq) || !u.room(now) {

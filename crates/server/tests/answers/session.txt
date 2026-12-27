@@ -70,12 +70,12 @@ true
 }
 
 > nobody GET /api/sync
-401
-refused: You are signed out. Sign in again.
+503
+refused: The server does not recognize this session. Try again later.
 
 > nobody GET /api/nothing/here
-401
-refused: You are signed out. Sign in again.
+503
+refused: The server does not recognize this session. Try again later.
 
 > nobody GET /a/b/c/d/e/f/g
 404
@@ -110,8 +110,8 @@ refused: Not found. Sync and try again.
 refused: This server does not support this sign-in method.
 
 > nobody POST /identity/connect/token grant_type=refresh_token&refresh_token=x
-401
-refused: You are signed out. Sign in again.
+503
+refused: The server does not recognize this session. Try again later.
 
 > desktop OPTIONS /api/sync
 204
@@ -1073,6 +1073,25 @@ refused: Not found. Sync and try again.
 heard by phone: [1,{},null,"ReceiveMessage",[{"ContextId":null,"Payload":{"Date":"a date","UserId":"id-1"},"Type":11,"UserId":"id-1"}]]
 heard by phone: the end
 
+> browser GET /api/devices/00000000-0000-4000-8000-000000000002
+404
+refused: Not found. Sync and try again.
+
+> phone GET /api/accounts/revision-date
+503
+refused: The server does not recognize this session. Try again later.
+
+> phone POST /identity/connect/token grant_type=refresh_token&refresh_token=my-refresh-token
+400
+{
+  "error": "invalid_grant"
+  "errorModel": {"message":"You are signed out. Sign in again.","object":"error"}
+  "error_description": "You are signed out. Sign in again."
+  "message": "You are signed out. Sign in again."
+  "object": "error"
+  "validationErrors": {"":["You are signed out. Sign in again."]}
+}
+
 # Export codes, passkeys, the end.
 
 > browser POST /api/accounts/request-otp
@@ -1213,7 +1232,7 @@ heard by browser, desktop: [1,{},null,"ReceiveMessage",[{"ContextId":null,"Paylo
 }
 
 > desktop DELETE /api/webauthn/id-1
-403
+400
 access-control-allow-credentials: true
 access-control-allow-origin: bw-desktop-file://bundle
 refused: You can do this only on the account page, within two minutes of using your passkey.
@@ -1277,7 +1296,7 @@ refused: You can do this only on the account page, within two minutes of using y
 }
 
 > browser DELETE /api/webauthn/id-10
-403
+400
 refused: You can do this only on the account page, within two minutes of using your passkey.
 
 > page DELETE /api/webauthn/id-10

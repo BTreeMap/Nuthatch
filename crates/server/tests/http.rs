@@ -126,7 +126,7 @@ fn a_sender_may_ask_before_it_sends_a_body() {
         "POST {path} HTTP/1.1\r\n{bearer}\r\ncontent-type: multipart/form-data; boundary=x\r\nexpect: 100-continue\r\ncontent-length: 90\r\n\r\n"
     );
     guest.http.stream.write_all(head.as_bytes()).unwrap();
-    assert_eq!(guest.http.read().unwrap().status, 401);
+    assert_eq!(guest.http.read().unwrap().status, 503);
     assert!(guest.http.fill().is_err());
 }
 

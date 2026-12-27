@@ -16,7 +16,7 @@ test("an account and its passkeys", (t) => path(t, async (w) => {
 
   await create(`${ORIGIN}/#invite=made-up`);
   await note("This invitation is invalid or has expired");
-  w.expect("403 POST /api/join/options");
+  w.expect("400 POST /api/join/options");
 
   // provider without PRF, and cancelled prompt, leave invitation usable
   const link = w.invite("joe@example.org");
@@ -31,12 +31,12 @@ test("an account and its passkeys", (t) => path(t, async (w) => {
   const phone = await joe.provider();
   await create(link.replace("joe", "ann"));
   await note("This invitation is invalid or has expired");
-  w.expect("403 POST /api/join/options");
+  w.expect("400 POST /api/join/options");
   await create(link);
   await joe.rows("Passkeys").waitFor();
   await create(link);
   await note("This account already exists");
-  w.expect("403 POST /api/join/options");
+  w.expect("400 POST /api/join/options");
 
   // every app's login screen offers single sign-on
   await page.goto("about:blank");

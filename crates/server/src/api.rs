@@ -108,7 +108,7 @@ fn socket(app: &mut App, r: &Request, rest: &[&str]) -> Answer<Seat> {
 }
 
 /// Refuses with nothing written.
-fn json(re: &mut Reply, f: impl FnOnce(&mut Vec<u8>) -> Answer) -> Answer {
+pub fn json(re: &mut Reply, f: impl FnOnce(&mut Vec<u8>) -> Answer) -> Answer {
     let start = re.out.len();
     let mut result = Ok(());
     re.json(|out| result = f(out));
@@ -120,7 +120,7 @@ fn json(re: &mut Reply, f: impl FnOnce(&mut Vec<u8>) -> Answer) -> Answer {
 
 fn identity(app: &mut App, r: &Request, rest: &[&str], re: &mut Reply) -> Answer {
     match (r.method, rest) {
-        (Method::Post, ["connect", "token"]) => json(re, |out| account::token(app, r.body, out)),
+        (Method::Post, ["connect", "token"]) => account::token(app, r.body, re),
         (Method::Get, ["accounts", "webauthn", "assertion-options"]) => {
             re.json(|out| account::assertion_options(app, out));
             Ok(())

@@ -1415,14 +1415,14 @@ fn put_passkeys(out: &mut Vec<u8>, log: &mut Ghost<Seq<model::Delta>>, u: &User,
 fn put_devices(out: &mut Vec<u8>, log: &mut Ghost<Seq<model::Delta>>, u: &User, Ghost(base): Ghost<model::User>)
     requires
         makes(old(out)@, old(log)@, base),
-        base.devices == Map::<u128, model::Device>::empty(),
+        base.devices == Map::<u128, model::Session>::empty(),
         base.asks == Map::<u128, model::Ask>::empty(),
     ensures
         makes(final(out)@, final(log)@, model::User { devices: u@.devices, ..base }),
 {
     let list = u.devices.pairs();
     let ghost want = u@.devices;
-    let ghost mut done: Map<u128, model::Device> = Map::empty();
+    let ghost mut done: Map<u128, model::Session> = Map::empty();
     assert(model::User { devices: done, ..base } == base);
     let mut i = 0;
     while i < list.len()
@@ -1437,16 +1437,25 @@ fn put_devices(out: &mut Vec<u8>, log: &mut Ghost<Seq<model::Delta>>, u: &User, 
             forall|j: int| 0 <= j < i ==> done.contains_key((#[trigger] list@[j]).0),
         decreases list.len() - i,
     {
-        let (dev, d) = list[i];
+        let (dev, session) = list[i];
         assert(u.devices@.contains_key(list@[i as int].0));
-        let device = Device { secret: d.secret.clone(), info: d.info.clone() };
-        let d = Delta::Enter { dev, device, rq: 0 };
+        let info = match session.device() {
+            Some(device) => device.info.clone(),
+            None => Vec::new(),
+        };
+        // ended one signs in and out: every release reads that
+        let d = Delta::Enter { dev, device: Device { secret: session.secret().clone(), info }, rq: 0 };
         note(out, log, &d);
         proof {
-            assert(device@ == want[dev]);
             assert(base.asks.remove(0) =~= base.asks);
-            done = done.insert(dev, want[dev]);
+            done = done.insert(dev, model::Session::Live { device: d->Enter_device@ });
         }
+        if session.device().is_none() {
+            let d = Delta::DropDevice { dev };
+            note(out, log, &d);
+            proof { done = done.insert(dev, want[dev]); }
+        }
+        assert(done[dev] == want[dev]);
         i += 1;
     }
     assert(done =~= want);

@@ -42,6 +42,19 @@ pub fn all<V, F: Fn(u128, &V) -> bool>(m: &HashMap<u128, V>, f: F, Ghost(p): Gho
 }
 
 #[verifier::external_body]
+pub fn map<V, F: Fn(V) -> V>(m: HashMap<u128, V>, f: F) -> (out: HashMap<u128, V>)
+    requires
+        hash_map_inv(&m),
+        forall|v: V| #[trigger] f.requires((v,)),
+    ensures
+        hash_map_inv(&out),
+        out@.dom() == m@.dom(),
+        forall|k: u128| #[trigger] out@.contains_key(k) ==> f.ensures((m@[k],), out@[k]),
+{
+    m.into_iter().map(|(k, v)| (k, f(v))).collect()
+}
+
+#[verifier::external_body]
 pub fn retain<V, F: Fn(&V) -> bool>(mut m: HashMap<u128, V>, f: F, Ghost(p): Ghost<spec_fn(V) -> bool>) -> (out: HashMap<
     u128,
     V,
@@ -117,6 +130,12 @@ mod tests {
         assert!(all(&map(0), |_, _| false, Ghost::assume_new()));
         assert!(all(&map(9), |k, v| k == v * 7, Ghost::assume_new()));
         assert!(!all(&map(9), |_, v| *v != 5, Ghost::assume_new()));
+    }
+
+    #[test]
+    fn map_changes_each() {
+        let new: BTreeMap<u128, u128> = super::map(map(3), |v| v + 1).into_iter().collect();
+        assert_eq!(new, BTreeMap::from([(0, 1), (7, 2), (14, 3)]));
     }
 
     #[test]

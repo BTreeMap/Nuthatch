@@ -66,19 +66,27 @@ async function start() {
   const spki = new X509Certificate(cert).publicKey.export({ type: "spki", format: "der" });
   const pin = createHash("sha256").update(spki).digest("base64");
 
-  const database = `nuthatch_e2e_${process.pid}_${Date.now()}`;
   const url = (name) => process.env.DATABASE_URL.replace(/[^/]+$/, name);
   const sql = (text) => execFileSync("psql", [url("postgres"), "-qc", text]);
-  sql(`CREATE DATABASE ${database}`);
+  const databases = [];
+  /** Empty, or copy of first one, which no server may use then. */
+  const database = (copy) => {
+    const name = `nuthatch_e2e_${process.pid}_${Date.now()}`;
+    sql(`CREATE DATABASE ${name}${copy ? ` TEMPLATE ${databases[0]}` : ""}`);
+    databases.push(name);
+    return url(name);
+  };
   const env = {
     NUTHATCH_ORIGIN: ORIGIN,
     NUTHATCH_SERVER_SECRET: "a secret for tests only, 32 characters or more",
-    DATABASE_URL: url(database),
+    DATABASE_URL: database(),
     // takes free port itself, says which
     NUTHATCH_LISTEN: "127.0.0.1:0",
   };
   let child, port;
-  const boot = async () => {
+  /** `changes`: to its settings, from now on. */
+  const boot = async (changes) => {
+    Object.assign(env, changes);
     child = spawn(binary, ["serve"], { env, stdio: ["ignore", "inherit", "pipe"] });
     let said = "";
     port = await new Promise((done, fail) => {
@@ -202,7 +210,7 @@ async function start() {
   }
 
   return {
-    journal, refused, icons, contexts, file, boot, kill, browser, desktop,
+    journal, refused, icons, contexts, file, database, boot, kill, browser, desktop,
     lose: (begin) => (lost = begin),
     invite: (email) => execFileSync(binary, ["invite", email], { env }).toString().trim(),
     /** Refusals that must have come: taken off list. */
@@ -218,7 +226,7 @@ async function start() {
       }
       for (const c of contexts) await c.close().catch(() => {});
       child.kill("SIGKILL");
-      sql(`DROP DATABASE ${database} WITH (FORCE)`);
+      for (const name of databases) sql(`DROP DATABASE ${name} WITH (FORCE)`);
       proxy.close();
       others.close();
       rmSync(work, { recursive: true, force: true });
@@ -350,6 +358,24 @@ class Browser {
     await this.open("");
   }
 
+  /** Computer sleeps for two hours: extension's worker is gone, with its socket, and its token is old. */
+  async sleeps() {
+    await this.open("");
+    const cdp = await this.page.context().newCDPSession(this.page);
+    await cdp.send("ServiceWorker.enable");
+    await this.page.evaluate(async () => {
+      const all = await chrome.storage.session.get(null);
+      const name = Object.keys(all).find((key) => key.endsWith("_token_accessToken"));
+      const [head, about, tag] = JSON.parse(all[name].value).split(".");
+      // only extension reads this part, server never does
+      const old = JSON.stringify({ ...JSON.parse(atob(about)), exp: Date.now() / 1000 - 3600 });
+      const value = JSON.stringify([head, btoa(old).replace(/=+$/, ""), tag].join("."));
+      await chrome.storage.session.set({ [name]: { ...all[name], value } });
+    });
+    await this.page.goto("about:blank");
+    await cdp.send("ServiceWorker.stopAllWorkers");
+  }
+
   /** On account screen, from other window. */
   async leave(...names) {
     await this.page.goto("about:blank");
@@ -383,16 +409,21 @@ class Browser {
     await this.reads("self-hosted");
   }
 
-  /** Ends once extension has asked for news, 3 s later: person has changed nothing before that. */
-  async signIn() {
+  /** Ends once server has answered something so. */
+  async hears(answer, work) {
     const before = this.journal.length;
-    await this.press("Log in with passkey");
-    await this.page.waitForURL(/#\/tabs\/vault/);
-    for (const end = Date.now() + 20_000; !this.journal.slice(before).some((l) => l.includes("/revision-date")); ) {
-      assert.ok(Date.now() < end, "the extension does not ask for news");
+    await work();
+    for (const end = Date.now() + 20_000; !this.journal.slice(before).some((line) => line.includes(answer)); ) {
+      assert.ok(Date.now() < end, `no ${answer}`);
       await this.page.waitForTimeout(100);
     }
   }
+
+  /** Extension asks for news 3 s later: person has changed nothing before that. */
+  signIn = () => this.hears("/revision-date", async () => {
+    await this.press("Log in with passkey");
+    await this.page.waitForURL(/#\/tabs\/vault/);
+  });
 
   dialog = () => this.page.locator(".cdk-overlay-container");
   answer = (name) => this.dialog().getByRole("button", exact(name)).last().click();

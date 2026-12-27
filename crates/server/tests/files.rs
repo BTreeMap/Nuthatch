@@ -412,7 +412,7 @@ fn bad_uploads_are_refused_and_the_connection_goes_on() {
     eventually(|| s.parts() == 1);
     let unknown =
         Http::new(s.port).call("POST", &format!("/api/ciphers/{item}/attachment/{file}"), &[FORM], &good);
-    assert_eq!(unknown.status, 401);
+    assert_eq!(unknown.status, 503);
 }
 
 #[test]

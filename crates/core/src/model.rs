@@ -41,6 +41,26 @@ pub struct Device {
     pub info: Seq<u8>,
 }
 
+/// Newest sign-in of a device. Ended one is kept: without it nobody can tell removed device from forgotten one.
+#[allow(inconsistent_fields)]
+pub enum Session {
+    Live { device: Device },
+    Ended { secret: Seq<u8> },
+}
+
+impl Session {
+    pub open spec fn secret(self) -> Seq<u8> {
+        match self {
+            Session::Live { device } => device.secret,
+            Session::Ended { secret } => secret,
+        }
+    }
+
+    pub open spec fn ended(self) -> Session {
+        Session::Ended { secret: self.secret() }
+    }
+}
+
 /// Device asks to be let in.
 pub struct Ask {
     pub dev: u128,
@@ -58,7 +78,7 @@ pub struct User {
     pub profile: Seq<u8>,
     pub keys: Seq<u8>,
     pub passkeys: Map<u128, Passkey>,
-    pub devices: Map<u128, Device>,
+    pub devices: Map<u128, Session>,
     pub items: Map<u128, Item>,
     pub asks: Map<u128, Ask>,
 }
@@ -117,6 +137,8 @@ pub enum Op {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Resp {
     Denied,
+    /// This very session was ended, and that is on record. App deletes its vault on it.
+    Ended,
     Conflict,
     Done,
     Token(Claims),
@@ -156,7 +178,7 @@ pub enum Change {
 
 pub open spec fn live(u: User, c: Claims, now: u64) -> bool {
     c.epoch == u.epoch && now < c.exp && match c.client {
-        Client::App { dev } => u.devices.contains_key(dev),
+        Client::App { dev } => u.devices.contains_key(dev) && u.devices[dev] is Live,
         Client::Page { .. } => true,
     }
 }
@@ -314,11 +336,13 @@ pub open spec fn decide(u: Option<User>, r: Req, now: u64) -> (Change, Resp) {
                             grant(by.uid, u, now, Client::App { dev }),
                         )
                     },
-                    Req::Refresh { uid, dev, secret } => if u.devices.contains_key(dev) && u.devices[dev].secret
-                        == secret {
+                    Req::Refresh { uid, dev, secret } => if !u.devices.contains_key(dev) || u.devices[dev].secret()
+                        != secret {
+                        deny
+                    } else if u.devices[dev] is Live {
                         (Change::Keep, grant(uid, u, now, Client::App { dev }))
                     } else {
-                        deny
+                        (Change::Keep, Resp::Ended)
                     },
                     Req::Knock { rq, dev, code, info, .. } => if u.asks.contains_key(rq) || !room(u.asks, now) {
                         deny
@@ -380,7 +404,7 @@ pub open spec fn alter(u: Option<User>, d: Delta) -> Option<User> {
             Delta::Cut { rev, id } => Some(User { rev, items: u.items.remove(id), ..u }),
             Delta::Login { dev, device, cred, used } => Some(
                 User {
-                    devices: u.devices.insert(dev, device),
+                    devices: u.devices.insert(dev, Session::Live { device }),
                     passkeys: if u.passkeys.contains_key(cred) {
                         u.passkeys.insert(cred, Passkey { used, ..u.passkeys[cred] })
                     } else {
@@ -395,9 +419,13 @@ pub open spec fn alter(u: Option<User>, d: Delta) -> Option<User> {
                 Some(u)
             },
             Delta::Enter { dev, device, rq } => Some(
-                User { devices: u.devices.insert(dev, device), asks: u.asks.remove(rq), ..u },
+                User { devices: u.devices.insert(dev, Session::Live { device }), asks: u.asks.remove(rq), ..u },
             ),
-            Delta::DropDevice { dev } => Some(User { devices: u.devices.remove(dev), ..u }),
+            Delta::DropDevice { dev } => if u.devices.contains_key(dev) {
+                Some(User { devices: u.devices.insert(dev, u.devices[dev].ended()), ..u })
+            } else {
+                Some(u)
+            },
             Delta::AddPasskey { cred, passkey } => Some(User { passkeys: u.passkeys.insert(cred, passkey), ..u }),
             Delta::RemovePasskey { cred } => Some(User { passkeys: u.passkeys.remove(cred), ..u }),
             Delta::DropPasskey { cred } => Some(ended(User { passkeys: u.passkeys.remove(cred), ..u })),
@@ -423,7 +451,7 @@ pub open spec fn alter(u: Option<User>, d: Delta) -> Option<User> {
 pub open spec fn ended(u: User) -> User {
     User {
         epoch: if u.epoch < LIMIT { (u.epoch + 1) as u64 } else { u.epoch },
-        devices: Map::empty(),
+        devices: u.devices.map_values(|s: Session| s.ended()),
         asks: Map::empty(),
         ..u
     }

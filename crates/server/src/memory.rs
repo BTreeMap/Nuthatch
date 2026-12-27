@@ -65,8 +65,8 @@ pub fn size(u: &User) -> usize {
     for (_, p) in u.passkeys.pairs() {
         all += cost(p.public.len() + p.info.len() + p.wrapped.len());
     }
-    for (_, d) in u.devices.pairs() {
-        all += cost(d.secret.len() + d.info.len());
+    for (_, session) in u.devices.pairs() {
+        all += cost(session.secret().len() + session.device().map_or(0, |d| d.info.len()));
     }
     for (_, a) in u.asks.pairs() {
         all += cost(a.code.len() + a.info.len() + a.key.as_ref().map_or(0, Vec::len));

@@ -1,4 +1,4 @@
-// Desktop app: approved on account page, in step with extension, signed out from afar.
+// Desktop app: approved on account page, in step with extension, signed out from afar, and not by loss of data.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { test } from "node:test";
@@ -70,5 +70,17 @@ test("the desktop app", (t) => path(t, async (w) => {
   await gone;
   desk = await app();
   await signIn();
+  await desk.getByText("Wifi", { exact: true }).first().waitFor();
+
+  // nobody signed it out, server only lost its data: vault stays
+  await joe.page.goto("about:blank");
+  await w.kill();
+  await w.boot({ DATABASE_URL: w.database() });
+  await press(/^(New|Add)$/);
+  await desk.locator(".cdk-overlay-container").getByText("Folder", { exact: true }).click();
+  await desk.getByLabel(/Folder name/i).fill("Home");
+  await joe.hears("503 POST /api/folders", () => desk.getByRole("button", { name: "Save", exact: true }).last().click());
+  w.expect("503");
+  await press("Cancel");
   await desk.getByText("Wifi", { exact: true }).first().waitFor();
 }));
