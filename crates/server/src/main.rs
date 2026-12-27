@@ -27,12 +27,20 @@ use webauthn::Site;
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// Version of this commit, `0.1.0-20261226-1a2b3c4`, set by CI. Without it, number alone.
+const VERSION: &str = match option_env!("BUILD_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 const USAGE: &str = "\
 Commands
   nuthatch serve
       Runs the server.
   nuthatch invite EMAIL [DAYS]
       Prints a link that creates an account for this email address. It works for 7 days unless you give another number.
+  nuthatch --version
+      Prints the version.
 
 Required variables
   DATABASE_URL             A PostgreSQL 18 or later, such as postgres://user:password@host:5432/database.
@@ -59,6 +67,10 @@ fn main() -> Result<()> {
         ["invite", email] => invite(email, 7),
         ["invite", email, days] => {
             invite(email, days.parse().context("the number of days must be a number")?)
+        }
+        ["--version"] => {
+            println!("nuthatch {VERSION}");
+            Ok(())
         }
         _ => {
             println!("{USAGE}");
@@ -173,11 +185,6 @@ fn serve() -> Result<()> {
     let mut app = app::App::new(secret.as_bytes(), site, memory::Limits::of(limit));
     app.icons = icons;
     app.phones = push.map(phone::Phones::start).transpose()?;
-    eprintln!(
-        "nuthatch {} serving {} on {listen}, accounts: {}",
-        env!("CARGO_PKG_VERSION"),
-        app.site.origin,
-        store.accounts
-    );
+    eprintln!("nuthatch {VERSION} serving {} on {listen}, accounts: {}", app.site.origin, store.accounts);
     net::Loop::new(app, database, store, listener)?.run()
 }
