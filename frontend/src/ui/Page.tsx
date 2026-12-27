@@ -1,8 +1,6 @@
 import type { ReactNode } from "react";
 import { ChevronLeft, LogOut } from "lucide-react";
-import { CopyItem } from "#kit/Copy.tsx";
-import { Menu, MenuItem } from "#kit/Menu.tsx";
-import { Avatar } from "#kit/Tile.tsx";
+import { Avatar, CopyMenuItem, Menu, MenuItem } from "noiseless";
 import { goUp } from "../route.ts";
 import { signOut } from "../session.ts";
 import { useUser } from "./useSession.ts";
@@ -31,7 +29,7 @@ export function Page({ up, children }: { up?: string; children: ReactNode }) {
                         </div>
                     }
                 >
-                    <CopyItem text={email}>Copy email</CopyItem>
+                    <CopyMenuItem text={email}>Copy email</CopyMenuItem>
                     <MenuItem icon={LogOut} onSelect={() => signOut()}>
                         Sign out
                     </MenuItem>

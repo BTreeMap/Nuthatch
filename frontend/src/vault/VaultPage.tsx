@@ -1,11 +1,7 @@
 import { memo, useMemo, useState } from "react";
 import { Search } from "lucide-react";
-import { Empty } from "#kit/Animal.tsx";
-import { CopyIcon } from "#kit/Copy.tsx";
-import { Unread } from "#kit/Unread.tsx";
-import { Unroll } from "#kit/Unroll.tsx";
-import { useAnswer } from "#kit/useAnswer.ts";
-import { nuthatch } from "../face.tsx";
+import { CopyIconButton, Empty, Unread, Unroll, useAnswer } from "noiseless";
+import { nuthatch } from "../emblem.tsx";
 import { keepTyped, typed } from "../route.ts";
 import { Long } from "../ui/Long.tsx";
 import { Page } from "../ui/Page.tsx";
@@ -49,7 +45,7 @@ export function VaultPage() {
                 <section className="group">
                     {first && first.length > 0 && <h2>All items</h2>}
                     <Unroll ready={found !== undefined}>
-                        {found?.length === 0 && <Empty face={nuthatch}>{isSearching ? "Nothing found" : "Your vault is empty"}</Empty>}
+                        {found?.length === 0 && <Empty emblem={nuthatch}>{isSearching ? "Nothing found" : "Your vault is empty"}</Empty>}
                         {found && <Rows entries={found} />}
                     </Unroll>
                 </section>
@@ -59,7 +55,7 @@ export function VaultPage() {
 }
 
 const Lost = ({ answer }: { answer: { error: string; busy: boolean } }) => (
-    <Unread face={nuthatch} busy={answer.busy}>
+    <Unread emblem={nuthatch} busy={answer.busy}>
         {answer.error}
     </Unread>
 );
@@ -77,7 +73,7 @@ const Row = memo(function Row({ entry }: { entry: Entry }) {
             </a>
             {hasPassword && (
                 <span className="ends">
-                    <CopyIcon text={() => passwordOf(entry)} label={`Copy password for ${name}`} />
+                    <CopyIconButton text={() => passwordOf(entry)} label={`Copy password for ${name}`} />
                 </span>
             )}
         </li>

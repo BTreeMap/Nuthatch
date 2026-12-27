@@ -1,10 +1,6 @@
 import { useEffect } from "react";
 import { ChevronRight, Download, LockKeyholeOpen } from "lucide-react";
-import { changed, retry } from "#kit/answers.ts";
-import { Button } from "#kit/Button.tsx";
-import { Slip } from "#kit/Copy.tsx";
-import { Tile } from "#kit/Tile.tsx";
-import { useAnswer } from "#kit/useAnswer.ts";
+import { answers, Button, Slip, Tile, useAnswer } from "noiseless";
 import { CODE } from "../sources.ts";
 import { Backup } from "./Backup.tsx";
 import { Devices } from "./Devices.tsx";
@@ -47,7 +43,7 @@ function ExportCode() {
     const answer = useAnswer(CODE);
     const failed = answer.tag === "failed";
     useEffect(() => {
-        const timer = setInterval(() => document.hidden || changed(CODE.key), 30_000);
+        const timer = setInterval(() => document.hidden || answers.changed(CODE.key), 30_000);
         return () => clearInterval(timer);
     }, []);
     return (
@@ -59,7 +55,7 @@ function ExportCode() {
             </span>
             {answer.value && <Slip text={answer.value} what="code" />}
             {failed && (
-                <Button busy={answer.busy} onClick={retry}>
+                <Button busy={answer.busy} onClick={answers.retry}>
                     Try again
                 </Button>
             )}

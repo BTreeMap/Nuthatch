@@ -1,4 +1,4 @@
-import { useAction as useKitAction } from "#kit/useAction.ts";
+import { useAction as useKitAction } from "noiseless";
 import { NoAnswer } from "../passkey.ts";
 import { explain } from "../session.ts";
 

@@ -1,5 +1,5 @@
 import { Box, BookUser, Car, CreditCard, IdCard, KeySquare, Landmark, StickyNote, type LucideIcon } from "lucide-react";
-import { Tile } from "#kit/Tile.tsx";
+import { Tile } from "noiseless";
 import type { Entry } from "./entries.ts";
 
 const ICONS: Record<number, LucideIcon> = { 2: StickyNote, 3: CreditCard, 4: IdCard, 5: KeySquare, 6: Landmark, 7: Car, 8: BookUser };

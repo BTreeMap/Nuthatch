@@ -1,17 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Fingerprint, KeyRound, Plus, Trash2 } from "lucide-react";
-import { again } from "#kit/answers.ts";
-import { Button, IconButton } from "#kit/Button.tsx";
-import { InPlace } from "#kit/InPlace.tsx";
-import { Note } from "#kit/Note.tsx";
-import { SIZE, tooLong } from "#kit/sizes.ts";
-import { Tile } from "#kit/Tile.tsx";
-import { Unread } from "#kit/Unread.tsx";
-import { Unroll } from "#kit/Unroll.tsx";
-import { useAnswer } from "#kit/useAnswer.ts";
-import { useConfirm } from "#kit/useConfirm.tsx";
-import { day } from "#kit/words.ts";
-import { nuthatch } from "../face.tsx";
+import { answers, Button, day, IconButton, InPlace, Note, SIZE, Tile, tooLong, Unread, Unroll, useAnswer, useConfirm } from "noiseless";
+import { nuthatch } from "../emblem.tsx";
 import { addPasskey, removePasskey } from "../session.ts";
 import { PASSKEYS, type Passkey } from "../sources.ts";
 import { useAction } from "./useAction.ts";
@@ -35,7 +25,7 @@ export function Passkeys() {
             </div>
             {adding && <Add onDone={() => setAdding(false)} />}
             {answer.tag === "failed" ? (
-                <Unread face={nuthatch} busy={answer.busy}>
+                <Unread emblem={nuthatch} busy={answer.busy}>
                     {answer.error}
                 </Unread>
             ) : (
@@ -47,7 +37,7 @@ export function Passkeys() {
                     </ul>
                 </Unroll>
             )}
-            {isOnly && !adding && <Note tone="warn">This is your only passkey. Add another.</Note>}
+            {isOnly && !adding && <Note kind="warn">This is your only passkey. Add another.</Note>}
         </section>
     );
 }
@@ -56,11 +46,11 @@ function Row({ passkey: { id, name, creationDate }, isOnly }: { passkey: Passkey
     const { busy, error, run } = useAction();
     const [question, confirm] = useConfirm();
     const remove = async () => {
-        const ask = { tile: <Tile id={id} icon={KeyRound} large />, title: `Remove ${name}?`, body: "This passkey will no longer unlock your vault.", action: "Remove", danger: true };
+        const ask = { mark: <Tile id={id} icon={KeyRound} large />, title: `Remove ${name}?`, body: "This passkey will no longer unlock your vault.", action: "Remove", danger: true };
         if (await confirm(ask))
             void run(async () => {
                 await removePasskey(id);
-                await again(PASSKEYS).catch(() => {});
+                await answers.again(PASSKEYS).catch(() => {});
             });
     };
     return (
@@ -94,7 +84,7 @@ function Add({ onDone }: { onDone: () => void }) {
             const problem = tooLong(name.trim(), SIZE.name);
             if (problem) throw new Error(problem);
             await addPasskey(name.trim(), () => setSecond(true));
-            await again(PASSKEYS).catch(() => {});
+            await answers.again(PASSKEYS).catch(() => {});
             onDone();
         });
     };

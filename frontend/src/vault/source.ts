@@ -1,4 +1,4 @@
-import { get, type Source } from "#kit/answers.ts";
+import { answers, type Source } from "noiseless";
 import { read } from "../api.ts";
 import { inSlices } from "../lib/slices.ts";
 import { opener } from "../session.ts";
@@ -24,7 +24,7 @@ export const REVISION: Source<number> = {
 };
 
 export async function current(keys: Opener): Promise<Held> {
-    const revision = await get(REVISION);
+    const revision = await answers.get(REVISION);
     const known = held.get(keys);
     if (known?.revision === revision) return known;
     const sealed = read<{ data: Sealed[] }>("api/ciphers").then(({ data }) => data.filter((each) => !each.deletedDate));

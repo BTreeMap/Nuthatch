@@ -1,14 +1,6 @@
 import { Download, File, Fingerprint } from "lucide-react";
-import { Empty } from "#kit/Animal.tsx";
-import { IconButton } from "#kit/Button.tsx";
-import { CopyButton } from "#kit/Copy.tsx";
-import { InPlace } from "#kit/InPlace.tsx";
-import { Tile } from "#kit/Tile.tsx";
-import { Unread } from "#kit/Unread.tsx";
-import { Unroll } from "#kit/Unroll.tsx";
-import { useAnswer } from "#kit/useAnswer.ts";
-import { day } from "#kit/words.ts";
-import { nuthatch } from "../face.tsx";
+import { CopyButton, day, Empty, IconButton, InPlace, Tile, Unread, Unroll, useAnswer } from "noiseless";
+import { nuthatch } from "../emblem.tsx";
 import { Page } from "../ui/Page.tsx";
 import { useAction } from "../ui/useAction.ts";
 import type { Entry } from "./entries.ts";
@@ -24,9 +16,9 @@ export function ItemPage({ id }: { id: string }) {
     return (
         <Page up="#vault">
             {item && <Shown key={id} entry={item} />}
-            {item === null && <Empty face={nuthatch}>This item does not exist</Empty>}
+            {item === null && <Empty emblem={nuthatch}>This item does not exist</Empty>}
             {answer.tag === "failed" && (
-                <Unread face={nuthatch} busy={answer.busy}>
+                <Unread emblem={nuthatch} busy={answer.busy}>
                     {answer.error}
                 </Unread>
             )}
@@ -59,7 +51,7 @@ function Shown({ entry }: { entry: Entry }) {
                     </div>
                 )}
             </section>
-            {error ? <Empty face={nuthatch}>Could not read this item</Empty> : <Unroll ready={item !== undefined}>{item && <Content entry={entry} item={item} />}</Unroll>}
+            {error ? <Empty emblem={nuthatch}>Could not read this item</Empty> : <Unroll ready={item !== undefined}>{item && <Content entry={entry} item={item} />}</Unroll>}
         </>
     );
 }

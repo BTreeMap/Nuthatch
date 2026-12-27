@@ -1,4 +1,4 @@
-import type { Source } from "#kit/answers.ts";
+import type { Source } from "noiseless";
 import { read } from "./api.ts";
 import { get } from "./session.ts";
 import { phrase } from "./lib/phrase.ts";

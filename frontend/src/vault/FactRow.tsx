@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
-import { IconButton } from "#kit/Button.tsx";
-import { CopyIcon } from "#kit/Copy.tsx";
+import { CopyIconButton, IconButton } from "noiseless";
 import { opener } from "../session.ts";
 import { siteOf } from "./entries.ts";
 import { UNREADABLE, type Fact } from "./item.ts";
@@ -30,7 +29,7 @@ export function FactRow({ fact: { label, text, kind } }: { fact: Fact }) {
             </div>
             <span className="ends">
                 {kind === "secret" && text && <IconButton label={hidden ? `Show ${label}` : `Hide ${label}`} icon={hidden ? Eye : EyeOff} onClick={() => setSeen(!seen)} />}
-                {text && <CopyIcon text={text} label={`Copy ${label}`} />}
+                {text && <CopyIconButton text={text} label={`Copy ${label}`} />}
             </span>
         </div>
     );
@@ -77,7 +76,7 @@ function CodeRow({ label, secret }: { label: string; secret: string }) {
                 </dd>
             </div>
             <span className="ends">
-                <CopyIcon text={async () => opener().code(secret, Date.now()).code} label={`Copy ${label}`} />
+                <CopyIconButton text={async () => opener().code(secret, Date.now()).code} label={`Copy ${label}`} />
             </span>
         </div>
     );

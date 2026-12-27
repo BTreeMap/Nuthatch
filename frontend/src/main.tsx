@@ -1,6 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import "#kit/kit.css";
+import "noiseless/kit.css";
 import "./index.css";
 import { App } from "./App.tsx";
 import { loadSdk } from "./session.ts";
