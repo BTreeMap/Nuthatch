@@ -1,5 +1,5 @@
 import type * as Bitwarden from "@bitwarden/sdk-internal";
-import { b64, unb64 } from "./lib/bytes.ts";
+import { b64, expand, unb64, type Bytes } from "./lib/bytes.ts";
 
 // All that SDK does for page. Argument, so tests load it from disk.
 export type Sdk = typeof Bitwarden;
@@ -13,22 +13,24 @@ export interface AccountKeys {
 export interface PrfOption {
     EncryptedPrivateKey: string;
     EncryptedUserKey: string;
-    CredentialId: string;
 }
 
+// As apps get it from passkey.
+const stretch = async (prf: Bytes) => new Uint8Array([...(await expand(prf, "enc")), ...(await expand(prf, "mac"))]);
+
 // Key rotation then needs no passkey.
-export function wrapFor({ PureCrypto, PublicKeyEncryptionAlgorithm, UnsignedSharedKeyNamespace }: Sdk, passkeyKey: Uint8Array, vaultKey: string) {
+export async function wrapFor({ PureCrypto, PublicKeyEncryptionAlgorithm, UnsignedSharedKeyNamespace }: Sdk, prf: Bytes, vaultKey: string) {
     const secret = PureCrypto.make_public_key_encryption_private_key(PublicKeyEncryptionAlgorithm.RsaOaepSha1);
     const open = PureCrypto.derive_public_key_encryption_public_key(secret);
     return {
         encryptedUserKey: PureCrypto.encapsulate_key_unsigned(vaultKey, b64(open), UnsignedSharedKeyNamespace.PasskeyPrf),
         encryptedPublicKey: PureCrypto.wrap_public_key_encryption_public_key(open, unb64(vaultKey)),
-        encryptedPrivateKey: PureCrypto.wrap_public_key_encryption_private_key(secret, passkeyKey),
+        encryptedPrivateKey: PureCrypto.wrap_public_key_encryption_private_key(secret, await stretch(prf)),
     };
 }
 
-export function unwrap({ PureCrypto, UnsignedSharedKeyNamespace }: Sdk, option: PrfOption, passkeyKey: Uint8Array): string {
-    const secret = PureCrypto.unwrap_public_key_encryption_private_key(option.EncryptedPrivateKey, passkeyKey);
+export async function unwrap({ PureCrypto, UnsignedSharedKeyNamespace }: Sdk, option: PrfOption, prf: Bytes): Promise<string> {
+    const secret = PureCrypto.unwrap_public_key_encryption_private_key(option.EncryptedPrivateKey, await stretch(prf));
     return PureCrypto.decapsulate_key_unsigned(option.EncryptedUserKey, secret, UnsignedSharedKeyNamespace.PasskeyPrf) as string;
 }
 

@@ -24,9 +24,7 @@ export function Home() {
                             <ChevronRight size={20} aria-hidden />
                         </a>
                     </li>
-                    <li>
-                        <Backup />
-                    </li>
+                    <Backup />
                     <li>
                         <ExportCode />
                     </li>

@@ -82,6 +82,51 @@ The server tells an app to delete its vault only if the database has a record th
 
 No stored data depends on `NUTHATCH_SERVER_SECRET`. With another secret, open invitations stop working. An app cannot sync until it renews its session, which it does within an hour.
 
+### Backups made by users
+
+On the account page, a user can save the items of a vault in Bitwarden's [password-protected export format](https://bitwarden.com/help/encrypted-export), which the Bitwarden apps import. The browser encrypts the file and derives its password. The server stores neither, and which passkeys can open a file depends on whether it still has its data:
+
+| Server | Passkeys that open a file |
+|---|---|
+| Has its data | Every passkey of the account, including those added after the file was made |
+| Has lost its data | The passkeys that the account had when the file was made |
+
+In the second case, start an empty server with the same `NUTHATCH_ORIGIN`, whose hostname the passkeys are bound to. **Backup password** on its sign-in screen opens the file with a passkey and sends nothing to the server. Then invite the user again. The new account imports the file with that password.
+
+### Keys of a backup
+
+The password of a file is derived from the account key. The browser makes this key when the account is created, and it never changes. It does not depend on Bitwarden's keys, so a change of the vault key does not affect old files.
+
+```text
+child(key, name, data) = HKDF-SHA-512(key, info: name || 0x00 || data), without salt, 64 bytes
+wrap(key, secret)      = "1." || base64(AES key wrap of secret, with the first 32 bytes of key)
+
+passkey key  = child(PRF output, "nuthatch passkey v1")
+account key  = child(64 random bytes || PRF output of the first passkey, "nuthatch account v1")
+backup key   = child(account key, "backup v1")
+
+The server stores two wrapped keys with each passkey:
+  wrap(child(passkey key, "account v1"), account key)
+  wrap(child(account key, "passkey v1", credential ID), passkey key)
+
+A file has a member "nuthatch" next to those of Bitwarden's format:
+  "random"     32 random bytes, in base64
+  "backup v1"  for each passkey, by its credential ID in base64url:
+               wrap(child(passkey key, "backup v1"), backup key)
+
+salt      = first 16 bytes of child(backup key, "salt", random || SHA-512(content))
+password  = child(backup key, "password", salt), where each byte modulo 32 selects
+            one character of 23456789abcdefghijkmnpqrstuvwxyz
+```
+
+HKDF is defined in RFC 5869 and AES key wrap in RFC 3394. The PRF output is the 32 bytes that WebAuthn's PRF extension returns for the input SHA-256("passwordless-login"), the same input that the Bitwarden apps use. The content is the export before encryption, in UTF-8. The member `salt` of the file is the salt in base64.
+
+- The server cannot open either wrapped key, because each requires the PRF output of a passkey.
+- A file and one of its passkeys give the backup key. It opens every backup of the account, and leads neither to the account key nor to the vault on the server.
+- A removed passkey no longer signs in, but together with an older file it still opens later backups.
+- Someone who was given the password of a file can encrypt other contents with it. The page compares the salt with the contents and refuses such a file. An app does not notice.
+- A file shows the number of passkeys and their credential IDs.
+
 ## Upgrades
 
 Take a backup first. `docker compose pull` and `docker compose up -d` then install the newest version of the main branch. To follow releases, or to stay on one version, set `NUTHATCH_IMAGE_TAG` in `.env`:

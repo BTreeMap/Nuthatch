@@ -725,8 +725,12 @@ pub fn form(fields: &[(&str, &str)]) -> Vec<u8> {
     form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish().into_bytes()
 }
 
+/// Bitwarden's three, page's own two.
 pub fn wrapped() -> Value {
-    json!({"encryptedUserKey": "4.dXNlcg==", "encryptedPublicKey": "2.cHVi|a|b", "encryptedPrivateKey": "2.cHJp|a|b"})
+    json!({
+        "encryptedUserKey": "4.dXNlcg==", "encryptedPublicKey": "2.cHVi|a|b", "encryptedPrivateKey": "2.cHJp|a|b",
+        "wrappedAccountKey": "1.YWNjb3VudA==", "wrappedPasskeyKey": "1.cGFzc2tleQ==",
+    })
 }
 
 fn merge(mut a: Value, b: Value) -> Value {

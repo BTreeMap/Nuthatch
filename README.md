@@ -19,7 +19,7 @@ Your passwords stay in the Bitwarden apps you may already use, and the apps talk
 - Sign in with a passkey. To let in a new device, approve it from one you already use.
 - See a change at once in the browser extension and the desktop app, and on phones if you set up push.
 - Look something up in any browser when no app is at hand. This page can only read.
-- Save your vault as an encrypted file, with one password and one click.
+- Save your vault as an encrypted file with one click. Your passkeys open it again, even if the server has lost its data.
 - Store up to 5 GB of attachments, 100 MB each. One-time codes and the vault health report need no Premium plan.
 - Run one 5 MB image and PostgreSQL. A fresh server uses about 6 MB of memory.
 
@@ -70,7 +70,13 @@ This page is tested with Chromium on every change, and was also tried in WebKit,
 
 ## Backups
 
-On the same page, **Backup** saves the items of your vault as one file, encrypted with a password you choose. Keep that password outside the vault. To restore the file, import it in the Bitwarden extension as **Bitwarden (json)**, on this server or any other. Items in the trash and attachments are not in it. Download attachments from their items. The page tells you when the vault has changed since your last backup in that browser.
+On the same page, **Backup** saves the items of your vault as one encrypted file. The page makes a password for each file, and your passkeys find it again, so you do not have to keep it.
+
+To restore a file, choose it under **Backup password** and copy its password. Then import the file in the Bitwarden extension as **Bitwarden (json)**, on this server or any other.
+
+If your server has lost its data, start it empty at the same hostname. **Backup password** on the sign-in screen then opens the file with any passkey that you had when you made it. After you add a passkey, make a new backup. Without a passkey, or under another hostname, only the password opens a file. If you want to be ready for that, keep a copy of it outside the vault.
+
+Items in the trash and attachments are not in the file. Download attachments from their items. The page tells you when you have changed the vault or added a passkey since your last backup in that browser.
 
 If you run the server, also back up its database. It has every account and the attachments, and the server can keep running meanwhile.
 

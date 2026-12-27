@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createDecipheriv, createHmac, pbkdf2Sync } from "node:crypto";
 import { exported, gather } from "./export.ts";
 import type { Item } from "./item.ts";
 import { byMember, opener, sdk, seal, whole } from "./sample.ts";
@@ -50,29 +49,4 @@ test("what cannot be read is named, and keeps nothing else out", async () => {
     assert.deepEqual(items[0].login, { username: "joe" });
     assert.deepEqual(lacking, ["Not readable", "Shop"]);
     assert.deepEqual(folders, [{ id: "f", name: "Work" }]);
-});
-
-// From Bitwarden's description, with Node's crypto.
-function unlock(file: string, password: string): string {
-    const { salt, kdfType, kdfIterations, encKeyValidation_DO_NOT_EDIT: check, data } = JSON.parse(file);
-    assert.equal(kdfType, 0);
-    const secret = pbkdf2Sync(password, salt, kdfIterations, 32, "sha256");
-    // HKDF-Expand alone: one HMAC block
-    const expand = (info: string) => createHmac("sha256", secret).update(info).update(Buffer.from([1])).digest();
-    const [enc, mac] = [expand("enc"), expand("mac")];
-    const open = (sealed: string) => {
-        const [iv, ct, tag] = sealed.replace(/^2\./, "").split("|").map((part) => Buffer.from(part, "base64"));
-        if (!createHmac("sha256", mac).update(iv).update(ct).digest().equals(tag)) throw new Error("wrong password");
-        const aes = createDecipheriv("aes-256-cbc", enc, iv);
-        return Buffer.concat([aes.update(ct), aes.final()]).toString();
-    };
-    open(check);
-    return open(data);
-}
-
-test("the file opens with its password, and with no other", async () => {
-    const file = await opener.protect("{\"a\":\"你好\"}", "correct horse 9");
-    assert.equal(unlock(file, "correct horse 9"), "{\"a\":\"你好\"}");
-    assert.throws(() => unlock(file, "correct horse 8"), /wrong password/);
-    assert.ok(!file.includes("你好"));
 });

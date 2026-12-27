@@ -31,7 +31,7 @@ pub struct Passkey {
     pub used: u64,
     pub public: Seq<u8>,
     pub info: Seq<u8>,
-    /// vault key under this passkey, opaque
+    /// wrapped keys, opaque
     pub wrapped: Seq<u8>,
 }
 

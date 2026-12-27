@@ -2,7 +2,7 @@
 
 Nuthatch = self-hosted Bitwarden server. Passkey only, personal vaults only. Rust core verified in Verus. Goal: rules that guard vault proved on code that runs.
 
-State: server, page (account, read-only vault) work. Tests run official Chromium extension and Linux desktop app. Tried by hand: Android. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too). Not tried: iOS, Firefox, Safari, desktop on macOS and Windows.
+State: server, page (account, read-only vault) work. Tests run official Chromium extension and Linux desktop app. Tried by hand: Android. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too, and leave account key and passkey's key in `wrapped` as they are). Not tried: iOS, Firefox, Safari, desktop on macOS and Windows.
 
 ## How to use this file
 
@@ -33,11 +33,13 @@ Server stores bytes it cannot open:
 - V2 account encryption only.
 
 Keys stay in page, and go when it goes:
-- PRF output never leaves browser. `passkey.ts` builds JSON sent to server field by field. Vault key never leaves `session.ts`: screens get functions, not key.
+- PRF output never leaves browser. `passkey.ts` builds JSON sent to server field by field. Vault key and account key never leave `session.ts`: screens get functions, not key.
+- Account key (`lib/accountKey.ts`) = Nuthatch's own, for what has to open without Bitwarden's keys or without server. Not Bitwarden's `AccountKeys`. Made with account, never changes. Server keeps two wrapped keys with each passkey: account key under passkey's, passkey's under account key. So every passkey reaches it, and it makes something for a passkey that is not there. Passkey without both is refused.
+- New use of account key = new name in `Use`. File for user holds that use's key only, wrapped for each passkey. Account key, even wrapped, goes to server alone.
 - SDK makes account keys only through call that posts them. Page answers that call itself (`makeAccount`); only wrapped keys go on to `/api/join`.
 - Keys go when tab closes, signs out, reloads (`pagehide`), or session ends, by clock (`api.ts`). Server is not told: it keeps nothing of page.
-- Vault leaves page only as file sealed with user's password (backup), or item by item on click. Backup needs passkey touch under two minutes old: whole vault leaves at once.
-- Browser keeps date and vault revision of last backup, nothing else, ever.
+- Vault leaves page only as sealed file (backup), or item by item on click. Backup, and password of one, need passkey touch under two minutes old: whole vault leaves at once.
+- Browser keeps of last backup: date, vault revision, when newest passkey was added. Nothing else, ever.
 - Address after `#` = place, never sent to server. Item ID stands there, name and search text never.
 
 Third party learns least:
@@ -57,6 +59,7 @@ What is in rows is permanent; add, never change:
 - Record tags and field order (`wire::fields`), first byte of item, `Head` and `Entry` layout, `PART`, `KNOWN` order (`vault.rs`), public key first byte (`webauthn.rs`), field names of structs kept in `info`, `profile`, `keys`, `wrapped`. Other row layout = other `FORMAT`, old one stays readable.
 - Rows hold deltas, not requests: code of `decide` may change, meaning of old delta may not.
 - Purpose string of `Key::derive` = permanent and unique.
+- Backup is opened years later, maybe without database: its form, names in `accountKey.ts` and `backup.ts` = permanent too. Tests hold values, `docs/operations.md` definition.
 - `Delta::Leave` and `Delta::DropPasskey` (ends every session too) = old rows: read, never written. Nothing deletes an account.
 
 Answer goes out only when its row is on disk, and never on a guess:
@@ -165,7 +168,7 @@ Here:
 - `tests/histories.rs` = devices ask at once while server is killed, sessions end, saves are refused. Model in it is written from what apps expect, never from server's code. New route that changes vault = new `Op` there. Change to saves, copies or attachments = `HISTORIES=200`, and once with `HISTORY_CRASH`.
 - `tests/answers/session.txt` = every route, whole answer, what other devices hear. New route or field = new lines there: `ANSWERS=write cargo test --test answers`, then read diff as app would.
 - Test never looks for free port by bind and close. Program that other thread starts holds copy of listener from fork to exec: connects succeed, then all reset. Server binds port 0 and prints it. Printed line = ready. Connect that succeeds = not proof.
-- `vault/item.ts` is total; `item.test.ts` checks it on 20,000 random shapes. e2e compares page's backup with app's own export and imports it.
+- `vault/item.ts` is total; `item.test.ts` checks it on 20,000 random shapes. e2e compares page's backup with app's own export, imports it, and opens one with a passkey alone after database is lost.
 - `src/vault/` can import nothing that writes: ESLint refuses.
 
 ## 7. Request does only needed work
@@ -208,7 +211,7 @@ Here:
 - Image holds `/nuthatch` alone, uid 65532: roots for relay's TLS are in binary.
 - Settings in `crates/server/src/main.rs`.
 - No organizations, Send, emergency access, SSO, admin web page. Operator work = CLI on host.
-- Crypto in one module (`crypto.rs`). Hash, MAC, key derivation that only server reads = BLAKE3: tokens, challenges, invitations, links, export code, stored secrets, rows, page tags. Others fix it = theirs: SHA-256 (WebAuthn), SHA-1 (WebSocket). Signatures, randomness = AWS-LC. Exceptions: `postgres-protocol` signs in to database with its own; TLS to relay = rustls on AWS-LC, Mozilla roots, inside `ureq`.
+- Crypto in one module (`crypto.rs`). Hash, MAC, key derivation that only server reads = BLAKE3: tokens, challenges, invitations, links, export code, stored secrets, rows, page tags. Others fix it = theirs: SHA-256 (WebAuthn), SHA-1 (WebSocket). Signatures, randomness = AWS-LC. Page = WebCrypto, standard constructions: HKDF-SHA-512 and AES key wrap for own keys. Exceptions: `postgres-protocol` signs in to database with its own; TLS to relay = rustls on AWS-LC, Mozilla roots, inside `ureq`.
 - `unsafe` forbidden in `server`, `http` and `postgres` crates.
 - `crates/http`, `crates/postgres` know nothing of Nuthatch: no route, no SQL, no key. `http` = bytes in caller's buffers, no I/O. `postgres` = one socket, no thread; `Session` waits, `Nonblocking` never does. Which headers, statements and settings this server wants = `http.rs`, `store.rs`, `db.rs`, `reader.rs`, `parts.rs`.
 - Bitwarden's `sdk-internal` only on page, exact version from npm, never patched: bundler minifies its script, WebAssembly served as published. Server crates never depend on it.
@@ -243,7 +246,7 @@ Here:
 - What cannot be opened says so. Never shorter list, never empty item. SDK calls item empty when it does not recognize sealed data: `Opener.open` refuses that.
 - Apps seal item as whole (`data`): SDK opens it. Older ones seal each member: page opens those itself, because SDK drops damaged member and reports success.
 - One item at a time: SDK rejects whole list over one unknown type.
-- Backup = Bitwarden's password-protected export, made on page: `vault/export.ts` (pure), `lib/protect.ts` (seal), `vault/backup.ts`. Apps import it. SDK can export too, but drops bank accounts, licenses, passports and damaged items in silence: unused. Backup names what it lacks. No place for attachments in format: page says so.
+- Backup = Bitwarden's password-protected export, made on page: `vault/export.ts` (contents), `lib/backup.ts` (form, password), `vault/backup.ts`. Apps import it. Nobody chooses password: people choose badly, and lose it. Page finds it again from file and passkey. SDK can export too, but drops bank accounts, licenses, passports and damaged items in silence: unused. Backup names what it lacks. No place for attachments in format: page says so.
 - Vault revision is read before items: page never hides a change.
 - Links in items: only `http` and `https` become links. Item text is data, never code.
 
@@ -283,6 +286,7 @@ EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concur
 | `crates/server/src/{file,transfer}.rs` | Attachments: entries; one file through one connection |
 | `crates/server/tests` | Real binary over TCP, software passkey |
 | `frontend/src/{session,keys,passkey,api,sdk}.ts` | Who is signed in and what their keys do; SDK calls; WebAuthn; requests; loading SDK |
+| `frontend/src/lib/{accountKey,backup}.ts` | Nuthatch's own keys; form and password of a backup |
 | `frontend/src/ui`, `frontend/src/vault` | Account screens; vault, read-only |
 | `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser |
 | `frontend/icon/mark.svg` | Icon source. `frontend/icon/icons.sh` makes `frontend/public` from it |
