@@ -73,7 +73,17 @@ No stored data depends on `NUTHATCH_SERVER_SECRET`. With another secret, open in
 
 ## Upgrades
 
-Take a backup first. `docker compose pull` and `docker compose up -d` then install the newest image of the main branch, or the release named by `NUTHATCH_IMAGE_TAG`.
+Take a backup first. `docker compose pull` and `docker compose up -d` then install the newest version of the main branch. To follow releases, or to stay on one version, set `NUTHATCH_IMAGE_TAG` in `.env`:
+
+| Tag | Image |
+|---|---|
+| `latest` | The newest version of the main branch (default) |
+| `stable` | The highest release |
+| `0.1` | The highest release of the 0.1 series |
+| `0.1.0` | The newest release numbered 0.1.0 |
+| `0.1.0-20261226-1a2b3c4` | Exactly this version |
+
+The [releases page](https://github.com/BTreeMap/Nuthatch/releases) lists every version. `docker compose exec nuthatch /nuthatch --version` prints the one in use.
 
 ## Push to phones
 
