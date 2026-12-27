@@ -139,7 +139,7 @@ What apps do, found by running them:
 
 Client is someone else's software, value may be pasted from anywhere: honest one is never refused, never cut.
 - Input: take all that standard allows, and some drift: longer, padded, other case. Refuse only what no honest client sends, such as NUL, which PostgreSQL text cannot hold: 4xx, never 500, and honest request pays nothing for check. Output: exactly as standard says.
-- Length = one `len()` where value is saved, in server only. Bytes: name 256, line 1,024, note 16 KiB, link 64 KiB, text 8 MiB. Page allows a quarter in UTF-16 units (`kit/sizes.ts`) and says when text is longer; never `maxLength`, which cuts pasted text unseen. Columns = `text`, no length. What software makes (id, key, token) = its own format, no size here. Whole request = twice largest honest one, at least.
+- Length = one `len()` where value is saved, in server only. Bytes: name 256, line 1,024, note 16 KiB, link 64 KiB, text 8 MiB. Page allows a quarter in UTF-16 units (`SIZE` of `noiseless`) and says when text is longer; never `maxLength`, which cuts pasted text unseen. Columns = `text`, no length. What software makes (id, key, token) = its own format, no size here. Whole request = twice largest honest one, at least.
 
 ## 6. Every claim is checked
 
@@ -190,7 +190,7 @@ Here:
 
 - First check that problem exists, then simplest design. Prefer deleting to adding. One implementation per concern. Abstraction only for second real use. Files small, single-purpose.
 - One fact, one place. So no `.env.example`. Copies that cannot be avoided are named under "Here" and change together.
-- One maintainer, four apps: same problem = same solution, same name, same words; difference needs reason. Same outright: `frontend/src/kit/`, names in `docs/`, shape of `docker-compose.yml` and `.env`, input sizes.
+- One maintainer, four apps: same problem = same solution, same name, same words; difference needs reason. Same outright: UI kit (npm package `noiseless`: change it in BTreeMap/ui, then raise it here), `frontend/icon/icons.sh`, names in `docs/`, shape of `docker-compose.yml` and `.env`, input sizes.
 - Linux only: no code, CI job or binary for another system.
 - Image = `scratch` and one static musl binary; runs as plain user, read-only, without capabilities. New runtime file only if binary cannot run without it. arm64 binary is non-PIE (Rust aarch64 musl has no static-pie): accepted.
 - Dependencies latest stable, none unused, no unused feature, test-only crate under `[dev-dependencies]`. Official actions pinned to `v{major}`.
@@ -205,7 +205,7 @@ Here:
 - `unsafe` forbidden in `server`, `http` and `postgres` crates.
 - `crates/http`, `crates/postgres` know nothing of Nuthatch: no route, no SQL, no key. `http` = bytes in caller's buffers, no I/O. `postgres` = one socket, no thread; `Session` waits, `Nonblocking` never does. Which headers, statements and settings this server wants = `http.rs`, `store.rs`, `db.rs`, `reader.rs`, `parts.rs`.
 - Bitwarden's `sdk-internal` unmodified, only on page: both files served as published (`sdk.ts` loads them by address, bundler never touches them), server crates never depend on it.
-- Copies that change together: Rust version in `rust-toolchain.toml`, `Cargo.toml` `rust-version`, `Dockerfile`, and `VERUS_VERSION` in `checks.yml`. Rust version = the one Verus is built with (`version.json` in its release): `cargo verus` refuses crate with higher `rust-version`. Icon: `frontend/icon/mark.svg` is source, `face.tsx` repeats its paths.
+- Copies that change together: Rust version in `rust-toolchain.toml`, `Cargo.toml` `rust-version`, `Dockerfile`, and `VERUS_VERSION` in `checks.yml`. Rust version = the one Verus is built with (`version.json` in its release): `cargo verus` refuses crate with higher `rust-version`. Icon: `frontend/icon/mark.svg` is source, `emblem.tsx` repeats its paths.
 - CI downloads that are not official actions: pinned by version and SHA-256.
 - Licence = MIT: source, binary, image, `Cargo.toml`. README caveat about SDK stays one line.
 
@@ -221,10 +221,10 @@ Who reads what:
 Words:
 - Text on screen, in CLI, log and error = least that works. Three jobs only: name a thing, say what a choice costs before it is made, say how to recover from failure. None of them, or screen already says it = delete.
 - Standard term, one name per thing. No hype, no homely word ("bound to its hostname", not "belongs to it forever"). Heading, label = noun. Button = verb. Labels of one set = one shape. Placeholder = name of value. Server "responds" and "returns"; who runs it = "server administrator". No dash, no "(s)", no "optional".
-- Full sentence only for note, question, log line, server's error. Error on screen = cause alone, one line on phone (kit README, "What fails"), so server's message is written for user.
+- Full sentence only for note, question, log line, server's error. Error on screen = cause alone, one line on phone (design guide of `noiseless`, "Failing"), so server's message is written for user.
 
 Behavior:
-- Screen work: read `frontend/src/kit/README.md` first: look, what takes time, what fails. New class in app's own CSS only when kit has none. No Tailwind, no web font, no second icon set.
+- Screen work: read `frontend/node_modules/noiseless/docs/design.md` first: look, waiting, failing. New class in app's own CSS only when `noiseless` has none. No Tailwind, no web font, no second icon set.
 - What page waits for = `Source`, shown by `useAnswer`. No loading flag, no fetch in component.
 - Nothing typed is lost; nothing on screen moves for passing state. Ask before what cannot be taken back, never before what undoes another action. Light and dark follow device.
 
@@ -277,9 +277,8 @@ EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concur
 | `crates/server/tests` | Real binary over TCP, software passkey |
 | `frontend/src/{session,keys,passkey,api,sdk}.ts` | Who is signed in and what their keys do; SDK calls; WebAuthn; requests; loading SDK |
 | `frontend/src/ui`, `frontend/src/vault` | Account screens; vault, read-only |
-| `frontend/src/kit` | Look, loading and failure, same files in all four apps |
 | `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser |
-| `frontend/icon/mark.svg` | Icon source. `frontend/src/kit/icons.sh` makes `frontend/public` from it |
+| `frontend/icon/mark.svg` | Icon source. `frontend/icon/icons.sh` makes `frontend/public` from it |
 
 ## CI and releases
 

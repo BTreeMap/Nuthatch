@@ -3,9 +3,6 @@
     "private": true,
     "type": "module",
     "license": "MIT",
-    "imports": {
-        "#kit/*": "./src/kit/*"
-    },
     "scripts": {
         "build": "tsc -p . && vite build",
         "lint": "eslint .",
@@ -15,6 +12,7 @@
     "dependencies": {
         "@bitwarden/sdk-internal": "0.2.0-main.1378",
         "lucide-react": "^1.93.0",
+        "noiseless": "^0.0.1",
         "react": "^19.3.1",
         "react-dom": "^19.3.1"
     },

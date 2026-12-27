@@ -1,4 +1,4 @@
-import { forgetAll } from "#kit/answers.ts";
+import { answers } from "noiseless";
 import * as api from "./api.ts";
 import { read, write } from "./api.ts";
 import * as keys from "./keys.ts";
@@ -93,7 +93,7 @@ export function signOut(why?: string): void {
     held?.opener.close();
     held = undefined;
     api.end();
-    forgetAll();
+    answers.forget();
     become({ why });
 }
 

@@ -1,9 +1,7 @@
 import { useState } from "react";
 import { Fingerprint } from "lucide-react";
-import { Button } from "#kit/Button.tsx";
-import { Gate } from "#kit/Gate.tsx";
-import { Note } from "#kit/Note.tsx";
-import { nuthatch } from "../face.tsx";
+import { Button, Gate, Note } from "noiseless";
+import { nuthatch } from "../emblem.tsx";
 import { replace } from "../route.ts";
 import { join, signIn } from "../session.ts";
 import { useAction } from "./useAction.ts";
@@ -14,11 +12,11 @@ export function Enter({ why }: { why?: string }) {
     const { busy, error, run } = useAction();
     const advice = why ?? (window.PublicKeyCredential ? undefined : NO_PASSKEYS);
     return (
-        <Gate face={nuthatch}>
+        <Gate emblem={nuthatch}>
             <Button kind="main" icon={Fingerprint} busy={busy} onClick={() => run(signIn)}>
                 Sign in
             </Button>
-            {error ? <Note>{error}</Note> : advice && <Note tone="warn">{advice}</Note>}
+            {error ? <Note>{error}</Note> : advice && <Note kind="warn">{advice}</Note>}
         </Gate>
     );
 }
@@ -33,7 +31,7 @@ export function Join({ invite, email }: { invite: string; email: string }) {
             replace("");
         });
     return (
-        <Gate face={nuthatch}>
+        <Gate emblem={nuthatch}>
             <div className="soft">
                 <p>
                     <b>{email}</b>
@@ -43,7 +41,7 @@ export function Join({ invite, email }: { invite: string; email: string }) {
             <Button kind="main" icon={Fingerprint} busy={busy} onClick={start}>
                 Create passkey
             </Button>
-            {error ? <Note>{error}</Note> : again && <Note tone="ok">Use the passkey again</Note>}
+            {error ? <Note>{error}</Note> : again && <Note kind="ok">Use the passkey again</Note>}
         </Gate>
     );
 }

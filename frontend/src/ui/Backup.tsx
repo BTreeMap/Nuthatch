@@ -1,11 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Archive, KeyRound } from "lucide-react";
-import { Button } from "#kit/Button.tsx";
-import { InPlace } from "#kit/InPlace.tsx";
-import { Note } from "#kit/Note.tsx";
-import { Tile } from "#kit/Tile.tsx";
-import { useAnswer } from "#kit/useAnswer.ts";
-import { day } from "#kit/words.ts";
+import { Button, day, InPlace, Note, Tile, useAnswer } from "noiseless";
 import { recently } from "../session.ts";
 import { backUp, type Backup as Made } from "../vault/backup.ts";
 import { REVISION } from "../vault/source.ts";
@@ -88,8 +83,8 @@ export function Backup() {
                     <p className="soft">At least {MIN} characters. Store it outside this vault.</p>
                 </form>
             )}
-            {made && made.attachments > 0 && <Note tone="warn">Attachments are not included</Note>}
-            {made && made.lacking.length > 0 && <Note tone="warn">Not saved in full: {made.lacking.join(", ")}.</Note>}
+            {made && made.attachments > 0 && <Note kind="warn">Attachments are not included</Note>}
+            {made && made.lacking.length > 0 && <Note kind="warn">Not saved in full: {made.lacking.join(", ")}.</Note>}
         </>
     );
 }

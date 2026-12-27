@@ -1,4 +1,4 @@
-import { Slip } from "#kit/Copy.tsx";
+import { Slip } from "noiseless";
 import { Page } from "./Page.tsx";
 import { Requests } from "./Requests.tsx";
 
