@@ -80,6 +80,48 @@ jobs:
         env:
           NUTHATCH_TEST_FORGETFUL: 1
 
+  # Phone apps' own code, on small stand-ins for what iOS and Android give them.
+  phones:
+    name: Phones (${{ matrix.system }})
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      packages: read # Android's SDK is one
+    cache-mode: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: iOS
+            folder: phones/ios
+            program: .build/debug/phone
+          - system: Android
+            folder: phones/android
+            program: build/install/phone/bin/phone
+    services:
+      postgres: *postgres
+    env:
+      DATABASE_URL: *url
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Set up Rust
+        uses: BTreeMap/actions/setup-rust@main
+        with:
+          save-cache: false
+      - name: Build frontend
+        run: npm ci && npm run build
+        working-directory: frontend
+      - name: Build phone
+        run: ${{ matrix.folder }}/build.sh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Run phones against the server
+        run: cargo test -p nuthatch --locked --test lives -- --ignored --test-threads 1
+        env:
+          PHONE: ${{ github.workspace }}/${{ matrix.folder }}/${{ matrix.program }}
+          LIVES: 100
+
   image:
     name: Image
     permissions:

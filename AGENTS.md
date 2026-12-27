@@ -2,7 +2,7 @@
 
 Nuthatch = self-hosted Bitwarden server. Passkey only, personal vaults only. Rust core verified in Verus. Goal: rules that guard vault proved on code that runs.
 
-State: server, page (account, read-only vault) work. Tests run official Chromium extension and Linux desktop app. Tried by hand: Android. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too, and leave account key and passkey's key in `wrapped` as they are). Not tried: iOS, Firefox, Safari, desktop on macOS and Windows.
+State: server, page (account, read-only vault) work. Tests run official Chromium extension and Linux desktop app, and own code of both phone apps as far as it talks to server. Tried by hand: Android. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too, and leave account key and passkey's key in `wrapped` as they are). Not tried: iOS on a phone, Firefox, Safari, desktop on macOS and Windows.
 
 ## How to use this file
 
@@ -123,6 +123,8 @@ Identity comes from token alone:
 Only run of real app is evidence:
 - Reading app source is not evidence: released build differs from source tree.
 - `e2e` = person's main paths in official extension and desktop app, behind TLS proxy. New path = new step there. Run before claiming app works. CI runs oldest supported version and newest on GitHub. Chrome store is ahead of GitHub: before release, run store build too (`EXTENSION`). Apps reach this machine only: Bitwarden's live flags change their screens. Flake may be server's: reproduce with 3 runs at once.
+- `phones/` = own code of both phone apps, unchanged, on small stand-ins for what iOS and Android give it. Runs without a phone, so test can lose any request and end app at any moment. Proves nothing about what is a stand-in there: screens, keychain, encryption, delivery of push.
+- Newer phone app = other commit in `phones/*/build.sh`. Compiler, or program that stops with a name, says what stand-in lacks: add that, nothing else.
 - Policy or flag needs run in each app it goes to.
 
 App cannot be told what server lacks, so hide it or refuse in words app shows:
@@ -135,7 +137,7 @@ What apps do, found by running them:
 - Android opens vault after approval only when token answer has `Key`, and as trusted device would ask for approval after every lock: it gets `KeyConnectorOption` instead. Apps differ in case of request names: Bitwarden's server ignores it.
 - Android hides attachment whose `url` in item is null.
 - Store item members server does not own exactly as sent, unknown kinds too. Members apps expect though absent = `KNOWN`, sent as null.
-- iOS writes `/` in JSON as `\/`, and base64 is full of them: text may come escaped, never borrow it as `&str`. Ran: its own encoder, and its own decoders on every answer (2026.12.0, compiled on Linux). App itself not.
+- iOS writes `/` in JSON as `\/`, and base64 is full of them: text may come escaped, never borrow it as `&str`.
 - RP ID = exact hostname of `NUTHATCH_ORIGIN`: extension derives it from server URL. Permanent; changing it locks every vault.
 - App syncs once SignalR handshake is answered. Device signing in: answer 3 seconds after its last sync. Sooner = two syncs meet, extension 2026.11 shows empty list. Later = sync takes back what user just saved. Any other device: answer at once.
 - Push carries item's revision, never clock: apps skip news no newer than own copy.
@@ -144,7 +146,7 @@ What apps do, found by running them:
 - App skips news with own name on it. So refused edit = its copy is old and stays old: server tells that device alone, without name, and it fetches item.
 - Extension closes its socket when nobody touches computer for 5 minutes; connects and syncs at once when person is back. Socket lost otherwise = it tries again once, after 2 to 5 minutes. That try fails = no other (2026.11.2: `scheduleReconnect` in `signalr-connection.service.ts` takes failed try for one still waiting) until person was away or browser starts again. Meanwhile it shows old copies, and edits of those are refused: not server's fault.
 - Chrome holds back extension's requests to an address that answered 500 or 503 more than twice: under a second at first, 15 minutes at most (`ERR_TEMPORARILY_THROTTLED`; `extension_throttle_entry.cc` in Chromium). Nothing reaches server then, app shows a network error.
-- App asks for revision of account and compares it with own clock at last sync. Clock ahead = it misses what others did while it was away, until person presses Sync now.
+- App asks for revision of account and compares it with own clock at last sync. Clock ahead = it misses what others did while it was away, until person presses Sync now. Phones note end of a sync, not time of its answer: change in between is missed too, until next one.
 - Attachments: 100 MB each (phone apps' limit, and Cloudflare's), 5 GB per account (Bitwarden Premium's). Apps cannot be told a lower number, so server refuses at announcement.
 
 Client is someone else's software, value may be pasted from anywhere: honest one is never refused, never cut.
@@ -166,6 +168,7 @@ Here:
 - Server tests (`crates/server/tests`) = real binary over TCP, software passkey. `eventually`, `hears`, `heard`, `says` wait; `LATE` is one limit for all, only hang reaches it. Rule about time = `pass` moves server's clock (file in `NUTHATCH_TEST_CLOCK`, debug builds only), once just before its end, once just after.
 - Server line that no test expects fails that test. Test makes trouble = it names line with `may_say`.
 - `tests/histories.rs` = devices ask at once while server is killed, sessions end, saves are refused. Model in it is written from what apps expect, never from server's code. New route that changes vault = new `Op` there. Change to saves, copies or attachments = `HISTORIES=200`, and once with `HISTORY_CRASH`.
+- `tests/lives.rs` = phones at random: person, other device, push, sleep, broken connections, server starts again. At end phone shows what server has. Needs a program from `phones/`, so it is ignored without one. Change to sign-in, sync or saves = `LIVES=300` with both.
 - `tests/answers/session.txt` = every route, whole answer, what other devices hear. New route or field = new lines there: `ANSWERS=write cargo test --test answers`, then read diff as app would.
 - Test never looks for free port by bind and close. Program that other thread starts holds copy of listener from fork to exec: connects succeed, then all reset. Server binds port 0 and prints it. Printed line = ready. Connect that succeeds = not proof.
 - `vault/item.ts` is total; `item.test.ts` checks it on 20,000 random shapes. e2e compares page's backup with app's own export, imports it, and opens one with a passkey alone after database is lost.
@@ -216,7 +219,7 @@ Here:
 - `crates/http`, `crates/postgres` know nothing of Nuthatch: no route, no SQL, no key. `http` = bytes in caller's buffers, no I/O. `postgres` = one socket, no thread; `Session` waits, `Nonblocking` never does. Which headers, statements and settings this server wants = `http.rs`, `store.rs`, `db.rs`, `reader.rs`, `parts.rs`.
 - Bitwarden's `sdk-internal` only on page, exact version from npm, never patched: bundler minifies its script, WebAssembly served as published. Server crates never depend on it.
 - Copies that change together: Rust version in `rust-toolchain.toml`, `Cargo.toml` `rust-version`, `Dockerfile`, and `VERUS_VERSION` in `checks.yml`. Rust version = the one Verus is built with (`version.json` in its release): `cargo verus` refuses crate with higher `rust-version`. Icon: `frontend/icon/mark.svg` is source, `emblem.tsx` repeats its paths.
-- CI downloads that are not official actions: pinned by version and SHA-256.
+- CI downloads that are not official actions: pinned by version and SHA-256, sources by commit.
 - Licence = MIT: source, binary, image, `Cargo.toml`. README caveat about SDK stays one line.
 
 ## 9. Interface is calm, exact, consistent
@@ -259,6 +262,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 scripts/check.sh                        # proofs; verus and cargo-verus on PATH, version in checks.yml
 cargo bench --target x86_64-unknown-linux-musl
+phones/ios/build.sh                     # Swift. phones/android/build.sh: Java, any GITHUB_TOKEN
+PHONE=$PWD/phones/ios/.build/debug/phone cargo test --test lives -- --ignored   # or phones/android/build/install/phone/bin/phone
 npm ci --prefix e2e
 EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concurrency=4 e2e/*.test.mjs
 ```
@@ -288,6 +293,7 @@ EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concur
 | `frontend/src/{session,keys,passkey,api,sdk}.ts` | Who is signed in and what their keys do; SDK calls; WebAuthn; requests; loading SDK |
 | `frontend/src/lib/{accountKey,backup}.ts` | Nuthatch's own keys; form and password of a backup |
 | `frontend/src/ui`, `frontend/src/vault` | Account screens; vault, read-only |
+| `phones` | Programs around own code of phone apps. `pick.py` = which of its files, `system` = stand-ins |
 | `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser |
 | `frontend/icon/mark.svg` | Icon source. `frontend/icon/icons.sh` makes `frontend/public` from it |
 
