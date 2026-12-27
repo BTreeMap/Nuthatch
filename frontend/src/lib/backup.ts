@@ -12,7 +12,7 @@ export interface Backup {
     readonly salt: string;
     readonly kdfIterations: number;
     readonly data: string;
-    readonly nuthatch: { readonly [USE]: Readonly<Record<string, string>> };
+    readonly nuthatch: { readonly random: string; readonly [USE]: Readonly<Record<string, string>> };
 }
 
 const ITERATIONS = 600_000;
@@ -22,9 +22,8 @@ const SYMBOLS = "23456789abcdefghijkmnpqrstuvwxyz";
 
 const passwordFor = async (key: CryptoKey, salt: string): Promise<string> => Array.from(await child(key, "password", unb64(salt)), (b) => SYMBOLS[b & 31]).join("");
 
-// Content too: with broken random source other content still gets other salt, so other keys.
-async function saltFor(key: CryptoKey, content: string): Promise<string> {
-    const random = crypto.getRandomValues(new Uint8Array(32));
+// Content too: with broken random source other content still gets other salt, so other keys. And salt proves who wrote it.
+async function saltFor(key: CryptoKey, random: Bytes, content: string): Promise<string> {
     const hash = new Uint8Array(await crypto.subtle.digest("SHA-512", utf8.encode(content)));
     return b64(await child(key, "salt", new Uint8Array([...random, ...hash]), 16));
 }
@@ -38,7 +37,8 @@ async function fileKey(password: string, salt: string, iterations: number): Prom
 
 export async function seal({ symmetric_encrypt_string: encrypt }: Pure, account: AccountKey, passkeys: readonly Passkey[], content: string): Promise<{ file: string; password: string }> {
     const key = await account.key(USE);
-    const salt = await saltFor(key, content);
+    const random = crypto.getRandomValues(new Uint8Array(32));
+    const salt = await saltFor(key, random, content);
     const password = await passwordFor(key, salt);
     const secret = await fileKey(password, salt, ITERATIONS);
     const file = {
@@ -49,7 +49,7 @@ export async function seal({ symmetric_encrypt_string: encrypt }: Pure, account:
         kdfIterations: ITERATIONS,
         encKeyValidation_DO_NOT_EDIT: encrypt(crypto.randomUUID(), secret),
         data: encrypt(content, secret),
-        nuthatch: { [USE]: await account.slots(USE, passkeys) },
+        nuthatch: { random: b64(random), [USE]: await account.slots(USE, passkeys) },
     };
     return { file: JSON.stringify(file), password };
 }
@@ -66,12 +66,12 @@ export function read(contents: string): Backup {
     throw new Error("Not a Nuthatch backup");
 }
 
-// Null: does not open file.
-async function passwordBy({ symmetric_decrypt_string: decrypt }: Pure, { salt, kdfIterations, data }: Backup, key: CryptoKey): Promise<string | null> {
+// Null: does not open file, or file is not as account wrote it. Whoever was given password can seal other content with it.
+async function passwordBy({ symmetric_decrypt_string: decrypt }: Pure, { salt, kdfIterations, data, nuthatch }: Backup, key: CryptoKey): Promise<string | null> {
     try {
         const password = await passwordFor(key, salt);
-        decrypt(data, await fileKey(password, salt, kdfIterations));
-        return password;
+        const content = decrypt(data, await fileKey(password, salt, kdfIterations));
+        return salt === (await saltFor(key, unb64(nuthatch.random), content)) ? password : null;
     } catch {
         return null;
     }

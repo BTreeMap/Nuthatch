@@ -54,6 +54,7 @@ test("the same secrets and contents give the same salt, slot and password for ev
         kdfType: 0,
         kdfIterations: 600_000,
         nuthatch: {
+            random: "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
             "backup v1": { BAQEBAQEBAQEBAQEBAQEBA: "1.VISELZKI5lSd2wWTN0TvLq15pKVHmv98+ZsJPJEvudtZzKxPhDvnVh5Fn8TJM1b7i/hsYzWKJ4abcC8JPR2DJkFDy9WKd+zS" },
         },
     });
@@ -83,9 +84,22 @@ test("the password of a backup is found with its account, or with a passkey that
 test("no password is given for a damaged file", async () => {
     const mine = await newAccount();
     const { file } = await seal(mine, CONTENT);
-    for (const damage of [{ salt: "AAAAAAAAAAAAAAAAAAAAAA==" }, { salt: "?" }, { salt: undefined }, { kdfIterations: 1 }, { kdfIterations: undefined }, { data: "2.a|b|c" }, { data: undefined }]) {
+    for (const damage of [{ salt: "AAAAAAAAAAAAAAAAAAAAAA==" }, { salt: "?" }, { salt: undefined }, { kdfIterations: 1 }, { kdfIterations: undefined }, { data: "2.a|b|c" }, { data: undefined }, { nuthatch: { ...JSON.parse(file).nuthatch, random: undefined } }]) {
         const damaged = backup.read(JSON.stringify({ ...JSON.parse(file), ...damage }));
         assert.equal(await backup.passwordByPasskey(PureCrypto, damaged, mine.prf, mine.id), null, JSON.stringify(damage));
+    }
+});
+
+test("no password is given for contents that the account did not write, even if they were sealed with it", async () => {
+    const mine = await newAccount();
+    const { file, password } = await seal(mine, CONTENT);
+    const key = Buffer.concat(keysOf(file, password));
+    const [own, other] = [JSON.parse(file), JSON.parse((await seal(mine, CONTENT)).file)];
+    const forged = JSON.stringify({ ...own, data: PureCrypto.symmetric_encrypt_string('{"items":[]}', key) });
+    assert.equal(unlock(forged, password), '{"items":[]}', "an app takes it");
+    for (const contents of [forged, JSON.stringify({ ...own, nuthatch: { ...own.nuthatch, random: other.nuthatch.random } })]) {
+        assert.equal(await backup.passwordByAccount(PureCrypto, backup.read(contents), mine.key), null);
+        assert.equal(await backup.passwordByPasskey(PureCrypto, backup.read(contents), mine.prf, mine.id), null);
     }
 });
 

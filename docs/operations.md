@@ -110,10 +110,11 @@ The server stores two wrapped keys with each passkey:
   wrap(child(account key, "passkey v1", credential ID), passkey key)
 
 A file has a member "nuthatch" next to those of Bitwarden's format:
+  "random"     32 random bytes, in base64
   "backup v1"  for each passkey, by its credential ID in base64url:
                wrap(child(passkey key, "backup v1"), backup key)
 
-salt      = first 16 bytes of child(backup key, "salt", 32 random bytes || SHA-512(content))
+salt      = first 16 bytes of child(backup key, "salt", random || SHA-512(content))
 password  = child(backup key, "password", salt), where each byte modulo 32 selects
             one character of 23456789abcdefghijkmnpqrstuvwxyz
 ```
@@ -123,7 +124,7 @@ HKDF is defined in RFC 5869 and AES key wrap in RFC 3394. The PRF output is the 
 - The server cannot open either wrapped key, because each requires the PRF output of a passkey.
 - A file and one of its passkeys give the backup key. It opens every backup of the account, and leads neither to the account key nor to the vault on the server.
 - A removed passkey no longer signs in, but together with an older file it still opens later backups.
-- Someone who was given the password of a file can encrypt other contents with it.
+- Someone who was given the password of a file can encrypt other contents with it. The page compares the salt with the contents and refuses such a file. An app does not notice.
 - A file shows the number of passkeys and their credential IDs.
 
 ## Upgrades
