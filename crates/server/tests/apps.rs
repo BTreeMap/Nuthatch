@@ -147,13 +147,18 @@ fn nobody_joins_with_keys_that_cannot_be_read() {
     let key = Passkey::new(
         base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, user).unwrap(),
     );
-    let mut join = |keys: Value| {
+    let mut join_with = |keys: Value, passkey: Value| {
         let mut body = who.clone();
-        body["keys"] = keys;
-        body["passkey"] = new_passkey(&key, &options["options"]);
+        (body["keys"], body["passkey"]) = (keys, passkey);
         http.call("POST", "/api/join", &[], body.to_string().as_bytes()).status
     };
     let good = keys();
+    for member in wrapped().as_object().unwrap().keys() {
+        let mut passkey = new_passkey(&key, &options["options"]);
+        passkey.as_object_mut().unwrap().remove(member);
+        assert_eq!(join_with(good.clone(), passkey), 400, "without {member}");
+    }
+    let mut join = |keys: Value| join_with(keys, new_passkey(&key, &options["options"]));
     for (member, bad) in
         [("userKeyId", Value::Null), ("accountKeys", Value::Null), ("accountKeys", json!({}))]
     {
@@ -164,6 +169,31 @@ fn nobody_joins_with_keys_that_cannot_be_read() {
     assert_eq!(join(json!([])), 400);
     assert_eq!(join(good), 200);
     assert_eq!(App::login(&s, &key, 1).sync()["profile"]["email"], email);
+}
+
+/// They open backups, so none may be lost or another passkey's.
+#[test]
+fn the_page_gets_back_the_keys_it_made_for_each_passkey() {
+    let s = Server::start();
+    let first = join(&s, "a@example.org");
+    let account_key =
+        |app: App| app.login["UserDecryptionOptions"]["WebAuthnPrfOption"]["WrappedAccountKey"].clone();
+    let mut page = App::page(&s, &first);
+    let options = page.call("POST", "/api/webauthn/options", Value::Null).ok().json();
+    let second = Passkey::new(first.user.clone());
+    let mut new = new_passkey(&second, &options["options"]);
+    (new["wrappedAccountKey"], new["wrappedPasskeyKey"]) = (json!("1.YWNjb3VudCAy"), json!("1.cGFzc2tleSAy"));
+    page.call("POST", "/api/webauthn", new.clone()).ok();
+
+    let id =
+        |key: &Passkey| base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, &key.id);
+    let list = page.get("/api/webauthn")["data"].clone();
+    for (key, made) in [(&first, wrapped()), (&second, new)] {
+        let listed = list.as_array().unwrap().iter().find(|p| p["credentialId"] == id(key)).unwrap();
+        assert_eq!(listed["wrappedPasskeyKey"], made["wrappedPasskeyKey"]);
+        assert_eq!(account_key(App::page(&s, key)), made["wrappedAccountKey"]);
+        assert_eq!(account_key(App::login(&s, key, 1)), Value::Null, "apps have no use for it");
+    }
 }
 
 /// Its token is good for an hour, but whose session it names is over.

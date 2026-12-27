@@ -40,13 +40,18 @@ struct PasskeyInfo {
     created: u64,
 }
 
-/// `Passkey::wrapped` in core: vault key under a key that only this passkey's PRF output opens.
+/// `Passkey::wrapped` in core. First three are Bitwarden's: vault key under a key that only this passkey's PRF output opens.
+/// `T`: text as sent, or JSON as stored, which goes out as it is.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Wrapped {
-    encrypted_user_key: String,
-    encrypted_public_key: String,
-    encrypted_private_key: String,
+struct Wrapped<T> {
+    encrypted_user_key: T,
+    encrypted_public_key: T,
+    encrypted_private_key: T,
+    /// page's own (`accountKey.ts`): this passkey opens it
+    wrapped_account_key: T,
+    /// account key opens it
+    wrapped_passkey_key: T,
 }
 
 /// `Ask::info` in core.
@@ -147,7 +152,7 @@ struct NewPasskey {
     registration: Registration,
     name: String,
     #[serde(flatten)]
-    wrapped: Wrapped,
+    wrapped: Wrapped<String>,
 }
 
 fn new_passkey(app: &App, new: &NewPasskey, who: u128) -> Answer<(u128, Passkey)> {
@@ -171,14 +176,13 @@ fn new_passkey(app: &App, new: &NewPasskey, who: u128) -> Answer<(u128, Passkey)
 pub fn passkeys(app: &App, c: &Claims, out: &mut Vec<u8>) -> Answer {
     out.raw(r#"{"object":"list","continuationToken":null,"data":"#);
     out.list(app.user(c)?.passkeys.pairs(), |out, (cred, p)| {
-        let (i, w): (PasskeyInfo, Wrapped) = (info(&p.info), info(&p.wrapped));
+        let (i, w): (PasskeyInfo, Wrapped<String>) = (info(&p.info), info(&p.wrapped));
         out.raw(r#"{"object":"webauthnCredential","prfStatus":0,"id":"#)
             .id(cred)
             .raw(r#","name":"#)
             .text(&i.name);
-        out.raw(r#","creationDate":"#).date(i.created);
-        out.raw(r#","encryptedUserKey":"#).text(&w.encrypted_user_key);
-        out.raw(r#","encryptedPublicKey":"#).text(&w.encrypted_public_key).raw("}");
+        out.raw(r#","creationDate":"#).date(i.created).raw(r#","credentialId":"#).text(&i.id);
+        out.raw(r#","wrappedPasskeyKey":"#).text(&w.wrapped_passkey_key).raw("}");
     });
     out.raw("}");
     Ok(())
@@ -447,10 +451,14 @@ fn sign_in(app: &mut App, g: &Grant, out: &mut Vec<u8>) -> Answer {
         r#","TrustedDeviceOption":{"HasAdminApproval":false,"HasLoginApprovingDevice":true,"HasManageResetPasswordPermission":false,"IsTdeOffboarding":false,"EncryptedPrivateKey":null,"EncryptedUserKey":null}"#
     });
     if let Some(p) = cred.and_then(|cred| u.passkeys.get(cred)) {
-        let (i, w): (PasskeyInfo, Wrapped) = (info(&p.info), info(&p.wrapped));
-        out.raw(r#","WebAuthnPrfOption":{"EncryptedPrivateKey":"#).text(&w.encrypted_private_key);
-        out.raw(r#","EncryptedUserKey":"#).text(&w.encrypted_user_key);
-        out.raw(r#","CredentialId":"#).text(&i.id).raw(r#","Transports":[]}"#);
+        let (i, w): (PasskeyInfo, Wrapped<&RawValue>) = (info(&p.info), info(&p.wrapped));
+        out.raw(r#","WebAuthnPrfOption":{"EncryptedPrivateKey":"#).raw(w.encrypted_private_key.get());
+        out.raw(r#","EncryptedUserKey":"#).raw(w.encrypted_user_key.get());
+        out.raw(r#","CredentialId":"#).text(&i.id).raw(r#","Transports":[]"#);
+        if c.device().is_none() {
+            out.raw(r#","WrappedAccountKey":"#).raw(w.wrapped_account_key.get());
+        }
+        out.raw("}");
     }
     out.raw("}}");
     if let Client::App { dev } = c.client {
@@ -613,9 +621,9 @@ pub fn sync(app: &mut App, c: &Claims, domains: bool, out: &mut Vec<u8>) -> Answ
     out.raw(r#","userDecryption":{"object":"userDecryption","masterPasswordUnlock":null,"userKeyId":"#);
     out.text(&Keyring::of(u).user_key_id).raw(r#","webAuthnPrfOptions":"#);
     out.list(u.passkeys.pairs(), |out, (_, p)| {
-        let (i, w): (PasskeyInfo, Wrapped) = (info(&p.info), info(&p.wrapped));
-        out.raw(r#"{"encryptedPrivateKey":"#).text(&w.encrypted_private_key);
-        out.raw(r#","encryptedUserKey":"#).text(&w.encrypted_user_key);
+        let (i, w): (PasskeyInfo, Wrapped<&RawValue>) = (info(&p.info), info(&p.wrapped));
+        out.raw(r#"{"encryptedPrivateKey":"#).raw(w.encrypted_private_key.get());
+        out.raw(r#","encryptedUserKey":"#).raw(w.encrypted_user_key.get());
         out.raw(r#","credentialId":"#).text(&i.id).raw(r#","transports":[]}"#);
     });
     out.raw("}}");

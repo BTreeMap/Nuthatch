@@ -4,7 +4,8 @@ import { read, write } from "./api.ts";
 import * as keys from "./keys.ts";
 import * as passkey from "./passkey.ts";
 import { load } from "./sdk.ts";
-import { unb64 } from "./lib/bytes.ts";
+import * as accountKey from "./lib/accountKey.ts";
+import { unb64, type Bytes } from "./lib/bytes.ts";
 import { Opener } from "./vault/open.ts";
 
 // Vault key stays in this file, gone with page.
@@ -18,11 +19,11 @@ export type State = { readonly user: User; readonly why?: undefined } | { readon
 
 interface Token extends api.Tokens {
     AccountKeys: keys.AccountKeys;
-    UserDecryptionOptions: { WebAuthnPrfOption: keys.PrfOption };
+    UserDecryptionOptions: { WebAuthnPrfOption: keys.PrfOption & { WrappedAccountKey: string } };
 }
 
 let state: State = {};
-let held: { user: User; vaultKey: string; opener: Opener; passkey?: ArrayBuffer; touched: number } | undefined;
+let held: { user: User; vaultKey: string; account: accountKey.AccountKey; opener: Opener; passkey?: Bytes; touched: number } | undefined;
 const screens = new Set<() => void>();
 
 export const get = () => state;
@@ -58,7 +59,7 @@ function userIn(token: string): User {
     return { id: sub, email };
 }
 
-async function enter({ key, answer }: passkey.Touched): Promise<void> {
+async function enter({ prf, id, answer }: passkey.Touched): Promise<void> {
     const form = new URLSearchParams({
         grant_type: "webauthn",
         client_id: "web",
@@ -70,9 +71,10 @@ async function enter({ key, answer }: passkey.Touched): Promise<void> {
     if (held && held.user.id !== user.id) throw new Error("Passkey for another account");
     const s = await loadSdk();
     const option = token.UserDecryptionOptions.WebAuthnPrfOption;
-    const vaultKey = keys.unwrap(s, option, key);
+    const account = accountKey.open(prf, option.WrappedAccountKey);
+    const vaultKey = await keys.unwrap(s, option, prf);
     const opener = held?.opener ?? new Opener(s, vaultKey, await keys.unlock(s, user, vaultKey, token.AccountKeys));
-    held = { user, vaultKey, opener, passkey: unb64(option.CredentialId).buffer, touched: Date.now() };
+    held = { user, vaultKey, account, opener, passkey: id, touched: Date.now() };
     api.begin(token, () => signOut("Your session has ended"));
     if (!state.user) become({ user });
 }
@@ -85,7 +87,7 @@ export async function signIn(): Promise<void> {
 // For what has no undo: touch under two minutes old, by passkey that signed in.
 export async function recently(): Promise<void> {
     const { touched, passkey: id } = mine();
-    if (Date.now() - touched > 100_000) await enter(await passkey.touch(await options(), id));
+    if (Date.now() - touched > 100_000) await enter(await passkey.touch(await options(), id && [id]));
 }
 
 // Server keeps no session of page: nothing to tell it.
@@ -111,13 +113,14 @@ export async function join(invite: string, email: string, onSecond: () => void):
     const { options: make, userId } = await write<{ options: Parameters<typeof passkey.create>[0]; userId: string }>("POST", "api/join/options", { invite, email });
     const made = await passkey.create(make);
     onSecond();
-    const touched = await passkey.touch(await options(), made.id);
+    const touched = await passkey.touch(await options(), [made.id]);
+    const { prf, id } = touched;
     const account = await keys.makeAccount(s, userId);
     await write("POST", "api/join", {
         invite,
         email,
         keys: account.keys,
-        passkey: { registration: made.registration, name: `${system()} passkey`, ...keys.wrapFor(s, touched.key, account.vaultKey) },
+        passkey: { registration: made.registration, name: `${system()} passkey`, ...(await keys.wrapFor(s, prf, account.vaultKey)), ...(await accountKey.create(prf, id)) },
     });
     await enter(touched);
 }
@@ -128,8 +131,9 @@ export async function addPasskey(name: string, onSecond: () => void): Promise<vo
     const { options: make } = await write<{ options: Parameters<typeof passkey.create>[0] }>("POST", "api/webauthn/options");
     const made = await passkey.create(make);
     onSecond();
-    const { key } = await passkey.touch(await options(), made.id);
-    await write("POST", "api/webauthn", { registration: made.registration, name, ...keys.wrapFor(s, key, mine().vaultKey) });
+    const { prf, id } = await passkey.touch(await options(), [made.id]);
+    const { vaultKey, account } = mine();
+    await write("POST", "api/webauthn", { registration: made.registration, name, ...(await keys.wrapFor(s, prf, vaultKey)), ...(await account.wrapFor(prf, id)) });
 }
 
 export async function removePasskey(id: string): Promise<void> {

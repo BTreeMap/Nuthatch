@@ -2,7 +2,7 @@
 
 Nuthatch = self-hosted Bitwarden server. Passkey only, personal vaults only. Rust core verified in Verus. Goal: rules that guard vault proved on code that runs.
 
-State: server, page (account, read-only vault) work. Tests run official Chromium extension and Linux desktop app. Tried by hand: Android. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too). Not tried: iOS, Firefox, Safari, desktop on macOS and Windows.
+State: server, page (account, read-only vault) work. Tests run official Chromium extension and Linux desktop app. Tried by hand: Android. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too, and leave account key and passkey's key in `wrapped` as they are). Not tried: iOS, Firefox, Safari, desktop on macOS and Windows.
 
 ## How to use this file
 
@@ -33,7 +33,9 @@ Server stores bytes it cannot open:
 - V2 account encryption only.
 
 Keys stay in page, and go when it goes:
-- PRF output never leaves browser. `passkey.ts` builds JSON sent to server field by field. Vault key never leaves `session.ts`: screens get functions, not key.
+- PRF output never leaves browser. `passkey.ts` builds JSON sent to server field by field. Vault key and account key never leave `session.ts`: screens get functions, not key.
+- Account key (`lib/accountKey.ts`) = Nuthatch's own, for what has to open without Bitwarden's keys or without server. Not Bitwarden's `AccountKeys`. Made with account, never changes. Server keeps two wrapped keys with each passkey: account key under passkey's, passkey's under account key. So every passkey reaches it, and it makes something for a passkey that is not there. Passkey without both is refused.
+- New use of account key = new name in `Use`. File for user holds that use's key only, wrapped for each passkey. Account key, even wrapped, goes to server alone.
 - SDK makes account keys only through call that posts them. Page answers that call itself (`makeAccount`); only wrapped keys go on to `/api/join`.
 - Keys go when tab closes, signs out, reloads (`pagehide`), or session ends, by clock (`api.ts`). Server is not told: it keeps nothing of page.
 - Vault leaves page only as file sealed with user's password (backup), or item by item on click. Backup needs passkey touch under two minutes old: whole vault leaves at once.
@@ -208,7 +210,7 @@ Here:
 - Image holds `/nuthatch` alone, uid 65532: roots for relay's TLS are in binary.
 - Settings in `crates/server/src/main.rs`.
 - No organizations, Send, emergency access, SSO, admin web page. Operator work = CLI on host.
-- Crypto in one module (`crypto.rs`). Hash, MAC, key derivation that only server reads = BLAKE3: tokens, challenges, invitations, links, export code, stored secrets, rows, page tags. Others fix it = theirs: SHA-256 (WebAuthn), SHA-1 (WebSocket). Signatures, randomness = AWS-LC. Exceptions: `postgres-protocol` signs in to database with its own; TLS to relay = rustls on AWS-LC, Mozilla roots, inside `ureq`.
+- Crypto in one module (`crypto.rs`). Hash, MAC, key derivation that only server reads = BLAKE3: tokens, challenges, invitations, links, export code, stored secrets, rows, page tags. Others fix it = theirs: SHA-256 (WebAuthn), SHA-1 (WebSocket). Signatures, randomness = AWS-LC. Page = WebCrypto, standard constructions: HKDF-SHA-512 and AES key wrap for own keys. Exceptions: `postgres-protocol` signs in to database with its own; TLS to relay = rustls on AWS-LC, Mozilla roots, inside `ureq`.
 - `unsafe` forbidden in `server`, `http` and `postgres` crates.
 - `crates/http`, `crates/postgres` know nothing of Nuthatch: no route, no SQL, no key. `http` = bytes in caller's buffers, no I/O. `postgres` = one socket, no thread; `Session` waits, `Nonblocking` never does. Which headers, statements and settings this server wants = `http.rs`, `store.rs`, `db.rs`, `reader.rs`, `parts.rs`.
 - Bitwarden's `sdk-internal` only on page, exact version from npm, never patched: bundler minifies its script, WebAssembly served as published. Server crates never depend on it.
@@ -283,6 +285,7 @@ EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concur
 | `crates/server/src/{file,transfer}.rs` | Attachments: entries; one file through one connection |
 | `crates/server/tests` | Real binary over TCP, software passkey |
 | `frontend/src/{session,keys,passkey,api,sdk}.ts` | Who is signed in and what their keys do; SDK calls; WebAuthn; requests; loading SDK |
+| `frontend/src/lib/accountKey.ts` | Nuthatch's own keys |
 | `frontend/src/ui`, `frontend/src/vault` | Account screens; vault, read-only |
 | `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser |
 | `frontend/icon/mark.svg` | Icon source. `frontend/icon/icons.sh` makes `frontend/public` from it |

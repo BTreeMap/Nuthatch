@@ -1141,6 +1141,7 @@ refused: This code is not valid. The current one is on the account page.
       "EncryptedPrivateKey": "2.cHJp|a|b"
       "EncryptedUserKey": "4.dXNlcg=="
       "Transports": []
+      "WrappedAccountKey": "1.YWNjb3VudA=="
     }
   }
   "access_token": {
@@ -1182,12 +1183,12 @@ refused: This code is not valid. The current one is on the account page.
   "data": [
     {
       "creationDate": "a date"
-      "encryptedPublicKey": "2.cHVi|a|b"
-      "encryptedUserKey": "4.dXNlcg=="
+      "credentialId": "random"
       "id": "id-10"
       "name": "Key"
       "object": "webauthnCredential"
       "prfStatus": 0
+      "wrappedPasskeyKey": "1.cGFzc2tleQ=="
     }
   ]
   "object": "list"
@@ -1220,12 +1221,12 @@ heard by browser, desktop: [1,{},null,"ReceiveMessage",[{"ContextId":null,"Paylo
     {"id":"id-10","object":"webauthnCredential"}
     {
       "creationDate": "a date"
-      "encryptedPublicKey": "2.cHVi|a|b"
-      "encryptedUserKey": "4.dXNlcg=="
+      "credentialId": "random"
       "id": "id-11"
       "name": "Key"
       "object": "webauthnCredential"
       "prfStatus": 0
+      "wrappedPasskeyKey": "1.cGFzc2tleQ=="
     }
   ]
   "object": "list"

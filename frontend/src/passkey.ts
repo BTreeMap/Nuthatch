@@ -1,4 +1,4 @@
-import { b64url, expand, unb64, utf8 } from "./lib/bytes.ts";
+import { b64url, unb64, utf8, type Bytes } from "./lib/bytes.ts";
 
 export class NoPrf extends Error {
     constructor() {
@@ -42,8 +42,10 @@ export interface TouchOptions {
 }
 
 export interface Touched {
-    key: Uint8Array;
-    answer: object;
+    // Secret of this passkey, same every time. Stays in browser: `answer` is built field by field.
+    readonly prf: Bytes;
+    readonly id: Bytes;
+    readonly answer: object;
 }
 
 const as = <T>(credential: PublicKeyCredential | null) => credential as (PublicKeyCredential & { response: T }) | null;
@@ -65,7 +67,7 @@ export async function create(options: CreateOptions) {
     if (!made?.getClientExtensionResults().prf?.enabled) throw new NoPrf();
     const r = made.response;
     return {
-        id: made.rawId,
+        id: new Uint8Array(made.rawId),
         registration: {
             authenticatorData: b64url(r.getAuthenticatorData()),
             clientDataJSON: b64url(r.clientDataJSON),
@@ -78,8 +80,8 @@ export async function create(options: CreateOptions) {
 // As in apps: one passkey opens vault everywhere.
 const SALT = "passwordless-login";
 
-// Key never goes to server: answer is built field by field.
-export async function touch(options: TouchOptions, id?: ArrayBuffer): Promise<Touched> {
+// By one of `ids`, or by any.
+export async function touch(options: TouchOptions, ids: readonly Bytes[] = []): Promise<Touched> {
     const first = await crypto.subtle.digest("SHA-256", utf8.encode(SALT));
     const got = as<AuthenticatorAssertionResponse>(
         await prompt(() =>
@@ -89,7 +91,7 @@ export async function touch(options: TouchOptions, id?: ArrayBuffer): Promise<To
                     rpId: options.rpId,
                     timeout: options.timeout,
                     userVerification: options.userVerification,
-                    allowCredentials: id ? [{ type: "public-key", id }] : [],
+                    allowCredentials: ids.map((id) => ({ type: "public-key", id })),
                     extensions: { prf: { eval: { first } } },
                 },
             }),
@@ -97,10 +99,10 @@ export async function touch(options: TouchOptions, id?: ArrayBuffer): Promise<To
     );
     const prf = got?.getClientExtensionResults().prf?.results?.first;
     if (!got || !prf) throw new NoPrf();
-    const secret = new Uint8Array(prf as ArrayBuffer);
     const r = got.response;
     return {
-        key: new Uint8Array([...(await expand(secret, "enc")), ...(await expand(secret, "mac"))]),
+        prf: new Uint8Array(prf as ArrayBuffer),
+        id: new Uint8Array(got.rawId),
         answer: {
             id: got.id,
             rawId: b64url(got.rawId),

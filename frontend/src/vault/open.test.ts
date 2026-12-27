@@ -65,9 +65,9 @@ test("a one-time code is that of RFC 6238", () => {
     assert.deepEqual(opener.code("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 59_000), { code: "287082", period: 30 });
 });
 
-test("a passkey opens the vault key that was wrapped for it", () => {
-    const passkeyKey = crypto.getRandomValues(new Uint8Array(64));
-    const { encryptedPrivateKey, encryptedUserKey } = keys.wrapFor(sdk, passkeyKey, account.vaultKey);
-    assert.equal(keys.unwrap(sdk, { EncryptedPrivateKey: encryptedPrivateKey, EncryptedUserKey: encryptedUserKey, CredentialId: "" }, passkeyKey), account.vaultKey);
+test("a passkey opens the vault key that was wrapped for it", async () => {
+    const prf = crypto.getRandomValues(new Uint8Array(32));
+    const { encryptedPrivateKey, encryptedUserKey } = await keys.wrapFor(sdk, prf, account.vaultKey);
+    assert.equal(await keys.unwrap(sdk, { EncryptedPrivateKey: encryptedPrivateKey, EncryptedUserKey: encryptedUserKey }, prf), account.vaultKey);
     assert.ok(b64(unb64(account.vaultKey)) === account.vaultKey);
 });
