@@ -230,6 +230,96 @@ fn a_log_is_folded_when_it_has_grown_large() {
     assert_eq!([a.sync(), b.sync()], before);
 }
 
+/// Device that slept meanwhile asks later, and by then rows say it in another way.
+#[test]
+fn a_sign_out_is_remembered_until_the_device_signs_in_again() {
+    let mut s = Server::start();
+    let key = join(&s, "a@example.org");
+    let [mut a, mut gone] = [1, 2].map(|n| App::login(&s, &key, n));
+    a.call("DELETE", &format!("/api/devices/{}", gone.device), Value::Null).ok();
+    let rows = || count(s.sql("SELECT count(*) FROM nuthatch_log"));
+    let big = cipher(&format!("2.{}|x|y", "x".repeat(200_000)));
+    let made = a.call("POST", "/api/ciphers", big).ok().json();
+    let path = format!("/api/ciphers/{}/partial", made["id"].as_str().unwrap());
+    let mut most = rows();
+    while rows() >= most {
+        assert_eq!(gone.renew(), Renewal::Ended);
+        most = rows();
+        a.call("PUT", &path, json!({"folderId": null, "favorite": true})).ok();
+    }
+    for _ in 0..2 {
+        s.kill();
+        s.boot();
+        gone.reconnect(&s);
+        assert_eq!(gone.renew(), Renewal::Ended);
+        assert_eq!(gone.call("GET", "/api/sync", Value::Null).status, 503);
+    }
+    let mut back = App::login(&s, &key, 2);
+    assert_eq!((back.renew(), gone.renew()), (Renewal::Renewed, Renewal::Unknown));
+    back.sync();
+}
+
+fn restore(from: &Server) -> Server {
+    let mut restored = Server::new();
+    restored.boot();
+    restored.kill();
+    copy(&mut database(&from.database), &restored, "");
+    restored
+}
+
+/// After a loss, newest copy of a vault may be in an app. Nobody ended these sessions, so no app may hear that.
+#[test]
+fn a_restore_deletes_no_vault() {
+    let mut s = Server::start();
+    let key = join(&s, "a@example.org");
+    let [mut a, mut b] = [1, 2].map(|n| App::login(&s, &key, n));
+    let sign_out = |app: &mut App, other: &App| {
+        app.call("DELETE", &format!("/api/devices/{}", other.device), Value::Null).ok();
+    };
+    sign_out(&mut a, &b);
+    let mut old = restore(&s);
+
+    let [mut again, mut c] = [2, 3].map(|n| App::login(&s, &key, n));
+    sign_out(&mut c, &a);
+    assert_eq!([&mut a, &mut b, &mut again, &mut c].map(App::renew), {
+        use Renewal::*;
+        [Ended, Unknown, Renewed, Renewed]
+    });
+    s.kill();
+    old.boot();
+    let mut empty = Server::start();
+    for (server, told) in [
+        // sign-out of `a` is forgotten, `again` is not taken for `b`
+        (&mut old, [Renewal::Renewed, Renewal::Ended, Renewal::Unknown, Renewal::Unknown]),
+        (&mut empty, [Renewal::Unknown, Renewal::Unknown, Renewal::Unknown, Renewal::Unknown]),
+    ] {
+        for (app, told) in [&mut a, &mut b, &mut again, &mut c].into_iter().zip(told) {
+            app.reconnect(server);
+            assert_eq!(app.renew(), told);
+            let live = told == Renewal::Renewed;
+            assert_eq!(app.call("GET", "/api/sync", Value::Null).status, if live { 200 } else { 503 });
+        }
+    }
+}
+
+#[test]
+fn another_server_secret_signs_no_device_out() {
+    let mut s = Server::start();
+    let key = join(&s, "a@example.org");
+    let (mut app, mut page) = (App::login(&s, &key, 1), App::page(&s, &key));
+    let before = app.sync();
+    s.kill();
+    s.env.push(("NUTHATCH_SERVER_SECRET", SECRET.replace("tests", "other tests")));
+    s.boot();
+    app.reconnect(&s);
+    page.reconnect(&s);
+    let status = |app: &mut App| app.call("GET", "/api/sync", Value::Null).status;
+    // page keeps no vault and has to ask for a passkey
+    assert_eq!((status(&mut app), status(&mut page)), (503, 401));
+    assert_eq!(app.renew(), Renewal::Renewed);
+    assert_eq!(app.sync(), before);
+}
+
 #[test]
 fn a_backup_made_while_the_server_works_can_be_restored() {
     let mut s = Server::start();
@@ -297,6 +387,6 @@ fn one_account_moves_to_another_database() {
     assert_eq!(a.http.call("GET", &url, &[], b"").ok().body, b"abcde");
     a.call("POST", "/api/ciphers", cipher("2.more|x|y")).ok();
     b.reconnect(&other);
-    assert_eq!(b.call("GET", "/api/sync", Value::Null).status, 401);
+    assert_eq!(b.call("GET", "/api/sync", Value::Null).status, 503);
     assert_eq!(count(other.sql("SELECT count(DISTINCT owner) FROM nuthatch_log")), 1);
 }

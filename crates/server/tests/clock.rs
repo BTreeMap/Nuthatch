@@ -21,16 +21,10 @@ fn sync(s: &Server, app: &App) -> u16 {
     app.again(s).call("GET", "/api/sync", Value::Null).status
 }
 
-fn renew(s: &Server, app: &App) -> Answer {
-    let body =
-        form(&[("grant_type", "refresh_token"), ("refresh_token", &app.refresh), ("client_id", "browser")]);
-    Http::new(s.port).call("POST", "/identity/connect/token", &[], &body)
-}
-
 /// After more than an hour: new token, new connection.
 fn wake(s: &Server, app: &mut App) {
-    app.token = renew(s, app).ok().json()["access_token"].as_str().unwrap().to_owned();
     app.reconnect(s);
+    assert_eq!(app.renew(), Renewal::Renewed);
 }
 
 #[test]
@@ -70,11 +64,11 @@ fn an_access_token_lasts_an_hour_and_its_device_renews_it() {
     s.pass(HOUR - 30);
     assert_eq!(sync(&s, &app), 200);
     s.pass(60);
-    assert_eq!(sync(&s, &app), 401);
+    assert_eq!(sync(&s, &app), 503);
     wake(&s, &mut app);
     assert_eq!(sync(&s, &app), 200);
     app.token = old;
-    assert_eq!(sync(&s, &app), 401);
+    assert_eq!(sync(&s, &app), 503);
 }
 
 #[test]
@@ -99,7 +93,7 @@ fn a_socket_outlives_its_token_and_stays_awake() {
         assert_eq!(socket.frame(), Some((2, b"\x02\x91\x06".to_vec())));
     }
     s.pass(HOUR);
-    assert_eq!(sync(&s, &app), 401);
+    assert_eq!(sync(&s, &app), 503);
     assert!(!socket.is_over());
     App::login(&s, &key, 2).call("POST", "/api/ciphers", cipher("2.a|b|c")).ok();
     assert_eq!(socket.heard().len(), 1);
@@ -134,10 +128,10 @@ fn passkey_changes_need_a_touch_in_the_last_two_minutes() {
     s.pass(100);
     assert_eq!(add(&s, &app), 200);
     s.pass(40);
-    assert_eq!(add(&s, &app), 403);
+    assert_eq!(add(&s, &app), 400);
     let id = app.again(&s).get("/api/webauthn")["data"][0]["id"].as_str().unwrap().to_owned();
     let gone = app.again(&s).call("DELETE", &format!("/api/webauthn/{id}"), Value::Null);
-    assert_eq!(gone.status, 403);
+    assert_eq!(gone.status, 400);
     assert_eq!(app.again(&s).get("/api/webauthn")["data"].as_array().unwrap().len(), 2);
 }
 
@@ -219,7 +213,7 @@ fn an_invitation_lasts_as_long_as_it_says() {
     ask(&s, &link).ok();
     s.pass(2 * HOUR);
     let late = ask(&s, &link);
-    assert_eq!((late.status, late.message().contains("invalid or has expired")), (403, true));
+    assert_eq!((late.status, late.message().contains("invalid or has expired")), (400, true));
 }
 
 #[test]

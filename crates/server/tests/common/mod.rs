@@ -8,6 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 pub use nuthatch_postgres::{Row, Session, Target};
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::process::{Child, ChildStderr, Command, Stdio};
@@ -468,9 +469,46 @@ impl Answer {
     }
 }
 
+fn has(text: &[u8], word: &[u8]) -> bool {
+    text.windows(word.len()).any(|w| w == word)
+}
+
+/// Who waits for an answer.
+#[derive(Clone, Copy, Default)]
+struct Asks {
+    /// account page: keeps no vault
+    page: bool,
+    renewal: bool,
+}
+
+impl Asks {
+    fn of(path: &str, headers: &[(&str, &str)], body: &[u8]) -> Asks {
+        let token = headers.iter().find(|(name, _)| *name == "authorization").map(|(_, value)| *value);
+        let sealed = token.or(path.split_once("access_token=").map(|(_, token)| token)).unwrap_or_default();
+        // first byte says what kind of token it is
+        let sealed = B64.decode(sealed.rsplit(['.', ' ']).next().unwrap()).unwrap_or_default();
+        let renewal = path == "/identity/connect/token" && has(body, b"grant_type=refresh_token");
+        Asks { page: sealed.first() == Some(&5), renewal }
+    }
+
+    /// Apps delete their vault on 401, on 403, and on this word when they renew their token. No test may see one of these
+    /// where no session was ended: `App::renew` says who was told.
+    #[track_caller]
+    fn accept(self, answer: &Answer) {
+        let ends = match answer.status {
+            200 => return,
+            401 => !self.page,
+            403 => true,
+            _ => !self.renewal && has(&answer.body, b"invalid_grant"),
+        };
+        assert!(!ends, "an app deletes its vault on this: {} {}", answer.status, answer.message());
+    }
+}
+
 pub struct Http {
     pub stream: TcpStream,
     buf: Vec<u8>,
+    asked: VecDeque<Asks>,
 }
 
 impl Http {
@@ -478,7 +516,7 @@ impl Http {
         let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream.set_nodelay(true).unwrap();
         stream.set_read_timeout(Some(LATE)).unwrap();
-        Http { stream, buf: Vec::new() }
+        Http { stream, buf: Vec::new(), asked: VecDeque::new() }
     }
 
     pub fn send(
@@ -495,9 +533,11 @@ impl Http {
         for (k, v) in headers {
             text += &format!("{k}: {v}\r\n");
         }
+        self.asked.push_back(Asks::of(path, headers, body));
         self.stream.write_all(&[text.as_bytes(), b"\r\n", body].concat())
     }
 
+    #[track_caller]
     pub fn read(&mut self) -> std::io::Result<Answer> {
         let head = loop {
             if let Some(at) = self.buf.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -515,7 +555,11 @@ impl Http {
         }
         let body = self.buf[head..head + length].to_vec();
         self.buf.drain(..head + length);
-        Ok(Answer { status: text[9..12].parse().unwrap(), head: text, body })
+        let answer = Answer { status: text[9..12].parse().unwrap(), head: text, body };
+        if answer.status != 100 {
+            self.asked.pop_front().unwrap_or_default().accept(&answer);
+        }
+        Ok(answer)
     }
 
     pub fn fill(&mut self) -> std::io::Result<()> {
@@ -706,6 +750,16 @@ pub fn keys() -> Value {
     json!({"userKeyId": "a1b2", "accountKeys": account_keys()})
 }
 
+/// What app does when its access token has run out.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Renewal {
+    Renewed,
+    /// signs out and deletes its vault
+    Ended,
+    /// keeps its vault and asks again later
+    Unknown,
+}
+
 pub struct App {
     pub http: Http,
     pub device: String,
@@ -824,6 +878,33 @@ impl App {
     pub fn reconnect(&mut self, s: &Server) {
         self.http = Http::new(s.port);
     }
+
+    #[track_caller]
+    pub fn renew(&mut self) -> Renewal {
+        self.ask_renewal();
+        self.renewal()
+    }
+
+    pub fn ask_renewal(&mut self) {
+        let ask =
+            [("grant_type", "refresh_token"), ("client_id", "browser"), ("refresh_token", &*self.refresh)];
+        self.http.send("POST", "/identity/connect/token", &[], &form(&ask)).unwrap();
+    }
+
+    #[track_caller]
+    pub fn renewal(&mut self) -> Renewal {
+        let answer = self.http.read().unwrap();
+        let told = answer.json();
+        match (answer.status, told["error"].as_str()) {
+            (200, None) => {
+                self.token = told["access_token"].as_str().unwrap().to_owned();
+                Renewal::Renewed
+            }
+            (400, Some("invalid_grant")) => Renewal::Ended,
+            (503, _) => Renewal::Unknown,
+            _ => panic!("{} {told}", answer.status),
+        }
+    }
 }
 
 /// Never same twice: app seals each item with fresh randomness.
@@ -857,6 +938,13 @@ pub fn connect(s: &Server, hub: &str) -> Http {
     assert_eq!(socket.read().unwrap().status, 101);
     socket
 }
+
+/// What update is about, by apps' numbers. MessagePack: four letters, then number.
+pub fn topic(frame: &[u8]) -> u8 {
+    frame[frame.windows(4).position(|w| w == b"Type").unwrap() + 4]
+}
+
+pub const SIGNED_OUT: u8 = 11;
 
 /// One frame, mask zero.
 pub fn greet(socket: &mut Http) {

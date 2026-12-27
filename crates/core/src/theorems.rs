@@ -58,8 +58,10 @@ proof fn three_doors(u: Option<User>, r: Req, now: u64)
         decide(u, r, now).1 is Token ==> u is Some && match r {
             Req::Login { by, .. } => u->0.passkeys.contains_key(by.cred) && by.public
                 == u->0.passkeys[by.cred].public && now - by.issued <= 600_000,
-            Req::Refresh { dev, secret, .. } => u->0.devices.contains_key(dev) && secret
-                == u->0.devices[dev].secret,
+            Req::Refresh { dev, secret, .. } => u->0.devices.contains_key(dev) && match u->0.devices[dev] {
+                Session::Live { device } => secret == device.secret,
+                Session::Ended { .. } => false,
+            },
             Req::Enter { rq, code, .. } => u->0.asks.contains_key(rq) && code == u->0.asks[rq].code
                 && u->0.asks[rq].key is Some,
             _ => false,
@@ -74,7 +76,7 @@ proof fn token_is_honest(u: Option<User>, r: Req, now: u64)
             let c = decide(u, r, now).1->Token_0;
             let v = effect(u, decide(u, r, now).0)->0;
             c.uid == subject(r) && c.epoch == u->0.epoch && match c.client {
-                Client::App { dev } => v.devices.contains_key(dev),
+                Client::App { dev } => v.devices.contains_key(dev) && v.devices[dev] is Live,
                 Client::Page { touched } => r is Login && r->by.page && touched == now && v.devices == u->0.devices,
             }
         },
@@ -249,8 +251,13 @@ proof fn rotation_revokes(u: User, c: Claims, op: Op, now: u64)
         ({
             let (change, resp) = decide(Some(u), Req::Authed { claims: c, op }, now);
             let v = effect(Some(u), change)->0;
-            change is Keep && (resp is Denied || resp is Conflict) || v.epoch == u.epoch + 1 && v.devices
-                =~= Map::<u128, Device>::empty() && v.asks =~= Map::<u128, Ask>::empty()
+            change is Keep && (resp is Denied || resp is Conflict) || {
+                &&& v.epoch == u.epoch + 1
+                &&& v.asks =~= Map::<u128, Ask>::empty()
+                &&& v.devices.dom() =~= u.devices.dom()
+                &&& forall|dev: u128| #[trigger] v.devices.contains_key(dev) ==> v.devices[dev] is Ended
+                    && v.devices[dev].secret() == u.devices[dev].secret()
+            }
         }),
 {
 }
@@ -280,6 +287,83 @@ proof fn sign_out_holds(u: User, c: Claims, old: Claims, dev: u128, op: Op, t1: 
         ({
             let v = effect(Some(u), decide(Some(u), Req::Authed { claims: c, op: Op::DropDevice { dev } }, t1).0);
             decide(v, Req::Authed { claims: old, op }, t2).1 == Resp::Denied
+        }),
+{
+}
+
+/// An ended session gets nothing, whatever it sends. This holds until its device signs in again.
+proof fn an_end_is_final(u: User, dev: u128, old: Claims, op: Op, uid: u128, secret: Seq<u8>, r: Req, now: u64)
+    requires
+        u.devices.contains_key(dev) && u.devices[dev] is Ended,
+        old.client == (Client::App { dev }),
+    ensures
+        !live(u, old, now),
+        decide(Some(u), Req::Authed { claims: old, op }, now).1 == Resp::Denied,
+        !(decide(Some(u), Req::Refresh { uid, dev, secret }, now).1 is Token),
+        ({
+            let (change, resp) = decide(Some(u), r, now);
+            let v = effect(Some(u), change);
+            let signs_in = (r is Login || r is Enter) && resp is Token && resp->Token_0.client == (Client::App { dev });
+            signs_in || v is Some && v->0.devices.contains_key(dev) && v->0.devices[dev] == u.devices[dev]
+        }),
+{
+}
+
+/// A device that was signed out, or whose vault got a new key, is told at its next renewal.
+proof fn an_end_is_told(u: User, c: Claims, op: Op, uid: u128, dev: u128, t1: u64, t2: u64)
+    requires
+        u.devices.contains_key(dev) && u.devices[dev] is Live,
+        op is DropDevice && op->DropDevice_dev == dev || op is Rekey,
+        decide(Some(u), Req::Authed { claims: c, op }, t1).1 is Done || decide(
+            Some(u),
+            Req::Authed { claims: c, op },
+            t1,
+        ).1 is Rev,
+    ensures
+        ({
+            let v = effect(Some(u), decide(Some(u), Req::Authed { claims: c, op }, t1).0);
+            let told = decide(v, Req::Refresh { uid, dev, secret: u.devices[dev].secret() }, t2).1;
+            told is Ended || t2 >= LIMIT || v->0.rev >= LIMIT || v->0.epoch >= LIMIT
+        }),
+{
+}
+
+/// ... and nobody else is ever told so. In any history of this server, that answer has its cause: somebody signed in
+/// ended the very session that asks, by signing its device out or by changing the vault key.
+proof fn an_end_has_its_cause(rs: Seq<(Req, u64)>, uid: u128, dev: u128, secret: Seq<u8>, now: u64) -> (i: int)
+    requires
+        step(run(Map::empty(), rs), Req::Refresh { uid, dev, secret }, now).1 is Ended,
+    ensures
+        0 <= i < rs.len(),
+        ({
+            let before = run(Map::empty(), rs.take(i));
+            let (r, t) = rs[i];
+            &&& before.contains_key(uid) && before[uid].devices.contains_key(dev)
+            &&& before[uid].devices[dev] is Live && before[uid].devices[dev].secret() == secret
+            &&& r is Authed && r->claims.uid == uid && live(before[uid], r->claims, t)
+            &&& r->op is DropDevice && r->op->DropDevice_dev == dev || r->op is Rekey
+        }),
+    decreases rs.len(),
+{
+    let earlier = rs.drop_last();
+    let before = run(Map::empty(), earlier);
+    if step(before, Req::Refresh { uid, dev, secret }, 0).1 is Ended {
+        let i = an_end_has_its_cause(earlier, uid, dev, secret, 0);
+        assert(earlier.take(i) =~= rs.take(i));
+        i
+    } else {
+        assert(earlier =~= rs.take(rs.len() - 1));
+        rs.len() - 1
+    }
+}
+
+/// Apps also sign out when the account's epoch, which they are shown as its security stamp, changes. It changes only
+/// together with the end of every session.
+proof fn a_new_epoch_ends_all(u: User, r: Req, now: u64)
+    ensures
+        ({
+            let v = effect(Some(u), decide(Some(u), r, now).0)->0;
+            v.epoch != u.epoch ==> forall|dev: u128| #[trigger] v.devices.contains_key(dev) ==> v.devices[dev] is Ended
         }),
 {
 }

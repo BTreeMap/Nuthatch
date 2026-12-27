@@ -11,7 +11,7 @@ mod copies;
 mod saves;
 
 use crate::api::{self, Next};
-use crate::app::{App, Refusal, UNREADABLE};
+use crate::app::{App, Refusal, SIGNED_OUT, UNKNOWN, UNREADABLE};
 use crate::file;
 use crate::http::{MAX_OPEN_BODY, Manner, Parsed, Reply, parse};
 use crate::hub::{self, Push, Seat, Socket, Topic};
@@ -406,7 +406,7 @@ impl Loop {
                     }
                     let purpose = match sent {
                         // not signed in: need not send it at all
-                        Err(refusal) if refusal.0 == 401 => {
+                        Err(refusal) if refusal == SIGNED_OUT || refusal == UNKNOWN => {
                             Reply::new(&mut conn.output, Manner::LAST).error(refusal.0, refusal.1);
                             conn.last = true;
                             Err(refusal)

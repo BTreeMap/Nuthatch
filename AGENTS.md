@@ -73,6 +73,13 @@ Damage stays where it is, and is never covered up:
 - Row changed, missing in between, or of another user = that account is shut, others go on. Nothing of it is deleted, attachments neither.
 - Fold = user's rows up to a saved one become one row. Made from rows alone, each checked, never from memory: else damage gets a fresh checksum. Proved: changes nothing at any time, whatever was added behind meanwhile. Takes place of newest of them, only if that still begins with same `tip`, so newest row never goes away. Old rows go by `DELETE`, never `TRUNCATE`: a dump under way must see them.
 
+App's copy may be last one, and app deletes it when it is signed out:
+- Session that server does not know = signed out, or database is empty or older than sign-in. Absence proves neither. Only record that this very session was ended orders deletion. Vault kept too long can go later, deleted one never comes back.
+- So two decisions. Refuse service whenever session is not proven live. Order deletion only when its end is proven, else 503.
+- Proof needs refresh secret: access token names device, which may have signed in again. So order goes out at renewal alone: `Resp::Ended`, `Reply::ended`, 400 with `invalid_grant`. Second way = sign-out notification, once sign-out is saved.
+- Apps take as order: `invalid_grant` at renewal; 401 or 403, at renewal (phones) or elsewhere (extension, desktop); other security stamp; revision below zero. So 401 = account page only, which keeps nothing (`is_page`); 403 = never. Test client fails on any other (`Asks::accept`).
+- Ended session = hash of its secret, kept until its device signs in again. Fold writes it as `Enter`, then `DropDevice`.
+
 Attachment is whole or absent:
 - Attachment = entry in log (`file.rs`) plus contents in `nuthatch_file` (`parts.rs`), raw bytes, one part per page, own connection. Entry says whole only after all parts are in; parts go only after log without entry is saved. So crash leaves only parts nobody names. `Loop::clear` deletes them, first time user is in memory in a session and after a refused save; user has unsaved change = after that save. Until it has, upload starts with a delete: leftovers would refuse same file. That connection does not wait for disk: log's next commit flushes all WAL before it.
 - App keeps answer to announcement (`attachment/v2`) as its copy of item. So item changes there; end of upload changes only entry. Item changed at end = app's next edit refused.
@@ -82,7 +89,7 @@ Attachment is whole or absent:
 
 Server keeps no session table: token says all, and what is not kept cannot leak or go stale.
 - One record per device. Token = 57 fixed bytes plus 32-byte tag, third part of a JWT-shaped string; first two parts only for apps, server never reads them.
-- App's token names user, device, epoch, expiry. Epoch bump clears devices and requests to join.
+- App's token names user, device, epoch, expiry. Epoch bump ends every session, clears requests to join.
 - Challenges and invitations = signed statements, never stored. Challenge works once: passkey remembers newest it answered. Invitation holds account id and hash of email address, address itself stands next to it in link. Used invitation = account exists; no other record.
 - Requests to join are saved like all else, at most 16 per user. Id = first 8 bytes of user's id, then 8 random: leads to user without a table.
 
@@ -120,7 +127,6 @@ App cannot be told what server lacks, so hide it or refuse in words app shows:
 - Premium always on. `creationDate` stays old: young account = setup cards and extra requests.
 - Export in app needs code that Bitwarden emails. Page shows it. Made from time and user, never stored; guards nothing on server.
 - Apps promise trash is emptied after 30 days: sync does it.
-- 403 to signed-in app signs it out. Use only on page's own calls.
 
 What apps do, found by running them:
 - Android opens vault after approval only when token answer has `Key`, and as trusted device would ask for approval after every lock: it gets `KeyConnectorOption` instead. Apps differ in case of request names: Bitwarden's server ignores it.
@@ -128,13 +134,13 @@ What apps do, found by running them:
 - Store item members server does not own exactly as sent, unknown kinds too. Members apps expect though absent = `KNOWN`, sent as null.
 - iOS writes `/` in JSON as `\/`, and base64 is full of them: text may come escaped, never borrow it as `&str`. Ran: its own encoder, and its own decoders on every answer (2026.12.0, compiled on Linux). App itself not.
 - RP ID = exact hostname of `NUTHATCH_ORIGIN`: extension derives it from server URL. Permanent; changing it locks every vault.
-- Renewal of token refused = 400 with `invalid_grant`, as in OAuth. With 401 there, extension and iPhone app stay signed in and keep their vault: device removed while it slept never finds out.
 - App syncs once SignalR handshake is answered. Device signing in: answer 3 seconds after its last sync. Sooner = two syncs meet, extension 2026.11 shows empty list. Later = sync takes back what user just saved. Any other device: answer at once.
 - Push carries item's revision, never clock: apps skip news no newer than own copy.
 - Answer lost on its way = same bytes come again, and app tells nobody: Chrome does it by itself when connection is reset, or silent for 10 s after a pause (phone in tunnel). Sealed item never has same bytes twice, so same bytes = same request: done once, answered as first time. New thing: id = hash of request that makes it (`App::named`), never random. Edit: proved (`sent_twice_made_once`). Delete of what is gone = done.
 - Person who presses Save again after an error seals item anew: other bytes. Edit is refused, new item is there twice. Server cannot tell: never accept such edit, other device may have read first one.
 - App skips news with own name on it. So refused edit = its copy is old and stays old: server tells that device alone, without name, and it fetches item.
 - Extension closes its socket when nobody touches computer for 5 minutes; connects and syncs at once when person is back. Socket lost otherwise = it tries again once, after 2 to 5 minutes. That try fails = no other (2026.11.2: `scheduleReconnect` in `signalr-connection.service.ts` takes failed try for one still waiting) until person was away or browser starts again. Meanwhile it shows old copies, and edits of those are refused: not server's fault.
+- Chrome holds back extension's requests to an address that answered 500 or 503 more than twice: under a second at first, 15 minutes at most (`ERR_TEMPORARILY_THROTTLED`; `extension_throttle_entry.cc` in Chromium). Nothing reaches server then, app shows a network error.
 - App asks for revision of account and compares it with own clock at last sync. Clock ahead = it misses what others did while it was away, until person presses Sync now.
 - Attachments: 100 MB each (phone apps' limit, and Cloudflare's), 5 GB per account (Bitwarden Premium's). Apps cannot be told a lower number, so server refuses at announcement.
 

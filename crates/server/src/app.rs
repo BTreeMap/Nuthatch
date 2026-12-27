@@ -9,7 +9,7 @@ use crate::webauthn::Site;
 use nuthatch_core::crypto::{Key, hash2, random};
 use nuthatch_core::engine::{Engine, Fate, Row, Sealed, Shown, Verdict, adopt, give_up};
 use nuthatch_core::state::{Claims, Op, Req, Resp, State, User, cost};
-use nuthatch_core::token::{SEALED, open_access};
+use nuthatch_core::token::{SEALED, is_page, open_access};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -117,7 +117,10 @@ pub type Answer<T = ()> = Result<T, Refusal>;
 pub const NOT_FOUND: Refusal = Refusal(404, "Not found. Sync and try again.");
 pub const UNREADABLE: Refusal =
     Refusal(400, "The server could not read this request. This version of the app may not be supported.");
+/// To account page. App would delete its vault on 401 or 403, and maybe it holds last copy: no other refusal has either.
 pub const SIGNED_OUT: Refusal = Refusal(401, "You are signed out. Sign in again.");
+/// To app. Its access token cannot prove that its session was ended: renewal can.
+pub const UNKNOWN: Refusal = Refusal(503, "The server does not recognize this session. Try again later.");
 pub const STALE: Refusal = Refusal(400, "This item has changed since you opened it. Sync and try again.");
 /// Waited too long for user, no database.
 const AWAY: Refusal = Refusal(503, "The server cannot reach its database. Try again later.");
@@ -131,7 +134,11 @@ const BROKEN: Refusal =
 const ARRIVAL: u64 = 3000;
 
 pub const NEEDS_TOUCH: Refusal =
-    Refusal(403, "You can do this only on the account page, within two minutes of using your passkey.");
+    Refusal(400, "You can do this only on the account page, within two minutes of using your passkey.");
+
+fn no_session(page: bool) -> Refusal {
+    if page { SIGNED_OUT } else { UNKNOWN }
+}
 
 impl App {
     pub fn new(secret: &[u8], site: Site, limits: Limits) -> App {
@@ -500,14 +507,15 @@ impl App {
     pub fn claims(&self, token: &[u8]) -> Answer<Claims> {
         // apps read first two parts, server only last
         let sealed = token.rsplit(|b| *b == b'.').next().unwrap_or_default();
-        text::unb64_exact::<SEALED>(sealed).and_then(|b| open_access(&self.keys.access, &b)).ok_or(SIGNED_OUT)
+        let sealed = text::unb64_exact::<SEALED>(sealed).ok_or(UNKNOWN)?;
+        open_access(&self.keys.access, &sealed).ok_or(no_session(is_page(&sealed)))
     }
 
     pub fn user(&self, c: &Claims) -> Answer<&User> {
         self.concerns(c.uid);
         match self.engine().session(c, self.now) {
             Some(u) => Ok(u),
-            None => self.here(c.uid).and(Err(SIGNED_OUT)),
+            None => self.here(c.uid).and(Err(no_session(c.device().is_none()))),
         }
     }
 
@@ -532,8 +540,7 @@ impl App {
             Resp::Rev(rev) => Ok(rev),
             Resp::Done => Ok(0),
             Resp::Conflict => Err(STALE),
-            Resp::Denied if self.user(c).is_err() => Err(SIGNED_OUT),
-            Resp::Denied | Resp::Token(_) => Err(NEEDS_TOUCH),
+            Resp::Denied | Resp::Ended | Resp::Token(_) => self.user(c).and(Err(NEEDS_TOUCH)),
         }
     }
 

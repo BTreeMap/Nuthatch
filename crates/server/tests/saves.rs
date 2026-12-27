@@ -198,6 +198,36 @@ fn a_refused_save_undoes_itself_and_shuts_nobody_out() {
     assert_eq!(names(&mut b).get("2.b|x|y"), Some(&3));
 }
 
+/// It is undone, so nobody may hear of it: app would delete its vault for nothing.
+#[test]
+fn a_sign_out_that_is_not_saved_ends_nothing() {
+    // keeps user in memory: else requests of one turn run in another order
+    let mut s = Server::steady().may_say(&["the disk is full"]);
+    let key = join(&s, "a@example.org");
+    let [mut a, mut b] = [1, 2].map(|n| App::login(&s, &key, n));
+    let mut socket = listen(&s, &b);
+    assert_eq!(socket.hears(), b"{}\x1e");
+    let path = format!("/api/devices/{}", b.device);
+    refuse(&s, &owner(&mut a));
+    // in one turn: `b` asks when it is signed out, and before that is saved
+    s.asleep(|| {
+        a.send("DELETE", &path, "");
+        b.ask_renewal();
+    });
+    assert_eq!((a.http.read().unwrap().status, b.renewal()), (503, Renewal::Unknown));
+    assert_eq!(b.renew(), Renewal::Renewed);
+    assert!(socket.heard().iter().all(|frame| topic(frame) != SIGNED_OUT));
+    assert!(s.line().contains("the disk is full"));
+
+    s.sql("DROP TRIGGER refuse ON nuthatch_log");
+    s.asleep(|| {
+        a.send("DELETE", &path, "");
+        b.ask_renewal();
+    });
+    assert_eq!((a.http.read().unwrap().status, b.renewal()), (200, Renewal::Ended));
+    assert_eq!(topic(&socket.hears()), SIGNED_OUT);
+}
+
 #[test]
 fn whose_joining_is_not_saved_can_join_again() {
     let s = Server::start().may_say(&["changes could not be saved. PostgreSQL: no"]);
@@ -224,7 +254,7 @@ fn whose_joining_is_not_saved_can_join_again() {
     let (invite, email) = s.invite("b@example.org");
     let body = json!({"invite": invite, "email": email}).to_string();
     let taken = Http::new(s.port).call("POST", "/api/join/options", &[], body.as_bytes());
-    assert_eq!((taken.status, taken.message().contains("already exists")), (403, true));
+    assert_eq!((taken.status, taken.message().contains("already exists")), (400, true));
 }
 
 #[test]
@@ -455,7 +485,7 @@ fn a_made_up_account_is_looked_for_and_forgotten() {
         std::io::Write::write_all(&mut app.http.stream, &[head.as_bytes(), &body].concat().repeat(3))
             .unwrap();
         for _ in 0..3 {
-            assert_eq!(app.http.read().unwrap().status, 400);
+            assert_eq!(app.http.read().unwrap().status, 503);
         }
     }
     app.sync();
@@ -479,7 +509,7 @@ fn a_made_up_account_is_looked_for_and_forgotten() {
                         ("client_id", "browser"),
                         ("refresh_token", &refresh),
                     ]);
-                    assert_eq!(http.call("POST", "/identity/connect/token", &[], &body).status, 400);
+                    assert_eq!(http.call("POST", "/identity/connect/token", &[], &body).status, 503);
                     lookups.fetch_add(1, Ordering::Relaxed);
                 }
             });

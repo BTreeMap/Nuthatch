@@ -14,6 +14,8 @@ The proxy should offer HTTP/2 to the apps, as Cloudflare and Caddy do by default
 
 The proxy must accept request bodies as large as the attachments that users store, which Nuthatch limits to 100 MiB. nginx refuses bodies over 1 MB unless `client_max_body_size` is raised, and Cloudflare's free plan refuses those over 100 MB.
 
+The proxy must not answer 401 or 403 itself. An app takes either one as the end of its session, signs out and deletes its copy of the vault. A rule that blocks requests, for example those without a client certificate, should close the connection or answer with another status.
+
 A proxy can also ask for a client certificate, if each app is able to send one:
 
 - The extension cannot reach the server, and shows no error, until the browser knows which certificate to use. Set Chrome's `AutoSelectCertificateForUrls` policy, or open the server's URL in a tab and choose the certificate there.
@@ -35,7 +37,9 @@ The link is signed and creates one account. The server does not store it, so an 
 
 Accounts cannot be deleted, and each email address has one account. A person who lost every passkey can be invited again under another address, such as `joe+2@example.org`.
 
-An app stays signed in until its device is signed out on the account page. The page itself is not a device: its session ends 15 minutes after the last use of a passkey, and the server stores nothing about it. Removing a passkey prevents new sign-ins with it and leaves devices signed in.
+An app stays signed in until its device is signed out on the account page. From then on the server refuses it. The browser extension and the desktop app delete their vault at once if they are connected. Any app does so when it renews its session, within an hour of its next use.
+
+The account page is not a device: its session ends 15 minutes after the last use of a passkey, and the server stores nothing about it. Removing a passkey prevents new sign-ins with it and leaves devices signed in.
 
 ## Storage
 
@@ -49,6 +53,7 @@ A change is committed to disk before the app is told that it is saved. Failures 
 |---|---|
 | PostgreSQL restarts or the connection breaks | The server reconnects. Requests wait for up to about 10 seconds and then fail with 503 |
 | A change cannot be saved | The app gets an error and the change is undone |
+| The database is lost, or older than the sign-in of an app | The app gets 503. It keeps its copy of the vault, and cannot sync |
 | An app does not receive the answer to a change | Browsers send the same request again. The server makes the change once and answers as before |
 | The connection to an app breaks | The extension connects again after 2 to 5 minutes, or at once when someone returns to a computer that was unused for 5 minutes. Until then it can show an old copy of an item, and an edit of that copy is refused |
 | Rows of an account are damaged | The server logs it and refuses that account. Other accounts are not affected |
@@ -69,7 +74,13 @@ docker compose exec -T postgres pg_restore -U nuthatch -d nuthatch --clean --if-
 docker compose start nuthatch
 ```
 
-No stored data depends on `NUTHATCH_SERVER_SECRET`. With another secret, open invitations stop working and apps may have to sign in again.
+The server tells an app to delete its vault only if the database has a record that its session was ended. Neither a restore nor an empty database does that. After a restore:
+
+- A device that signed in after the backup is unknown to the server. It keeps its vault but cannot sync. Copy what is only there, then sign out in the app and sign in again.
+- A device that was signed out after the backup is signed in again. Sign it out once more.
+- Any other device can replace its copy with the restored vault as soon as it connects. If it has newer items, take it offline and copy them first.
+
+No stored data depends on `NUTHATCH_SERVER_SECRET`. With another secret, open invitations stop working. An app cannot sync until it renews its session, which it does within an hour.
 
 ## Upgrades
 
@@ -141,7 +152,7 @@ On the same machine, a change is on disk after 0.14 ms. Without a network in bet
 | Name of an account or a passkey | 256 bytes | 400 |
 | Sign-in requests waiting for approval, per account | 16 | 429 |
 | Body of a request | 100 MiB, or the limit of a vault if that is less | 413 |
-| Body of a request without a valid access token | 64 KiB | 413 |
+| Body of a request without a valid access token | 64 KiB | 503 |
 | Request line and headers | 16 KiB, 64 headers | 431, and the connection closes |
 | Time for a passkey prompt | 5 minutes in the browser, 10 minutes on the server | 400 |
 | Session on the account page | 15 minutes after a passkey was used | 401 |

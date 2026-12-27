@@ -132,6 +132,14 @@ pub fn access(key: &Key, c: &Claims) -> (out: Vec<u8>)
     seal(key, Fields { kind, a: c.uid, b, x: c.epoch, y: c.exp, z })
 }
 
+/// Of account page, whatever key sealed it: no app is ever given one. Says nothing about whether it is genuine.
+pub fn is_page(bytes: &[u8]) -> (b: bool)
+    ensures
+        forall|key: Seq<u8>, c: Claims| bytes@ == #[trigger] access_bytes(key, c) ==> b == (c.client is Page),
+{
+    bytes.len() > 0 && bytes[0] == PAGE
+}
+
 pub fn open_access(key: &Key, bytes: &[u8]) -> (r: Option<Claims>)
     ensures
         r is Some ==> bytes@ == access_bytes(key@, r->0),

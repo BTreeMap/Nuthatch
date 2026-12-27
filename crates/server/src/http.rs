@@ -159,12 +159,23 @@ impl<'a> Reply<'a> {
         self.start(status, "", extra).bare();
     }
 
-    /// Shape every app reads.
     pub fn error(&mut self, status: u16, message: &str) {
+        self.refuse(status, "refused", message);
+    }
+
+    /// As in OAuth. Every app deletes its vault on it, and on no other answer: only for session whose end is on record.
+    pub fn ended(&mut self, message: &str) {
+        self.refuse(400, "invalid_grant", message);
+    }
+
+    /// Shape every app reads.
+    fn refuse(&mut self, status: u16, error: &str, message: &str) {
         self.write(status, JSON, PRIVATE, |out| {
             let text = serde_json::to_string(message).expect("strings serialize");
             for part in [
-                r#"{"error":"invalid_grant","error_description":"#,
+                r#"{"error":""#,
+                error,
+                r#"","error_description":"#,
                 &text,
                 r#","message":"#,
                 &text,

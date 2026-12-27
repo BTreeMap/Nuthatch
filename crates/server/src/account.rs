@@ -1,4 +1,6 @@
-use crate::app::{Answer, App, Keys, NOT_FOUND, Profile, Refusal, SIGNED_OUT, UNREADABLE};
+use crate::api;
+use crate::app::{Answer, App, Keys, NOT_FOUND, Profile, Refusal, SIGNED_OUT, UNKNOWN, UNREADABLE};
+use crate::http;
 use crate::hub::{Push, Topic};
 use crate::json::Put;
 use crate::text::{b64, parse_uuid, put_b64, unb64_exact, uuid_text};
@@ -6,7 +8,7 @@ use crate::vault;
 use crate::webauthn::{Assertion, Registration};
 use nuthatch_core::crypto::{hash, random};
 use nuthatch_core::model::ANSWER_LIFE;
-use nuthatch_core::state::{Ask, Asserted, Claims, Client, Device, Op, Passkey, Req, Resp, User};
+use nuthatch_core::state::{Ask, Asserted, Claims, Client, Device, Op, Passkey, Req, Resp, Session, User};
 use nuthatch_core::token::{SEALED, access, challenge, invitation, open_invitation};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
@@ -89,8 +91,8 @@ pub fn invite(origin: &str, keys: &Keys, email: &str, until: u64) -> Option<Stri
     Some(format!("{origin}/#invite={}&email={}", b64(&sealed), utf8_percent_encode(&email, NON_ALPHANUMERIC)))
 }
 
-const UNINVITED: Refusal = Refusal(403, "This invitation is invalid or has expired.");
-const USED: Refusal = Refusal(403, "This account already exists.");
+const UNINVITED: Refusal = Refusal(400, "This invitation is invalid or has expired.");
+const USED: Refusal = Refusal(400, "This account already exists.");
 
 /// (account id, end)
 fn invited(app: &App, invite: &str, email: &str) -> Answer<(u128, u64)> {
@@ -348,27 +350,30 @@ impl<'a> Grant<'a> {
 /// Account, device, secret.
 const REFRESH: usize = 16 + 16 + 32;
 
-pub fn token(app: &mut App, body: &[u8], out: &mut Vec<u8>) -> Answer {
+pub fn token(app: &mut App, body: &[u8], re: &mut http::Reply) -> Answer {
     let g = Grant::read(body);
-    if g.kind == "refresh_token" {
-        // as in OAuth: apps sign out on no other status here
-        const OVER: Refusal = Refusal(400, SIGNED_OUT.1);
-        let b = unb64_exact::<REFRESH>(g.refresh.as_bytes()).ok_or(OVER)?;
-        let id = |at: usize| u128::from_be_bytes(b[at..at + 16].try_into().expect("sixteen bytes"));
-        return match app.serve(Req::Refresh { uid: id(0), dev: id(16), secret: hash(&b[32..]) })? {
-            Resp::Token(c) => {
-                out.raw(r#"{"access_token":""#);
-                put_token(app, &c, &g.client, out);
-                out.raw(r#"","expires_in":"#).number((c.exp - app.now) / 1000);
-                out.raw(r#","token_type":"Bearer","scope":"api offline_access","refresh_token":"#)
-                    .text(&g.refresh);
-                out.raw("}");
-                Ok(())
-            }
-            _ => Err(OVER),
-        };
-    }
+    if g.kind == "refresh_token" { renew(app, &g, re) } else { api::json(re, |out| sign_in(app, &g, out)) }
+}
 
+fn renew(app: &mut App, g: &Grant, re: &mut http::Reply) -> Answer {
+    let b = unb64_exact::<REFRESH>(g.refresh.as_bytes()).ok_or(UNKNOWN)?;
+    let id = |at: usize| u128::from_be_bytes(b[at..at + 16].try_into().expect("sixteen bytes"));
+    match app.serve(Req::Refresh { uid: id(0), dev: id(16), secret: hash(&b[32..]) })? {
+        Resp::Token(c) => re.json(|out| {
+            out.raw(r#"{"access_token":""#);
+            put_token(app, &c, &g.client, out);
+            out.raw(r#"","expires_in":"#).number((c.exp - app.now) / 1000);
+            out.raw(r#","token_type":"Bearer","scope":"api offline_access","refresh_token":"#)
+                .text(&g.refresh);
+            out.raw("}");
+        }),
+        Resp::Ended => re.ended(SIGNED_OUT.1),
+        _ => return Err(UNKNOWN),
+    }
+    Ok(())
+}
+
+fn sign_in(app: &mut App, g: &Grant, out: &mut Vec<u8>) -> Answer {
     let secret: [u8; 32] = random();
     let device = || Device {
         secret: hash(&secret),
@@ -526,7 +531,7 @@ fn put_policy(out: &mut Vec<u8>, policy: u8) {
 
 /// By apps' numbers.
 fn kind(u: &User, c: &Claims) -> u8 {
-    c.device().and_then(|dev| u.devices.get(dev)).map_or(14, |d| info::<DeviceInfo>(&d.info).r#type)
+    c.device().and_then(|dev| signed_in(u, dev)).map_or(14, |d| info::<DeviceInfo>(&d.info).r#type)
 }
 
 fn put_profile(u: &User, c: &Claims, out: &mut Vec<u8>) {
@@ -647,6 +652,14 @@ pub fn check_code(app: &App, c: &Claims, body: &[u8]) -> Answer {
     Err(Refusal(400, "This code is not valid. The current one is on the account page."))
 }
 
+fn signed_in(u: &User, dev: u128) -> Option<&Device> {
+    u.devices.get(dev).and_then(Session::device)
+}
+
+fn all_signed_in(u: &User) -> impl Iterator<Item = (u128, &Device)> {
+    u.devices.pairs().into_iter().filter_map(|(dev, session)| Some((dev, session.device()?)))
+}
+
 pub const DOMAINS: &str = r#"{"object":"domains","equivalentDomains":[],"globalEquivalentDomains":[]}"#;
 
 fn put_device(dev: u128, d: &Device, asks: &[(u128, &Ask)], out: &mut Vec<u8>) {
@@ -676,13 +689,13 @@ pub fn devices(app: &App, c: &Claims, out: &mut Vec<u8>) -> Answer {
     let u = app.user(c)?;
     let asks = u.asks.pairs();
     out.raw(r#"{"object":"list","continuationToken":null,"data":"#);
-    out.list(u.devices.pairs(), |out, (dev, d)| put_device(dev, d, &asks, out)).raw("}");
+    out.list(all_signed_in(u), |out, (dev, d)| put_device(dev, d, &asks, out)).raw("}");
     Ok(())
 }
 
 pub fn device(app: &App, c: &Claims, dev: u128, out: &mut Vec<u8>) -> Answer {
     let u = app.user(c)?;
-    put_device(dev, u.devices.get(dev).ok_or(NOT_FOUND)?, &u.asks.pairs(), out);
+    put_device(dev, signed_in(u, dev).ok_or(NOT_FOUND)?, &u.asks.pairs(), out);
     Ok(())
 }
 
@@ -697,8 +710,8 @@ pub fn concerns_phones(app: &App, push: &Push) -> bool {
     if push.guest || push.only.is_some() {
         return false;
     }
-    let devices = app.peek(push.uid).map(|u| u.devices.pairs());
-    devices.unwrap_or_default().iter().any(|(dev, d)| Some(*dev) != push.by && is_phone(d))
+    let mut devices = app.peek(push.uid).into_iter().flat_map(all_signed_in);
+    devices.any(|(dev, d)| Some(dev) != push.by && is_phone(d))
 }
 
 #[derive(Deserialize)]
@@ -711,7 +724,7 @@ struct Address {
 pub fn set_address(app: &App, c: &Claims, body: &[u8]) -> Answer {
     let sent: Address = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
     let dev = c.device().ok_or(NOT_FOUND)?;
-    let device = app.user(c)?.devices.get(dev).ok_or(NOT_FOUND)?;
+    let device = signed_in(app.user(c)?, dev).ok_or(NOT_FOUND)?;
     let phones = app.phones.as_ref().filter(|_| is_phone(device)).ok_or(NOT_FOUND)?;
     phones.register(c.uid, dev, info::<DeviceInfo>(&device.info).r#type, sent.push_token);
     Ok(())
@@ -724,7 +737,7 @@ pub fn clear_address(app: &App, c: &Claims) {
 }
 
 pub fn drop_device(app: &mut App, c: &Claims, dev: u128) -> Answer {
-    let phone = app.user(c)?.devices.get(dev).is_some_and(is_phone);
+    let phone = signed_in(app.user(c)?, dev).is_some_and(is_phone);
     app.act(c, Op::DropDevice { dev })?;
     if let Some(phones) = app.phones.as_ref().filter(|_| phone) {
         phones.forget(c.uid, dev);

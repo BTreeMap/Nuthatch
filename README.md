@@ -97,6 +97,7 @@ The part of the server that decides who may sign in, which device may join and w
 - A session starts only with a valid passkey, a device's own secret, or an approval from one of the user's signed-in devices. Each passkey answer and each approval works once.
 - Only the account page can add or remove a passkey, within two minutes of using one. The last passkey cannot be removed.
 - A removed passkey no longer signs in. If you sign a device out, its session ends at once.
+- An app that renews its session is told that it is over only if a signed-in user ended exactly that session. Apps delete their vault when they hear this, so their copies survive if the server loses its data.
 - When two devices edit the same version of an item, the second edit is refused, so nothing is overwritten unseen.
 - An edit that arrives twice, because the app did not hear the first answer, is made once.
 - An account read from the database is the one that was saved. If a row in between is missing, or a row was changed or belongs to someone else, the server refuses it.

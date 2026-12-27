@@ -295,7 +295,7 @@ impl Session {
 /// Each app looks for the reason in another place.
 fn refusal(why: &str) -> Value {
     json!({
-        "object": "error", "message": why, "error": "invalid_grant", "error_description": why,
+        "object": "error", "message": why, "error": "refused", "error_description": why,
         "errorModel": {"object": "error", "message": why}, "validationErrors": {"": [why]},
     })
 }

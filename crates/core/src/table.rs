@@ -114,6 +114,17 @@ impl<V> Table<V> {
         r
     }
 
+    pub fn map<F: Fn(V) -> V>(self, f: F) -> (t: Self)
+        requires
+            forall|v: V| #[trigger] f.requires((v,)),
+        ensures
+            t@.dom() == self@.dom(),
+            forall|k: u128| #[trigger] t@.contains_key(k) ==> f.ensures((self@[k],), t@[k]),
+    {
+        proof { use_type_invariant(&self); }
+        Table { map: stdlib::map(self.map, f) }
+    }
+
     pub fn retain<F: Fn(&V) -> bool>(self, f: F, Ghost(p): Ghost<spec_fn(V) -> bool>) -> (t: Self)
         requires
             forall|v: &V| #[trigger] f.requires((v,)),

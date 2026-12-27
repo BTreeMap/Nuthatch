@@ -47,7 +47,7 @@ without "passkey response lifetime"    $'    &&& now <= by.issued + ANSWER_LIFE\
 without "approval"                     $'    &&& u.asks[rq].key is Some\n' ''
 without "access code"                  $'    &&& u.asks[rq].code == code\n' ''
 without "single-use approval"          'asks: u.asks.remove(rq), ..u }' '..u }'
-without "refresh secret"               $'&& u.devices[dev].secret\n                        == secret' ''
+without "refresh secret"               $' || u.devices[dev].secret()\n                        != secret' ''
 without "page session only from page"  'else if by.page {' 'else if true {'
 without "end of a session"             'now < c.exp && ' ''
 without "length of a page session"     'PAGE_LIFE: u64 = 900_000' 'PAGE_LIFE: u64 = 3_600_000'
@@ -56,7 +56,13 @@ without "recent passkey to add one"    'if fresh(c, now) && !u.passkeys' 'if !u.
 without "recent passkey to rotate"     'if !fresh(c, now)' 'if false'
 without "last passkey rule"            ' && u.passkeys.dom().len() > 1' ''
 without "epoch check"                  'c.epoch == u.epoch && now' 'now'
-without "device check"                 'Client::App { dev } => u.devices.contains_key(dev)' 'Client::App { dev } => true'
+without "device check"                 'Client::App { dev } => u.devices.contains_key(dev) && u.devices[dev] is Live' 'Client::App { dev } => true'
+without "end of an app's session"      'contains_key(dev) && u.devices[dev] is Live' 'contains_key(dev)'
+without "end of its renewals"          'if u.devices[dev] is Live {' 'if true {'
+without "record of a sign-out"         'Some(User { devices: u.devices.insert(dev, u.devices[dev].ended()), ..u })' \
+    'Some(User { devices: u.devices.remove(dev), ..u })'
+without "record of a rotation"         'devices: u.devices.map_values(|s: Session| s.ended())' 'devices: Map::empty()'
+without "doubt about unknown sessions" $'!= secret {\n                        deny' $'!= secret {\n                        (Change::Keep, Resp::Ended)'
 without "removal that ends no session" 'Delta::RemovePasskey { cred } => Some(User { passkeys: u.passkeys.remove(cred), ..u })' \
     'Delta::RemovePasskey { cred } => Some(ended(User { passkeys: u.passkeys.remove(cred), ..u }))'
 without "epoch step"                   '(u.epoch + 1) as u64' 'u.epoch'
@@ -87,6 +93,7 @@ stored() { # name, function, rule, replacement
     fi
 }
 
+stored "the end of a session in a fold" put_devices 'if session.device().is_none() {' 'if false {'
 stored "the search for missing rows"   open_rows 'version > last && version - last == 1' 'version > last'
 stored "the mark of a first row"       open_rows 'authentic(uid, version, i == 0,' 'authentic(uid, version, true,'
 stored "the account in the checksum"   open_rows 'authentic(uid, version, i == 0,' 'authentic(0, version, i == 0,'

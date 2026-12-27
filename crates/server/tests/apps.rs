@@ -49,7 +49,7 @@ fn an_invitation_makes_one_account() {
     join(&first).ok();
     for link in [&first, &second] {
         let again = join(link);
-        assert_eq!((again.status, again.message().contains("already exists")), (403, true));
+        assert_eq!((again.status, again.message().contains("already exists")), (400, true));
     }
     let (invite, email) = s.invite("anna@example.org");
     let mut forged = invite.clone().into_bytes();
@@ -62,7 +62,7 @@ fn an_invitation_makes_one_account() {
         (String::new(), email.clone()),
     ] {
         let refused = join(&(invite, email));
-        assert_eq!((refused.status, refused.message().contains("invalid or has expired")), (403, true));
+        assert_eq!((refused.status, refused.message().contains("invalid or has expired")), (400, true));
     }
     join(&(invite, email)).ok();
     for bad in ["", "anna", "@example.org", "anna@", "an na@example.org", "anna@example.org\n"] {
@@ -76,7 +76,7 @@ fn an_invitation_makes_one_account() {
     let expired = s.command_line(&["invite", "ben@example.org", "0"]).stdout;
     let link = String::from_utf8(expired).unwrap();
     let invite = link.split("#invite=").nth(1).unwrap().split('&').next().unwrap().to_owned();
-    assert_eq!(join(&(invite, "ben@example.org".into())).status, 403);
+    assert_eq!(join(&(invite, "ben@example.org".into())).status, 400);
 }
 
 #[test]
@@ -185,12 +185,12 @@ fn a_device_signed_out_gets_nothing_more() {
         ("connection", "upgrade"),
         ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
     ];
-    assert_eq!(b.http.call("GET", "/notifications/hub", &hello, b"").status, 401);
+    assert_eq!(b.http.call("GET", "/notifications/hub", &hello, b"").status, 503);
     let form = [("authorization", &*bearer), ("content-type", "multipart/form-data; boundary=x")];
     let path = format!("{path}/{}", file.as_str().unwrap());
     let body = b"--x\r\ncontent-disposition: form-data; name=\"data\"\r\n\r\nabcde\r\n--x--\r\n";
-    assert_eq!(Http::new(s.port).call("POST", &path, &form, body).status, 401);
-    assert_eq!(Http::new(s.port).call("GET", "/api/sync", &form[..1], b"").status, 401);
+    assert_eq!(Http::new(s.port).call("POST", &path, &form, body).status, 503);
+    assert_eq!(Http::new(s.port).call("GET", "/api/sync", &form[..1], b"").status, 503);
 }
 
 /// Anyone can send it, and server keeps it for a quarter of an hour.
@@ -782,20 +782,19 @@ fn only_the_account_page_changes_passkeys() {
     assert_eq!(page.call("POST", "/api/webauthn", elsewhere).status, 400, "made in the extension");
     assert_eq!(
         app.call("POST", "/api/webauthn", new.clone()).status,
-        403,
+        400,
         "a passkey opened this app just now"
     );
     page.call("POST", "/api/webauthn", new).ok();
 
     let mut other = App::login(&s, &spare, 2);
-    assert_eq!(app.call("DELETE", &first, Value::Null).status, 403);
+    assert_eq!(app.call("DELETE", &first, Value::Null).status, 400);
     page.call("DELETE", &first, Value::Null).ok();
     // sessions go on, passkey opens no more
     for open in [&mut page, &mut app, &mut other] {
         open.sync();
     }
-    let refresh = form(&[("grant_type", "refresh_token"), ("refresh_token", &app.refresh)]);
-    app.http.call("POST", "/identity/connect/token", &[], &refresh).ok();
+    assert_eq!(app.renew(), Renewal::Renewed);
     let options = |http: &mut Http| {
         http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json()
     };
@@ -827,7 +826,7 @@ fn the_account_page_is_no_device() {
     assert_eq!(Http::new(s.port).call("GET", &hub, &upgrade, b"").status, 404);
     // page signs app out, not itself
     pages[1].call("DELETE", &format!("/api/devices/{}", device_id(1)), Value::Null).ok();
-    assert_eq!(app.call("GET", "/api/sync", Value::Null).status, 401);
+    assert_eq!(app.call("GET", "/api/sync", Value::Null).status, 503);
     pages[1].sync();
 }
 
@@ -838,11 +837,9 @@ fn a_device_signed_out_is_out_and_an_account_stays() {
     let (mut a, mut b) = (App::login(&s, &key, 1), App::login(&s, &key, 2));
     let b_id = b.device.clone();
     a.call("POST", &format!("/api/devices/{b_id}/deactivate"), Value::Null).ok();
-    assert_eq!(b.call("GET", "/api/sync", Value::Null).status, 401);
+    assert_eq!(b.call("GET", "/api/sync", Value::Null).status, 503);
     // device that was away learns it when it renews its token, and only from this
-    let renew = form(&[("grant_type", "refresh_token"), ("refresh_token", &b.refresh)]);
-    let refused = b.http.call("POST", "/identity/connect/token", &[], &renew);
-    assert_eq!((refused.status, &refused.json()["error"]), (400, &json!("invalid_grant")));
+    assert_eq!(b.renew(), Renewal::Ended);
     for session in [&mut a, &mut App::page(&s, &key)] {
         let refused = session.call("DELETE", "/api/accounts", Value::Null);
         assert_eq!(
@@ -865,17 +862,17 @@ fn bad_tokens_and_large_bodies_are_refused() {
         t[i] = if t[i] == b'A' { b'B' } else { b'A' };
         app.token = String::from_utf8(t).unwrap();
         // last character has unused bits: may not decode, never passes as another token
-        assert_eq!(app.call("GET", "/api/sync", Value::Null).status, 401, "{i}");
+        assert_eq!(app.call("GET", "/api/sync", Value::Null).status, 503, "{i}");
     }
     app.token = String::new();
-    assert_eq!(app.call("GET", "/api/sync", Value::Null).status, 401);
+    assert_eq!(app.call("GET", "/api/sync", Value::Null).status, 503);
 
     let mut http = Http::new(s.port);
     http.send("POST", "/api/ciphers/import", &[], &[]).unwrap();
-    assert_eq!(http.read().unwrap().status, 401);
+    assert_eq!(http.read().unwrap().status, 503);
     use std::io::Write;
     http.stream.write_all(b"POST /api/ciphers/import HTTP/1.1\r\ncontent-length: 9000000\r\n\r\n").unwrap();
-    assert_eq!(http.read().unwrap().status, 401, "refused before the body arrives");
+    assert_eq!(http.read().unwrap().status, 503, "refused before the body arrives");
 }
 
 #[test]
@@ -888,7 +885,7 @@ fn pipelined_requests_are_answered_in_order() {
     }
     for _ in 0..20 {
         assert_eq!(http.read().unwrap().status, 200);
-        assert_eq!(http.read().unwrap().status, 401);
+        assert_eq!(http.read().unwrap().status, 503);
     }
 }
 
@@ -963,8 +960,6 @@ fn a_device_signed_out_is_told_and_only_that_one() {
     let key = join(&s, "a@example.org");
     let (mut a, b, c) = (App::login(&s, &key, 1), App::login(&s, &key, 2), App::login(&s, &key, 3));
     let (mut to_b, mut to_c) = (listen(&s, &b), listen(&s, &c));
-    // MessagePack: four letters, then number
-    let topic = |frame: &[u8]| frame[frame.windows(4).position(|w| w == b"Type").unwrap() + 4];
     // in turn that signs it out, server also closes sockets of devices signed out: news first
     s.jump(20);
     a.call("DELETE", &format!("/api/devices/{}", b.device), Value::Null).ok();
@@ -972,7 +967,7 @@ fn a_device_signed_out_is_told_and_only_that_one() {
     assert_eq!((to_b.hears(), to_c.hears()), (HELLO.to_vec(), HELLO.to_vec()));
     // server hangs up after it told first one
     let topics = |all: Vec<Vec<u8>>| all.iter().map(|frame| topic(frame)).collect::<Vec<_>>();
-    assert_eq!((topics(to_b.heard()), topics(to_c.heard())), (vec![11], vec![1]));
+    assert_eq!((topics(to_b.heard()), topics(to_c.heard())), (vec![SIGNED_OUT], vec![1]));
 }
 
 #[test]
