@@ -205,7 +205,7 @@ Here:
 - `unsafe` forbidden in `server`, `http` and `postgres` crates.
 - `crates/http`, `crates/postgres` know nothing of Nuthatch: no route, no SQL, no key. `http` = bytes in caller's buffers, no I/O. `postgres` = one socket, no thread; `Session` waits, `Nonblocking` never does. Which headers, statements and settings this server wants = `http.rs`, `store.rs`, `db.rs`, `reader.rs`, `parts.rs`.
 - Bitwarden's `sdk-internal` unmodified, only on page: both files served as published (`sdk.ts` loads them by address, bundler never touches them), server crates never depend on it.
-- Copies that change together: Rust version in `rust-toolchain.toml`, `Cargo.toml` `rust-version`, `Dockerfile`, and `VERUS_VERSION` in `quality-gate.yml`. Rust version = the one Verus is built with (`version.json` in its release): `cargo verus` refuses crate with higher `rust-version`. Icon: `frontend/icon/mark.svg` is source, `face.tsx` repeats its paths.
+- Copies that change together: Rust version in `rust-toolchain.toml`, `Cargo.toml` `rust-version`, `Dockerfile`, and `VERUS_VERSION` in `checks.yml`. Rust version = the one Verus is built with (`version.json` in its release): `cargo verus` refuses crate with higher `rust-version`. Icon: `frontend/icon/mark.svg` is source, `face.tsx` repeats its paths.
 - CI downloads that are not official actions: pinned by version and SHA-256.
 - Licence = MIT: source, binary, image, `Cargo.toml`. README caveat about SDK stays one line.
 
@@ -247,7 +247,7 @@ cd frontend && npm ci && npm run verify      # first: server embeds frontend/dis
 export DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres   # user may create databases
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-scripts/check.sh                        # proofs; verus and cargo-verus on PATH, version in quality-gate.yml
+scripts/check.sh                        # proofs; verus and cargo-verus on PATH, version in checks.yml
 cargo bench --target x86_64-unknown-linux-musl
 npm ci --prefix e2e
 EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concurrency=4 e2e/*.test.mjs
@@ -281,9 +281,17 @@ EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concur
 | `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser |
 | `frontend/icon/mark.svg` | Icon source. `frontend/src/kit/icons.sh` makes `frontend/public` from it |
 
-## Commits and releases
+## CI and releases
 
-Work on `main` of MooseAgent/Nuthatch; reaches BTreeMap/Nuthatch by PR. Quality Gate green before PR.
+- Checks = `.github/workflows/checks.yml`, read rights only. Publishing waits for whole file: new check = job there, nowhere else.
+- `ci.yml`, `update-container-image-tags.yml` = same in every project. Jobs that write come only from [BTreeMap/actions](https://github.com/BTreeMap/actions); its AGENTS.md has rules for rights and caches.
+- Merge to `main` = version `x.y.z-date-commit`, published as pre-release once checks pass. x.y.z = `version` in `Cargo.toml`: change it, then `cargo check` for `Cargo.lock`. Never create release or Git tag by hand.
+- Release = pre-release box cleared on Releases page. Image tags follow.
+- Faster check still fails for every reason it failed before. Skipped, cached or narrowed so that it cannot = not a check.
+
+## Commits
+
+Work on `main` of MooseAgent/Nuthatch; reaches BTreeMap/Nuthatch by PR. CI green before PR.
 
 Conventional Commits. Imperative, capitalized subject, 70 characters max. Body wrapped at 72, says why. Small commits, each one builds. End every commit with:
 
@@ -293,5 +301,3 @@ Co-Authored-By: Claude <noreply@anthropic.com>
 ```
 
 No tool, session or tracking links in commit messages.
-
-Published release immutable: tag and assets frozen. Create draft, attach every asset, check, publish last. Mistake = new version.
