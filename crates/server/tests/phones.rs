@@ -130,6 +130,13 @@ fn start(mood: Mood) -> (Relay, Server, Passkey) {
     (relay, s, key)
 }
 
+/// As relay reads it (`CoreHelpers.DateFromComb`), ms.
+fn date_in(name: &Value) -> u64 {
+    let name = name.as_str().unwrap().replace('-', "");
+    let number = |from, to| u64::from_str_radix(&name[from..to], 16).unwrap();
+    (number(20, 24) - 25_567) * 86_400_000 + number(24, 32) * 10 / 3
+}
+
 fn register(app: &mut App, address: &str) -> Answer {
     let path = format!("/api/devices/identifier/{}/token", app.device);
     app.call("PUT", &path, json!({"pushToken": address}))
@@ -158,6 +165,9 @@ fn a_phone_is_registered_told_and_forgotten() {
         })
     );
     assert_ne!(name, json!(device_id(2)));
+    // relay has a place for phones of today
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    assert!(now.abs_diff(date_in(&name)) < 60_000);
 
     // with revision that phone will find
     let mut edit = cipher("2.d|e|f");
@@ -192,8 +202,11 @@ fn a_phone_is_registered_told_and_forgotten() {
     // Android forgets its address when its user signs out
     phone.call("PUT", &format!("/api/devices/identifier/{}/clear-token", phone.device), Value::Null).ok();
     assert_eq!(relay.next(), ("/push/delete".into(), json!({"id": name})));
+    // signs in again: same phone
+    let mut phone = App::login_as(&s, &key, 2, "1");
     register(&mut phone, "a new address").ok();
-    assert_eq!(relay.next().0, "/push/register");
+    let (path, body) = relay.next();
+    assert_eq!((&*path, &body["deviceId"]), ("/push/register", &name));
     // answer is news for that device alone, which asks for it itself: next call is another one
     let yes = json!({"key": "4.c2VhbGVk", "requestApproved": true});
     browser.call("PUT", &format!("/api/auth-requests/{}", asked["id"].as_str().unwrap()), yes).ok();

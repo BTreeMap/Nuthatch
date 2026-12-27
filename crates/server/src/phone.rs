@@ -30,11 +30,19 @@ pub struct Account {
 }
 
 /// One app can hold several accounts of one server.
-type Phone = (u128, u128);
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Phone {
+    pub uid: u128,
+    pub dev: u128,
+    /// `Device::type`
+    pub kind: u8,
+    /// signed in, ms
+    pub since: u64,
+}
 
 enum Job {
-    /// `Device::type`, phone's address
-    Register(Phone, u8, String),
+    /// with its address
+    Register(Phone, String),
     Forget(Phone),
     Tell(News),
 }
@@ -59,12 +67,12 @@ impl Phones {
         Ok(Phones(jobs))
     }
 
-    pub fn register(&self, uid: u128, dev: u128, kind: u8, address: String) {
-        let _ = self.0.try_send(Job::Register((uid, dev), kind, address));
+    pub fn register(&self, phone: Phone, address: String) {
+        let _ = self.0.try_send(Job::Register(phone, address));
     }
 
-    pub fn forget(&self, uid: u128, dev: u128) {
-        let _ = self.0.try_send(Job::Forget((uid, dev)));
+    pub fn forget(&self, phone: Phone) {
+        let _ = self.0.try_send(Job::Forget(phone));
     }
 
     pub fn tell(&self, push: &Push) {
@@ -85,7 +93,7 @@ impl News {
         let mut out = Vec::new();
         out.raw(r#"{"userId":"#).id(self.uid).raw(r#","organizationId":null,"deviceId":"#);
         match self.by {
-            Some(dev) => out.text(&name((self.uid, dev))).raw(r#","identifier":"#).id(dev),
+            Some(dev) => out.id(dev).raw(r#","identifier":"#).id(dev),
             None => out.raw(r#"null,"identifier":null"#),
         };
         out.raw(r#","type":"#).number(self.topic as u64).raw(r#","clientType":null,"installationId":null"#);
@@ -103,10 +111,17 @@ impl News {
     }
 }
 
-/// Relay's name for device. Same every time: nothing to keep.
-fn name((uid, dev): Phone) -> String {
-    let h = hash(&[&b"phone"[..], &uid.to_be_bytes(), &dev.to_be_bytes()].concat());
-    uuid_text(u128::from_be_bytes(*h.first_chunk().expect("a hash is longer")))
+impl Phone {
+    /// Relay's name for it, same as long as it is signed in: nothing to keep.
+    /// Relay has several hubs, each for phones that were new in certain years. It reads that time from last six bytes,
+    /// as SQL Server writes it: days since 1900, then 1/300 s. Hub for 2025 never answered (2026-12-27).
+    fn name(&self) -> String {
+        const DAY: u64 = 24 * 60 * 60 * 1000;
+        let h = hash(&[&b"phone"[..], &self.uid.to_be_bytes(), &self.dev.to_be_bytes()].concat());
+        let h = u128::from_be_bytes(*h.first_chunk().expect("a hash is longer"));
+        let new = ((25_567 + self.since / DAY) << 32) | (self.since % DAY * 3 / 10);
+        uuid_text((h >> 48 << 48) | u128::from(new))
+    }
 }
 
 enum Fault {
@@ -128,7 +143,7 @@ struct Relay {
     /// until when
     token: Option<(String, Instant)>,
     /// to register with address, or to forget
-    phones: HashMap<Phone, Option<(u8, String)>>,
+    phones: HashMap<Phone, Option<String>>,
     /// news about each vault, and when last was sent
     vaults: HashMap<u128, News>,
     sent: HashMap<u128, Instant>,
@@ -186,7 +201,7 @@ impl Relay {
 
     fn take(&mut self, job: Job) {
         match job {
-            Job::Register(phone, kind, address) => drop(self.phones.insert(phone, Some((kind, address)))),
+            Job::Register(phone, address) => drop(self.phones.insert(phone, Some(address))),
             Job::Forget(phone) => drop(self.phones.insert(phone, None)),
             Job::Tell(news) if news.topic == Topic::Asked => {
                 self.alone.push((Instant::now(), news));
@@ -211,10 +226,10 @@ impl Relay {
         // phone is registered before it is told anything
         if let Some((phone, address)) = self.phones.iter().next().map(|(k, v)| (*k, v.clone())) {
             let result = match address {
-                Some((kind, address)) => self.call("register", &self.registration(phone, kind, &address)),
+                Some(address) => self.call("register", &self.registration(&phone, &address)),
                 None => {
                     let mut body = Vec::new();
-                    body.raw(r#"{"id":"#).text(&name(phone)).raw("}");
+                    body.raw(r#"{"id":"#).text(&phone.name()).raw("}");
                     self.call("delete", &body)
                 }
             };
@@ -235,11 +250,11 @@ impl Relay {
         }
     }
 
-    fn registration(&self, phone: Phone, kind: u8, address: &str) -> Vec<u8> {
+    fn registration(&self, phone: &Phone, address: &str) -> Vec<u8> {
         let mut out = Vec::new();
-        out.raw(r#"{"deviceId":"#).text(&name(phone)).raw(r#","pushToken":"#).text(address);
-        out.raw(r#","userId":"#).id(phone.0).raw(r#","identifier":"#).id(phone.1);
-        out.raw(r#","type":"#).number(kind.into()).raw(r#","organizationIds":[],"installationId":"#);
+        out.raw(r#"{"deviceId":"#).text(&phone.name()).raw(r#","pushToken":"#).text(address);
+        out.raw(r#","userId":"#).id(phone.uid).raw(r#","identifier":"#).id(phone.dev);
+        out.raw(r#","type":"#).number(phone.kind.into()).raw(r#","organizationIds":[],"installationId":"#);
         out.text(&self.account.id).raw("}");
         out
     }

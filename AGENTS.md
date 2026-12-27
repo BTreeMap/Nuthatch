@@ -43,7 +43,7 @@ Keys stay in page, and go when it goes:
 Third party learns least:
 - Page policy: `default-src 'none'`, own files only. No third-party script, font, analytics.
 - Icons = redirect to icon server (`icon.rs`): app fetches, server does not. Private names, and names next to vault's own, never leave: globe.
-- Only outbound requests = phone push to Bitwarden's relay, off unless ID and key are set. Relay gets ids, times, kind of change, phone's address: nothing more, ever. It keeps addresses, server does not. Be polite to it: one call per user and 5 seconds, back off up to an hour. Phone registers once a day (iOS) or a week (Android): refuse address when push is off, or turning it on later does nothing for a week.
+- Only outbound requests = phone push to Bitwarden's relay, off unless ID and key are set. Relay gets ids, times, kind of change, phone's address: nothing more, ever. It keeps addresses, server does not. Our name for a phone holds its time of sign-in, as Bitwarden's own IDs do, and stays when app signs in again: relay picks phone's hub by that time, and wrong hub never answers. Be polite to it: one call per user and 5 seconds, back off up to an hour. Phone registers once a day (iOS) or a week (Android): refuse address when push is off, or turning it on later does nothing for a week.
 
 ## 2. Saved vault stays whole and readable
 
