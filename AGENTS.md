@@ -43,7 +43,7 @@ Keys stay in page, and go when it goes:
 Third party learns least:
 - Page policy: `default-src 'none'`, own files only. No third-party script, font, analytics.
 - Icons = redirect to icon server (`icon.rs`): app fetches, server does not. Private names, and names next to vault's own, never leave: globe.
-- Only outbound requests = phone push to Bitwarden's relay, off unless ID and key are set. Relay gets ids, times, kind of change, phone's address: nothing more, ever. It keeps addresses, server does not. Our name for a phone holds its time of sign-in, as Bitwarden's own IDs do, and stays when app signs in again: relay picks phone's hub by that time, and wrong hub never answers. Be polite to it: one call per user and 5 seconds, back off up to an hour. Phone registers once a day (iOS) or a week (Android): refuse address when push is off, or turning it on later does nothing for a week.
+- Only outbound requests = phone push to Bitwarden's relay, off unless ID and key are set. Relay gets ids, times, kind of change, phone's address: nothing more, ever. It keeps addresses, server does not. Our name for a phone holds its time of sign-in, as Bitwarden's own IDs do, and stays when app signs in again: relay picks phone's hub by that time, and wrong hub never answers. Be polite to it: one call per vault or phone and 5 seconds, back off up to an hour. Phone registers once a day (iOS) or a week (Android): refuse address when push is off, or turning it on later does nothing for a week.
 
 ## 2. Saved vault stays whole and readable
 
@@ -189,7 +189,7 @@ Here:
 - Response body is written straight into connection's buffer, length patched after. One spare buffer kept by loop.
 - Work once per item at write, not per sync: item stored as ready JSON, cipher front = template.
 - Token check = one MAC, no JSON.
-- Phone push = own thread (`phone.rs`), work goes over bounded channel, never waited for, dropped when full. No other threads stay; one more opens lost database session.
+- Phone push = own thread (`phone.rs`), work goes over bounded channel, never waited for, dropped when full. What fails waits alone, and is not given up: 500 and silence look same whether relay is down or cannot take one phone (both seen 2026-12-27). All wait only when relay lets nobody in: no token, 401, 403, 429. No other threads stay; one more opens lost database session.
 - mimalloc keeps freed memory for a while: fast. Over half of limit in use = it gives back at once.
 - Page: vault opens in slices of 12 ms, favorites first. List draws rows near screen only (`Long`, rows are 60 px). Check change with 2,000 items and CPU slowed 4 times. Item page opens its item alone. Password of list line is opened on copy, not kept.
 
