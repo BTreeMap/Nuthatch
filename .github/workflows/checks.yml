@@ -1,0 +1,179 @@
+name: Checks
+
+on:
+  workflow_call:
+
+permissions: {}
+cache-mode: none
+
+jobs:
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Lint, test and build
+        uses: BTreeMap/actions/verify-npm-project@main
+        with:
+          path: frontend
+
+  backend:
+    name: Backend
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    cache-mode: write
+    services:
+      postgres: &postgres
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: nuthatch
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 1s --health-retries 30
+    env: &tests
+      DATABASE_URL: &url postgres://postgres:nuthatch@localhost:5432/postgres
+      # Randomized tests: twice the usual length.
+      HISTORIES: "8"
+      HOSTILE_SECONDS: "10"
+      MEMORY_SECONDS: "10"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Set up Rust
+        uses: BTreeMap/actions/setup-rust@main
+      # Server embeds it.
+      - name: Build frontend
+        run: npm ci && npm run build
+        working-directory: frontend
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Run tests
+        run: cargo test --workspace --locked
+
+  # Same requests, but server drops half of its users from memory after every turn.
+  eviction:
+    name: Backend (random eviction)
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    cache-mode: read
+    services:
+      postgres: *postgres
+    env: *tests
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Set up Rust
+        uses: BTreeMap/actions/setup-rust@main
+        with:
+          save-cache: false
+      - name: Build frontend
+        run: npm ci && npm run build
+        working-directory: frontend
+      - name: Run server tests
+        run: cargo test -p nuthatch --locked --test '*'
+        env:
+          NUTHATCH_TEST_FORGETFUL: 1
+
+  image:
+    name: Image
+    permissions:
+      contents: read
+    cache-mode: read
+    uses: BTreeMap/actions/.github/workflows/build-rust-container-image.yml@main
+
+  e2e:
+    name: End-to-end tests (${{ matrix.apps }} apps)
+    needs: image
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - apps: oldest
+            extension: 2026.10.1
+            extension_sha256: d7c2d924f0d21ccb36f57e39bdaf732732644e94db95d5dd967629d8b878b93a
+            desktop: 2026.10.1
+            desktop_sha256: 02cb6bc6a429d8d0da9fdf9d23739358165cf7b98a245783d6f641526f75b0a7
+          - apps: newest
+            extension: 2026.10.2
+            extension_sha256: 2ebc61246a2ea82a65c589b8484e26a5678253fa6474c26dc5b6a7a7fcacbda4
+            desktop: 2026.10.4
+            desktop_sha256: a45a34a20a9d5becbb1c710851717583ad578597d10fbd2bd57fe597f7625f41
+    services:
+      postgres: *postgres
+    env:
+      DATABASE_URL: *url
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - name: Install Chromium, the Bitwarden extension and the desktop app
+        env:
+          EXTENSION: ${{ matrix.extension }}
+          DESKTOP: ${{ matrix.desktop }}
+        run: |
+          npm ci --prefix e2e
+          e2e/node_modules/.bin/playwright-core install chromium
+          cd "$RUNNER_TEMP"
+          releases=https://github.com/bitwarden/clients/releases/download
+          curl -fsSL -o extension.zip "$releases/browser-v$EXTENSION/dist-chrome-$EXTENSION.zip"
+          curl -fsSL -o desktop.deb "$releases/desktop-v$DESKTOP/Bitwarden-$DESKTOP-amd64.deb"
+          sha256sum -c <<EOF
+          ${{ matrix.extension_sha256 }}  extension.zip
+          ${{ matrix.desktop_sha256 }}  desktop.deb
+          EOF
+          unzip -q extension.zip -d extension
+          dpkg-deb --extract desktop.deb desktop
+      - name: Download server
+        uses: actions/download-artifact@v8
+        with:
+          name: container-image-amd64
+      - name: Run the apps against the server
+        env:
+          EXTENSION: ${{ runner.temp }}/extension
+          DESKTOP: ${{ runner.temp }}/desktop/opt/Bitwarden/bitwarden-app
+          NUTHATCH: nuthatch-linux-amd64
+        run: |
+          chmod +x "$NUTHATCH" # artifact lost it
+          CHROME=$(cd e2e && node -p 'require("playwright-core").chromium.executablePath()')
+          export CHROME
+          node --test --test-concurrency=4 e2e/*.test.mjs
+      - name: Upload screenshots
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: screenshots-${{ matrix.apps }}
+          path: e2e/failed
+          if-no-files-found: ignore
+
+  verus:
+    name: Verus
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    env:
+      VERUS_VERSION: 0.2026.12.06.d8ac11a
+      VERUS_SHA256: 48b15010f46aa5a8f9bf3452dd8729643db2b99bd536dc74367310e15a156d0e
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Install Verus
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o verus.zip "https://github.com/verus-lang/verus/releases/download/release%2F${VERUS_VERSION}/verus-${VERUS_VERSION}-x86-linux.zip"
+          echo "$VERUS_SHA256  verus.zip" | sha256sum -c
+          unzip -q verus.zip
+          echo "$PWD/verus-x86-linux" >> "$GITHUB_PATH"
+      - name: Check proofs
+        run: scripts/check.sh

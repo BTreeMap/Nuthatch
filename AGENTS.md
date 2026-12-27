@@ -250,7 +250,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 scripts/check.sh                        # proofs; verus and cargo-verus on PATH, version in quality-gate.yml
 cargo bench --target x86_64-unknown-linux-musl
 npm ci --prefix e2e
-EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concurrency=2 e2e/*.test.mjs
+EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concurrency=4 e2e/*.test.mjs
 ```
 
 ## Layout
