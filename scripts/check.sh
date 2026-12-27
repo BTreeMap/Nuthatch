@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Proves core, then takes one rule at a time out of model: each variant must fail.
-# Needs verus, cargo-verus on PATH (version in .github/workflows/quality-gate.yml).
+# Needs verus, cargo-verus on PATH (version in .github/workflows/checks.yml).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
 src=crates/core/src
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 bad=0
+# unset: cargo takes it for changed, checks all of vstd again on every run
+export VERUS_Z3_PATH=${VERUS_Z3_PATH:-$(dirname "$(readlink -f "$(command -v verus)")")/z3}
 
+touch $src/lib.rs # else cargo skips core that it checked before
 cargo verus focus -p nuthatch-core --locked -- --triggers-mode silent 2>&1 | tee "$work/log" | grep '^error' || true
 grep -o 'verification results.*, 0 errors' "$work/log" || { tail -40 "$work/log"; exit 1; }
 
@@ -69,14 +72,14 @@ without "invitation"                   'None => match r {
                 Req::Join { until, profile, keys, cred, passkey, .. } => if true'
 without "limit on asks"                ' || !room(u.asks, now)' ''
 
-# same for rows and saves, on copy of source
+# same for rows and saves, on copy of source. Checks only function whose proof must fail.
 cp -r Cargo.toml Cargo.lock crates "$work"
-stored() { # name, rule, replacement
+stored() { # name, function, rule, replacement
     local engine; engine=$(<$src/engine.rs)
-    [[ $engine == *"$2"* ]] || { echo "STALE $1: rule not in engine.rs"; bad=1; return; }
-    printf '%s\n' "${engine/"$2"/"$3"}" >"$work/$src/engine.rs"
+    [[ $engine == *"$3"* ]] || { echo "STALE $1: rule not in engine.rs"; bad=1; return; }
+    printf '%s\n' "${engine/"$3"/"$4"}" >"$work/$src/engine.rs"
     out=$(cd "$work" && CARGO_TARGET_DIR="$root/target/variants" cargo verus focus -p nuthatch-core --locked -- \
-        --triggers-mode silent 2>&1) || true
+        --triggers-mode silent --verify-only-module engine --verify-function "*$2" 2>&1) || true
     if grep -qE 'verified, [1-9][0-9]* errors' <<<"$out"; then
         echo "ok    without $1"
     else
@@ -84,13 +87,13 @@ stored() { # name, rule, replacement
     fi
 }
 
-stored "the search for missing rows"   'version > last && version - last == 1' 'version > last'
-stored "the mark of a first row"       'authentic(uid, version, i == 0,' 'authentic(uid, version, true,'
-stored "the account in the checksum"   'authentic(uid, version, i == 0,' 'authentic(0, version, i == 0,'
-stored "the place of a folded row"     'enclose(uid, rows[rows.len() - 1].0, true,' 'enclose(uid, rows[0].0, true,'
-stored "the wait for a row on its way" 'a.version == log.version && log.out' 'false'
-stored "the wait for unsaved changes"  '{ log.version } else { log.version + 1 }' '{ log.version } else { log.version }'
-stored "doubt after a lost session"    'Some(log) if self.unsaved.has(uid)' 'Some(log) if log.out'
-stored "the way the newest row begins" 'version == self.version && tip == self.tip.as_slice()' 'version == self.version'
-stored "a verdict that admits doubt"   'saved: self.version - 1, lost: next' 'saved: self.version, lost: next'
+stored "the search for missing rows"   open_rows 'version > last && version - last == 1' 'version > last'
+stored "the mark of a first row"       open_rows 'authentic(uid, version, i == 0,' 'authentic(uid, version, true,'
+stored "the account in the checksum"   open_rows 'authentic(uid, version, i == 0,' 'authentic(0, version, i == 0,'
+stored "the place of a folded row"     fold_rows 'enclose(uid, rows[rows.len() - 1].0, true,' 'enclose(uid, rows[0].0, true,'
+stored "the wait for a row on its way" waits     'a.version == log.version && log.out' 'false'
+stored "the wait for unsaved changes"  shown     '{ log.version } else { log.version + 1 }' '{ log.version } else { log.version }'
+stored "doubt after a lost session"    lose      'Some(log) if self.unsaved.has(uid)' 'Some(log) if log.out'
+stored "the way the newest row begins" settle    'version == self.version && tip == self.tip.as_slice()' 'version == self.version'
+stored "a verdict that admits doubt"   settle    'saved: self.version - 1, lost: next' 'saved: self.version, lost: next'
 exit $bad
