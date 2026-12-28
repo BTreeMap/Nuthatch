@@ -28,17 +28,20 @@ pub fn b64_standard(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)
 }
 
-/// Two digits for every byte.
-const HEX: [[u8; 2]; 256] = {
+/// Every number of two digits.
+const fn pairs<const N: usize>(base: usize) -> [[u8; 2]; N] {
     let digits = b"0123456789abcdef";
-    let mut all = [[0; 2]; 256];
+    let mut all = [[0; 2]; N];
     let mut i = 0;
-    while i < 256 {
-        all[i] = [digits[i >> 4], digits[i & 15]];
+    while i < N {
+        all[i] = [digits[i / base], digits[i % base]];
         i += 1;
     }
     all
-};
+}
+
+const HEX: [[u8; 2]; 256] = pairs(16);
+const DECIMAL: [[u8; 2]; 100] = pairs(10);
 
 /// 8-4-4-4-12
 pub fn uuid(id: u128) -> [u8; 36] {
@@ -86,19 +89,16 @@ pub fn date(ms: u64) -> [u8; 24] {
     let year = yoe + era * 400 + u64::from(month <= 2);
 
     let mut out = *b"0000-00-00T00:00:00.000Z";
-    let mut put = |at: usize, len: usize, mut n: u64| {
-        for i in (at..at + len).rev() {
-            out[i] = b'0' + (n % 10) as u8;
-            n /= 10;
-        }
-    };
-    put(0, 4, year);
-    put(5, 2, month);
-    put(8, 2, day);
-    put(11, 2, rest / 3_600_000);
-    put(14, 2, rest / 60_000 % 60);
-    put(17, 2, rest / 1000 % 60);
-    put(20, 3, rest % 1000);
+    let mut put = |at: usize, n: u64| out[at..at + 2].copy_from_slice(&DECIMAL[n as usize]);
+    put(0, year / 100 % 100);
+    put(2, year % 100);
+    put(5, month);
+    put(8, day);
+    put(11, rest / 3_600_000);
+    put(14, rest / 60_000 % 60);
+    put(17, rest / 1000 % 60);
+    put(20, rest % 1000 / 10);
+    out[22] = b'0' + (rest % 10) as u8;
     out
 }
 
