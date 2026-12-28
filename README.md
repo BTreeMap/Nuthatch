@@ -60,7 +60,8 @@ Apps must be version 2026.10.1 or later. These were tested with Nuthatch:
 | Chromium extension 2026.10.1 and 2026.10.2 | On every change |
 | Linux desktop app 2026.10.1 and 2026.10.4 | On every change |
 | Chromium extension 2026.11.2 | Once, with the same tests |
-| Android 2026.12.0 | By hand, in an emulator |
+| iPhone 2026.12.0 | On every change, the part that talks to the server |
+| Android 2026.12.0 | On every change, the part that talks to the server. By hand, the whole app in an emulator |
 
 ## Without an app
 

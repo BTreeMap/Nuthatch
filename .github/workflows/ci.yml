@@ -29,6 +29,7 @@ jobs:
     name: Checks
     permissions:
       contents: read
+      packages: read
     cache-mode: write
     uses: $/.github/workflows/checks.yml
 

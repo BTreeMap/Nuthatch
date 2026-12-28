@@ -487,7 +487,9 @@ impl Asks {
         let sealed = token.or(path.split_once("access_token=").map(|(_, token)| token)).unwrap_or_default();
         // first byte says what kind of token it is
         let sealed = B64.decode(sealed.rsplit(['.', ' ']).next().unwrap()).unwrap_or_default();
-        let renewal = path == "/identity/connect/token" && has(body, b"grant_type=refresh_token");
+        let renewal = path == "/identity/connect/token"
+            && form_urlencoded::parse(body)
+                .any(|field| field == ("grant_type".into(), "refresh_token".into()));
         Asks { page: sealed.first() == Some(&5), renewal }
     }
 
