@@ -285,6 +285,39 @@ fn passkeys_have_ids_of_any_length() {
     assert_eq!(app.again(&s).get("/api/webauthn")["data"].as_array().unwrap().len(), 5);
 }
 
+#[test]
+fn old_apps_are_told_to_update() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut http = Http::new(s.port);
+    let options = |http: &mut Http, version| {
+        let version = [("Bitwarden-Client-Version", version)];
+        http.call("GET", "/identity/accounts/webauthn/assertion-options", &version, b"")
+    };
+    let sign_in = |http: &mut Http, version, origin, client| {
+        let options = options(http, "").ok().json();
+        let body = String::from_utf8(login_body_at(&key, &options, &device_id(1), "2", origin)).unwrap();
+        let body = body.replace("client_id=browser", client);
+        let version = [("Bitwarden-Client-Version", version)];
+        http.call("POST", "/identity/connect/token", &version, body.as_bytes())
+    };
+    let told = |answer: Answer| (answer.status, answer.message().contains("too old"));
+    for version in ["2026.10.1", "2026.9.3", "2026.10", "2026", "2025.12.9", "new", "2026.x.3", "-1.0.0"] {
+        assert_eq!(told(options(&mut http, version)), (400, true), "{version:?}, before its passkey");
+        assert_eq!(
+            told(sign_in(&mut http, version, EXTENSION, "client_id=browser")),
+            (400, true),
+            "{version:?}"
+        );
+    }
+    assert_eq!(told(sign_in(&mut http, "", EXTENSION, "client_id=browser")), (400, true), "no version");
+    for version in ["2026.10.2", "2026.10.10", "2026.11.0", "2027.1", "2027.1.0-beta"] {
+        assert_eq!(options(&mut http, version).status, 200, "{version:?}, before its passkey");
+        assert_eq!(sign_in(&mut http, version, EXTENSION, "client_id=browser").status, 200, "{version:?}");
+    }
+    assert_eq!(sign_in(&mut http, "", ORIGIN, "client_id=web").status, 200, "account page is no app");
+}
+
 /// PostgreSQL refuses text with NUL, and anyone can send one.
 #[test]
 fn what_is_no_address_belongs_to_nobody() {

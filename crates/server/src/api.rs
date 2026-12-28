@@ -120,10 +120,9 @@ pub fn json(re: &mut Reply, f: impl FnOnce(&mut Vec<u8>) -> Answer) -> Answer {
 
 fn identity(app: &mut App, r: &Request, rest: &[&str], re: &mut Reply) -> Answer {
     match (r.method, rest) {
-        (Method::Post, ["connect", "token"]) => account::token(app, r.body, re),
+        (Method::Post, ["connect", "token"]) => account::token(app, r.headers.version, r.body, re),
         (Method::Get, ["accounts", "webauthn", "assertion-options"]) => {
-            re.json(|out| account::assertion_options(app, out));
-            Ok(())
+            json(re, |out| account::assertion_options(app, r.headers.version, out))
         }
         // apps ask before showing any way to sign in
         (Method::Post, ["accounts", "prelogin"] | ["accounts", "prelogin", "password"]) => {
@@ -481,6 +480,8 @@ fn folders(app: &mut App, c: &Claims, r: &Request, rest: &[&str], re: &mut Reply
 
 /// Bitwarden server that this one behaves like: AGENTS.md, section 5.
 const VERSION: &str = "2026.11.4";
+/// Older apps cannot sign in. Goes up with `VERSION`.
+pub const OLDEST_APP: [u16; 3] = [2026, 10, 2];
 
 fn config(app: &App, out: &mut Vec<u8>) {
     let o = &app.site.origin;

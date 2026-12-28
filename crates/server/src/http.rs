@@ -14,6 +14,8 @@ pub struct Headers<'a> {
     pub token: &'a [u8],
     pub origin: &'a [u8],
     pub device_type: &'a [u8],
+    /// app's own version, `2026.11.2`
+    pub version: &'a [u8],
     pub if_none_match: &'a [u8],
     pub socket_key: &'a [u8],
     /// file, in body too large to wait for
@@ -33,6 +35,7 @@ impl<'a> Headers<'a> {
             13 if is("Authorization") && starts(b"Bearer ") => self.token = &value[7..],
             13 if is("If-None-Match") => self.if_none_match = value,
             17 if is("Sec-Websocket-Key") => self.socket_key = value,
+            24 if is("Bitwarden-Client-Version") => self.version = value,
             _ => {}
         }
     }

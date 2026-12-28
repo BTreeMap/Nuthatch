@@ -529,7 +529,7 @@ impl Http {
         body: &[u8],
     ) -> std::io::Result<()> {
         let mut text = format!(
-            "{method} {path} HTTP/1.1\r\nhost: vault.example.org\r\ncontent-length: {}\r\n",
+            "{method} {path} HTTP/1.1\r\nhost: vault.example.org\r\nbitwarden-client-version: 2026.12.0\r\ncontent-length: {}\r\n",
             body.len()
         );
         for (k, v) in headers {

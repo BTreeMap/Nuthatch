@@ -53,7 +53,7 @@ On the login screen, choose **Self-hosted** and enter your server's URL.
 
 Set up a PIN or biometrics in these other apps next. Without one, an app signs out when it restarts and needs your approval again. On Android, also change the session timeout action to **Lock**.
 
-Bitwarden releases a new version of its apps about once a month. Nuthatch supports the latest one and the one before it, so let the apps update themselves. Update Nuthatch once a month too, because the apps only support servers that are at most two versions behind.
+Bitwarden releases a new version of its apps about once a month. Nuthatch supports the latest one and the one before it, so let the apps update themselves. Older apps are asked to update when they sign in. Update Nuthatch once a month too, because the apps only support servers that are at most two versions behind.
 
 Every change is tested with both versions of the extension for Chromium browsers, the Linux desktop app and the Android app, and with the part of the iPhone app that talks to the server.
 

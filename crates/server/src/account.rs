@@ -1,4 +1,4 @@
-use crate::api;
+use crate::api::{self, OLDEST_APP};
 use crate::app::{Answer, App, Keys, NOT_FOUND, Profile, Refusal, SIGNED_OUT, UNKNOWN, UNREADABLE};
 use crate::http;
 use crate::hub::{Push, Topic};
@@ -122,7 +122,11 @@ fn fresh_challenge(app: &App, who: u128) -> String {
     b64(&challenge(&app.keys.challenge, App::id(), who, app.now))
 }
 
-pub fn assertion_options(app: &App, out: &mut Vec<u8>) {
+pub fn assertion_options(app: &App, version: &[u8], out: &mut Vec<u8>) -> Answer {
+    // extension shows this in words, but refusal of its passkey as "Passkey authentication failed". Page sends none
+    if !version.is_empty() && is_too_old(version) {
+        return Err(TOO_OLD);
+    }
     let challenge = fresh_challenge(app, 0);
     out.raw(r#"{"object":"webAuthnLoginAssertionOptions","options":{"allowCredentials":[],"extensions":null,"challenge":"#);
     out.text(&challenge).raw(r#","rpId":"#).text(&app.site.rp_id);
@@ -131,6 +135,7 @@ pub fn assertion_options(app: &App, out: &mut Vec<u8>) {
         .raw(r#","userVerification":"required"},"token":"#)
         .text(&challenge);
     out.raw("}");
+    Ok(())
 }
 
 fn creation_options(app: &App, uid: u128, email: &str, have: &[String], out: &mut Vec<u8>) {
@@ -355,9 +360,13 @@ impl<'a> Grant<'a> {
 /// Account, device, secret.
 const REFRESH: usize = 16 + 16 + 32;
 
-pub fn token(app: &mut App, body: &[u8], re: &mut http::Reply) -> Answer {
+pub fn token(app: &mut App, version: &[u8], body: &[u8], re: &mut http::Reply) -> Answer {
     let g = Grant::read(body);
-    if g.kind == "refresh_token" { renew(app, &g, re) } else { api::json(re, |out| sign_in(app, &g, out)) }
+    if g.kind == "refresh_token" {
+        renew(app, &g, re)
+    } else {
+        api::json(re, |out| sign_in(app, version, &g, out))
+    }
 }
 
 fn renew(app: &mut App, g: &Grant, re: &mut http::Reply) -> Answer {
@@ -384,7 +393,20 @@ fn new_since(app: &App, uid: u128, dev: u128) -> u64 {
     device.map_or(app.now, |device| info::<DeviceInfo>(&device.info).created)
 }
 
-fn sign_in(app: &mut App, g: &Grant, out: &mut Vec<u8>) -> Answer {
+const TOO_OLD: Refusal =
+    Refusal(400, "This app is too old for this server. Update the app, then log in again.");
+
+/// `2026.11.2`: all that apps say about what they can do. No number = too old.
+fn is_too_old(version: &[u8]) -> bool {
+    let parts = version.split(|b| *b == b'.').map(|n| std::str::from_utf8(n).ok()?.parse::<u16>().ok());
+    parts.lt(OLDEST_APP.map(Some))
+}
+
+fn sign_in(app: &mut App, version: &[u8], g: &Grant, out: &mut Vec<u8>) -> Answer {
+    // page comes with server
+    if g.client != "web" && is_too_old(version) {
+        return Err(TOO_OLD);
+    }
     let secret: [u8; 32] = random();
     let device = |uid, dev| Device {
         secret: hash(&secret),
