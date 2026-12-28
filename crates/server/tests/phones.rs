@@ -162,7 +162,7 @@ fn register(app: &mut App, address: &str) -> Answer {
 fn a_phone_is_registered_told_and_forgotten() {
     let (relay, s, key) = working(Mood::Fine);
     let mut browser = App::login(&s, &key, 1);
-    let made = browser.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json();
+    let made = browser.call("POST", "/api/ciphers", cipher("a")).ok().json();
     // browsers are not for relay
     assert_eq!(register(&mut browser, "x").status, 404);
 
@@ -185,7 +185,7 @@ fn a_phone_is_registered_told_and_forgotten() {
     assert!(now.abs_diff(date_in(&name)) < 60_000);
 
     // with revision that phone will find
-    let mut edit = cipher("2.d|e|f");
+    let mut edit = cipher("d");
     edit["lastKnownRevisionDate"] = made["revisionDate"].clone();
     let path = format!("/api/ciphers/{}", made["id"].as_str().unwrap());
     let edited = browser.call("PUT", &path, edit).ok().json();
@@ -204,8 +204,8 @@ fn a_phone_is_registered_told_and_forgotten() {
     );
 
     // own edits are no news, else next news would be of two changes
-    phone.call("POST", "/api/ciphers", cipher("2.g|h|i")).ok();
-    let more = browser.call("POST", "/api/ciphers", cipher("2.j|k|l")).ok().json();
+    phone.call("POST", "/api/ciphers", cipher("g")).ok();
+    let more = browser.call("POST", "/api/ciphers", cipher("j")).ok().json();
     let (_, body) = relay.next();
     assert_eq!((&body["type"], &body["payload"]["id"]), (&json!(1), &more["id"]));
 
@@ -228,7 +228,7 @@ fn a_phone_is_registered_told_and_forgotten() {
 
     browser.call("DELETE", &format!("/api/devices/{}", device_id(2)), Value::Null).ok();
     assert_eq!(relay.next(), ("/push/delete".into(), json!({"id": name})));
-    browser.call("POST", "/api/ciphers", cipher("2.m|n|o")).ok();
+    browser.call("POST", "/api/ciphers", cipher("m")).ok();
     relay.quiet();
 }
 
@@ -239,7 +239,7 @@ fn a_burst_becomes_two_calls() {
     let mut phone = App::login_as(&s, &key, 2, "0");
     let start = Instant::now();
     // before first call: would be in it
-    browser.call("POST", "/api/ciphers", cipher("2.first|b|c")).ok();
+    browser.call("POST", "/api/ciphers", cipher("first")).ok();
     assert_eq!(relay.next().1["type"], 1);
     register(&mut phone, "first").ok();
     assert_eq!(relay.next().1["pushToken"], "first");
@@ -247,7 +247,7 @@ fn a_burst_becomes_two_calls() {
     let began = Instant::now();
     let mut last = 0;
     for i in 0..100 {
-        browser.call("POST", "/api/ciphers", cipher(&format!("2.{i}|b|c"))).ok();
+        browser.call("POST", "/api/ciphers", cipher(&i.to_string())).ok();
         register(&mut phone, &i.to_string()).ok();
         last = i;
         if i > 1 && began.elapsed() > Duration::from_secs(2) {
@@ -286,7 +286,7 @@ fn a_relay_that_is_away_costs_nothing_and_loses_nothing_that_matters() {
         // one that waited for relay would take five seconds or more
         let slowest = (0..200).map(|i| {
             let start = Instant::now();
-            browser.call("POST", "/api/ciphers", cipher(&format!("2.{i}|b|c"))).ok();
+            browser.call("POST", "/api/ciphers", cipher(&i.to_string())).ok();
             start.elapsed()
         });
         assert!(slowest.max() < Some(Duration::from_secs(5)));
@@ -313,7 +313,7 @@ fn a_phone_that_relay_does_not_take_holds_up_nobody() {
         assert_eq!(relay.next().1["pushToken"], "bad address");
         let start = Instant::now();
         register(&mut good, "good address").ok();
-        browser.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok();
+        browser.call("POST", "/api/ciphers", cipher("a")).ok();
         assert_eq!(relay.next().1["pushToken"], "good address");
         assert_eq!(relay.next().0, "/push/send");
         assert!(start.elapsed() < Duration::from_secs(soon));
@@ -334,7 +334,7 @@ fn a_call_that_fails_again_is_made_ever_more_rarely() {
     let tries = [(); 3].map(|()| {
         assert_eq!(relay.next().1["pushToken"], "bad address");
         let at = Instant::now();
-        browser.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok();
+        browser.call("POST", "/api/ciphers", cipher("a")).ok();
         assert_eq!(relay.next().0, "/push/send");
         at
     });
@@ -360,7 +360,7 @@ fn a_token_that_no_longer_counts_is_replaced() {
     let closed = Instant::now();
     s.says("phone push does not work now");
     relay.becomes(Mood::Fine);
-    browser.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok();
+    browser.call("POST", "/api/ciphers", cipher("a")).ok();
     assert_eq!(relay.next().0, "/push/register");
     assert!(closed.elapsed() > Duration::from_secs(4));
     assert_eq!(relay.next().0, "/push/send");

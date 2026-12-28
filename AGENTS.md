@@ -56,7 +56,7 @@ Rows = truth, memory = copies:
 - Never hold index over all users. Address and sign-in request lead to user through database (`Who`); indexes cover users in memory only.
 
 What is in rows is permanent; add, never change:
-- Record tags and field order (`wire::fields`), first byte of item, `Head` and `Entry` layout, `PART`, `KNOWN` order (`vault.rs`), public key first byte (`webauthn.rs`), field names of structs kept in `info`, `profile`, `keys`, `wrapped`. Other row layout = other `FORMAT`, old one stays readable.
+- Record tags and field order (`wire::fields`), first byte of item, `Head` and `Entry` layout, `PART`, public key first byte (`webauthn.rs`), field names of structs kept in `info`, `profile`, `keys`, `wrapped`. Other row layout = other `FORMAT`, old one stays readable.
 - Rows hold deltas, not requests: code of `decide` may change, meaning of old delta may not.
 - Purpose string of `Key::derive` = permanent and unique.
 - Backup is opened years later, maybe without database: its form, names in `accountKey.ts` and `backup.ts` = permanent too. Tests hold values, `docs/operations.md` definition.
@@ -141,7 +141,7 @@ App cannot be told what server lacks, so hide it or refuse in words app shows:
 What apps do, found by running them:
 - Android opens vault after approval only when token answer has `Key`, and as trusted device would ask for approval after every lock: it gets `KeyConnectorOption` instead. Apps differ in case of request names: Bitwarden's server ignores it.
 - Android hides attachment whose `url` in item is null.
-- Store item members server does not own exactly as sent, unknown kinds too. Members apps expect though absent = `KNOWN`, sent as null.
+- Store item members server does not own exactly as sent, unknown kinds too. Item without `type` is refused: iPhone app's whole sync would fail over it.
 - iOS writes `/` in JSON as `\/`, and base64 is full of them: text may come escaped, never borrow it as `&str`.
 - RP ID = exact hostname of `NUTHATCH_ORIGIN`: extension derives it from server URL. Permanent; changing it locks every vault.
 - App syncs once SignalR handshake is answered. Device signing in: answer 3 seconds after its last sync. Sooner = two syncs meet, extension 2026.11 shows empty list. Later = sync takes back what user just saved. Any other device: answer at once.

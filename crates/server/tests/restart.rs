@@ -14,7 +14,7 @@ fn everything_answered_survives_a_kill() {
     let mut app = App::login(&s, &key, 1);
     let folder = app.call("POST", "/api/folders", json!({"name": "2.f|o|l"})).ok().json();
     for i in 0..50 {
-        let mut c = cipher(&format!("2.{i}|x|y"));
+        let mut c = cipher(&i.to_string());
         c["folderId"] = folder["id"].clone();
         let made = app.call("POST", "/api/ciphers", c).ok().json();
         if i % 3 == 0 {
@@ -27,7 +27,7 @@ fn everything_answered_survives_a_kill() {
         s.boot();
         app.reconnect(&s);
         assert_eq!(app.sync(), before);
-        app.call("POST", "/api/ciphers", cipher("2.more|x|y")).ok();
+        app.call("POST", "/api/ciphers", cipher("more")).ok();
     }
 }
 
@@ -44,7 +44,7 @@ fn everything_answered_survives_a_kill_while_writing() {
                 let answered = &answered;
                 scope.spawn(move || {
                     for i in 0.. {
-                        let name = format!("2.{round} {n} {i}|x|y");
+                        let name = format!("{round} {n} {i}");
                         match app.try_call("POST", "/api/ciphers", cipher(&name)) {
                             Ok(a) => assert_eq!(a.status, 200),
                             Err(_) => break,
@@ -64,10 +64,10 @@ fn everything_answered_survives_a_kill_while_writing() {
         app.reconnect(&s);
         let sync = app.sync();
         let kept: std::collections::HashSet<_> =
-            sync["ciphers"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+            sync["ciphers"].as_array().unwrap().iter().map(envelope).collect();
         let answered = answered.into_inner().unwrap();
         assert!(answered.len() >= 100, "only {} answers", answered.len());
-        assert!(answered.iter().all(|name| kept.contains(name.as_str())));
+        assert!(answered.iter().all(|name| kept.contains(name)));
     }
 }
 
@@ -81,7 +81,7 @@ fn a_second_server_takes_over_when_the_first_stops() {
     assert!(line.contains("waiting for it to stop"), "{line}");
     // had it read log before first one stops, it would miss these
     for i in 0..20 {
-        app.call("POST", "/api/ciphers", cipher(&format!("2.{i}|x|y"))).ok();
+        app.call("POST", "/api/ciphers", cipher(&i.to_string())).ok();
     }
     let before = app.sync();
     s.kill();
@@ -130,7 +130,7 @@ fn two(s: &Server) -> [App; 2] {
         let key = join(s, email);
         let mut app = App::login(s, &key, 1);
         for i in 0..5 {
-            app.call("POST", "/api/ciphers", cipher(&format!("2.{email} {i}|x|y"))).ok();
+            app.call("POST", "/api/ciphers", cipher(&format!("{email} {i}"))).ok();
         }
         app
     })
@@ -208,7 +208,7 @@ fn a_log_is_folded_when_it_has_grown_large() {
     let mut s = Server::start();
     let [mut a, mut b] = two(&s);
     let big = "x".repeat(200_000);
-    let made = a.call("POST", "/api/ciphers", cipher(&format!("2.{big}|x|y"))).ok().json();
+    let made = a.call("POST", "/api/ciphers", cipher(&big)).ok().json();
     let path = format!("/api/ciphers/{}", made["id"].as_str().unwrap());
     for _ in 0..200 {
         a.call("PUT", &format!("{path}/partial"), json!({"folderId": null, "favorite": true})).ok();
@@ -238,7 +238,7 @@ fn a_sign_out_is_remembered_until_the_device_signs_in_again() {
     let [mut a, mut gone] = [1, 2].map(|n| App::login(&s, &key, n));
     a.call("DELETE", &format!("/api/devices/{}", gone.device), Value::Null).ok();
     let rows = || count(s.sql("SELECT count(*) FROM nuthatch_log"));
-    let big = cipher(&format!("2.{}|x|y", "x".repeat(200_000)));
+    let big = cipher(&"x".repeat(200_000));
     let made = a.call("POST", "/api/ciphers", big).ok().json();
     let path = format!("/api/ciphers/{}/partial", made["id"].as_str().unwrap());
     let mut most = rows();
@@ -325,7 +325,7 @@ fn a_backup_made_while_the_server_works_can_be_restored() {
     let mut s = Server::start();
     let [mut a, mut b] = two(&s);
     let big = "x".repeat(200_000);
-    let made = a.call("POST", "/api/ciphers", cipher(&format!("2.{big}|x|y"))).ok().json();
+    let made = a.call("POST", "/api/ciphers", cipher(&big)).ok().json();
     let before = [a.sync(), b.sync()];
     // as pg_dump: one snapshot, then rows
     let mut dump = database(&s.database);
@@ -385,7 +385,7 @@ fn one_account_moves_to_another_database() {
     assert_eq!(all(&other), before);
     let url = a.get(&file)["url"].as_str().unwrap().strip_prefix(ORIGIN).unwrap().to_owned();
     assert_eq!(a.http.call("GET", &url, &[], b"").ok().body, b"abcde");
-    a.call("POST", "/api/ciphers", cipher("2.more|x|y")).ok();
+    a.call("POST", "/api/ciphers", cipher("more")).ok();
     b.reconnect(&other);
     assert_eq!(b.call("GET", "/api/sync", Value::Null).status, 503);
     assert_eq!(count(other.sql("SELECT count(DISTINCT owner) FROM nuthatch_log")), 1);

@@ -210,8 +210,8 @@ final class App {
         case "pull": try await sync.fetchSync(forceSync: false, isPeriodic: false)
         case "sync": try await sync.fetchSync(forceSync: true, isPeriodic: false)
         case "push": await news.messageReceived(["data": c["data"]!], notificationDismissed: nil, notificationTapped: nil)
-        case "add": _ = try await ciphers.addCipherWithServer(with("name", c["name"]!), encryptedByKeyId: nil, encryptedFor: me)
-        case "edit": try await ciphers.updateCipherWithServer(with("name", c["name"]!), encryptedByKeyId: nil, encryptedFor: me)
+        case "add": _ = try await ciphers.addCipherWithServer(with("data", c["data"]!), encryptedByKeyId: nil, encryptedFor: me)
+        case "edit": try await ciphers.updateCipherWithServer(with("data", c["data"]!), encryptedByKeyId: nil, encryptedFor: me)
         // VaultRepository hands these on with date it sets itself
         case "trash": try await ciphers.softDeleteCipherWithServer(id: id, with("deletedDate", clock.presentTime.timeIntervalSinceReferenceDate))
         case "restore": try await ciphers.restoreCipherWithServer(id: id, with("deletedDate", NSNull()))

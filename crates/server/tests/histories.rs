@@ -184,25 +184,6 @@ enum Reply {
     Unknown,
 }
 
-const KNOWN: [&str; 16] = [
-    "type",
-    "name",
-    "notes",
-    "login",
-    "secureNote",
-    "card",
-    "identity",
-    "sshKey",
-    "bankAccount",
-    "driversLicense",
-    "passport",
-    "fields",
-    "passwordHistory",
-    "reprompt",
-    "key",
-    "data",
-];
-
 /// What apps are shown of a new item.
 fn shown(sent: &Value) -> Value {
     let mut all = json!({
@@ -213,13 +194,8 @@ fn shown(sent: &Value) -> Value {
     });
     let owned = ["lastKnownRevisionDate", "encryptedFor", "encryptedByKeyId", "attachments2"];
     for (name, value) in sent.as_object().unwrap() {
-        if all.get(name).is_none() && !owned.contains(&&**name) {
+        if all.get(name).is_none() && !owned.contains(&&**name) && !value.is_null() {
             all[name] = value.clone();
-        }
-    }
-    for name in KNOWN {
-        if all[name].is_null() {
-            all[name] = if name == "reprompt" { json!(0) } else { Value::Null };
         }
     }
     all
@@ -491,18 +467,12 @@ fn random_value(d: &mut Dice, deep: usize) -> Value {
 }
 
 fn random_item(d: &mut Dice, folder: Value) -> Value {
-    let mut item = json!({"type": 1 + d.roll(9), "folderId": folder, "favorite": d.roll(3) == 0});
-    // most items of a vault look alike, and server makes use of that
-    let alike = d.roll(2) == 0;
-    for name in &KNOWN[1..] {
-        let has = if alike { *name == "login" } else { d.roll(3) == 0 };
-        if has {
-            item[name] = if *name == "reprompt" { json!(d.roll(2)) } else { random_value(d, 3) };
-        }
-    }
-    item["name"] = json!(random_text(d));
+    let mut item = json!({
+        "type": 1 + d.roll(9), "folderId": folder, "favorite": d.roll(3) == 0, "reprompt": d.roll(2),
+        "key": random_text(d), "data": random_text(d),
+    });
     // later release of an app sends what this server never heard of
-    let later = if alike { 0 } else { d.roll(3) };
+    let later = d.roll(2) * d.roll(6);
     for _ in 0..later {
         item[format!("later{}", d.roll(9))] = random_value(d, 3);
     }

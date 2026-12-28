@@ -919,12 +919,20 @@ pub fn sealed() -> String {
     format!("2.{:08}|b|c", LAST.fetch_add(1, Ordering::Relaxed))
 }
 
-pub fn cipher(name: &str) -> Value {
+/// Whole item as one text that only apps can open.
+pub fn blob(envelope: &str) -> Value {
+    json!(json!({"format_version": 1, "wrapped_cek": "2.c|e|k", "envelope": envelope}).to_string())
+}
+
+pub fn envelope(item: &Value) -> String {
+    let blob: Value = serde_json::from_str(item["data"].as_str().unwrap()).unwrap();
+    blob["envelope"].as_str().unwrap().to_owned()
+}
+
+pub fn cipher(envelope: &str) -> Value {
     json!({
-        "type": 1, "encryptedFor": "x", "folderId": null, "organizationId": null, "name": name, "notes": null,
-        "favorite": false, "reprompt": 0, "key": sealed(),
-        "login": {"uris": [{"uri": "2.u|v|w", "match": null}], "username": "2.n|a|m", "password": "2.p|w|d", "totp": null},
-        "fields": [], "passwordHistory": null, "lastKnownRevisionDate": null,
+        "type": 1, "encryptedFor": "x", "folderId": null, "organizationId": null, "name": null, "notes": null,
+        "favorite": false, "reprompt": 0, "key": sealed(), "data": blob(envelope), "lastKnownRevisionDate": null,
     })
 }
 

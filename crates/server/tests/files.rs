@@ -85,7 +85,7 @@ fn start() -> (Server, Passkey, App) {
 #[test]
 fn a_file_comes_back_as_sent() {
     let (s, _, mut app) = start();
-    let item = item(&mut app, "2.a|b|c");
+    let item = item(&mut app, "a");
     let mut parts = 0;
     let sizes = [0, 1, PART - 1, PART, PART + 1, CHUNK - 1, CHUNK, CHUNK + 1, 3 * CHUNK + 17, 5_000_000];
     let mut files = Vec::new();
@@ -118,7 +118,7 @@ fn a_file_comes_back_as_sent() {
 #[test]
 fn an_app_can_go_on_with_what_it_was_told_before_the_upload() {
     let (s, key, mut app) = start();
-    let item = item(&mut app, "2.a|b|c");
+    let item = item(&mut app, "a");
     let path = format!("/api/ciphers/{item}");
     // two versions of an item never share a second
     let told = announce(&mut app, &item, 5);
@@ -131,11 +131,11 @@ fn an_app_can_go_on_with_what_it_was_told_before_the_upload() {
     send(&mut app, &item, &file, &form(b"abcde")).ok();
     assert_eq!(app.get(&path), copy);
     // phones never ask again before they edit
-    copy["name"] = json!("2.x|y|z");
+    copy["data"] = blob("edited");
     copy["lastKnownRevisionDate"] = copy["revisionDate"].clone();
     copy["attachments2"] = json!({});
     let edited = app.call("PUT", &path, copy).ok().json();
-    assert_eq!((&edited["name"], &edited["attachments"][0]["id"]), (&json!("2.x|y|z"), &json!(file)));
+    assert_eq!((&edited["data"], &edited["attachments"][0]["id"]), (&blob("edited"), &json!(file)));
     // marks keep it too
     app.call("PUT", &format!("{path}/delete"), Value::Null).ok();
     app.call("PUT", &format!("{path}/restore"), Value::Null).ok();
@@ -150,7 +150,7 @@ fn an_app_can_go_on_with_what_it_was_told_before_the_upload() {
 #[test]
 fn contents_go_with_what_they_belong_to() {
     let (s, _, mut app) = start();
-    let (one, two, three) = (item(&mut app, "2.1|b|c"), item(&mut app, "2.2|b|c"), item(&mut app, "2.3|b|c"));
+    let (one, two, three) = (item(&mut app, "1"), item(&mut app, "2"), item(&mut app, "3"));
     let data = noise(3 * PART);
     let file = attach(&mut app, &one, &data);
     let kept = link(&mut app, &one, &file);
@@ -171,7 +171,7 @@ fn contents_go_with_what_they_belong_to() {
 #[test]
 fn files_survive_a_kill_and_leftovers_do_not() {
     let (mut s, _, mut app) = start();
-    let item = item(&mut app, "2.a|b|c");
+    let item = item(&mut app, "a");
     let data = noise(2 * CHUNK + 5);
     let file = attach(&mut app, &item, &data);
     let begun = text(&announce(&mut app, &item, 3 * CHUNK)["attachmentId"]);
@@ -216,7 +216,7 @@ fn leftovers_go_though_a_change_comes_first() {
     s.sql("INSERT INTO nuthatch_file SELECT owner, uuidv4(), 0, 'x' FROM nuthatch_address");
     s.boot();
     app.reconnect(&s);
-    item(&mut app, "2.a|b|c");
+    item(&mut app, "a");
     eventually(|| s.parts() == 0);
 }
 
@@ -225,7 +225,7 @@ fn a_file_outlives_a_deletion_that_is_not_saved() {
     let s = Server::steady().may_say(&LOST);
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
-    let item = item(&mut app, "2.a|b|c");
+    let item = item(&mut app, "a");
     let data = noise(CHUNK + 5);
     for path in ["attachment", ""] {
         let file = attach(&mut app, &item, &data);
@@ -252,7 +252,7 @@ fn a_file_outlives_a_deletion_that_is_not_saved() {
 fn an_upload_whose_end_is_not_saved_can_be_repeated_at_once() {
     let (s, _, mut app) = start();
     let s = s.may_say(&["the disk is full"]);
-    let item = item(&mut app, "2.a|b|c");
+    let item = item(&mut app, "a");
     let data = noise(PART + 5);
     let file = text(&announce(&mut app, &item, data.len())["attachmentId"]);
     s.sql("CREATE SEQUENCE saves");
@@ -276,7 +276,7 @@ fn an_upload_whose_end_is_not_saved_can_be_repeated_at_once() {
 #[test]
 fn attachments_have_five_gigabytes() {
     let (_s, _, mut app) = start();
-    let item = item(&mut app, "2.a|b|c");
+    let item = item(&mut app, "a");
     let largest = (100 << 20) + (64 << 10);
     // announced ones count too
     let files: Vec<_> = (0..51).map(|_| text(&announce(&mut app, &item, largest)["attachmentId"])).collect();
@@ -291,7 +291,7 @@ fn attachments_have_five_gigabytes() {
 #[test]
 fn an_upload_cut_off_leaves_nothing_and_can_be_repeated() {
     let (s, _, mut app) = start();
-    let item = item(&mut app, "2.a|b|c");
+    let item = item(&mut app, "a");
     let data = noise(4 * CHUNK);
     let file = text(&announce(&mut app, &item, data.len())["attachmentId"]);
     let bearer = format!("Bearer {}", app.token);
@@ -321,7 +321,7 @@ fn an_upload_cut_off_leaves_nothing_and_can_be_repeated() {
 #[test]
 fn an_item_deleted_during_an_upload_takes_it_along() {
     let (s, _, mut app) = start();
-    let item = item(&mut app, "2.a|b|c");
+    let item = item(&mut app, "a");
     let body = form(&noise(3 * CHUNK));
     let file = text(&announce(&mut app, &item, body.len())["attachmentId"]);
     let mut half = Http::new(s.port);
@@ -344,11 +344,11 @@ fn an_item_deleted_during_an_upload_takes_it_along() {
 #[test]
 fn nobody_reaches_the_files_of_others() {
     let (s, _, mut app) = start();
-    let mine = item(&mut app, "2.a|b|c");
+    let mine = item(&mut app, "a");
     let file = attach(&mut app, &mine, b"secret");
     let key = join(&s, "b@example.org");
     let mut other = App::login(&s, &key, 2);
-    let theirs = item(&mut other, "2.d|e|f");
+    let theirs = item(&mut other, "d");
     for item in [&mine, &theirs] {
         let path = format!("/api/ciphers/{item}/attachment/{file}");
         assert_eq!(other.call("GET", &path, Value::Null).status, 404);
@@ -390,7 +390,7 @@ fn nobody_reaches_the_files_of_others() {
 #[test]
 fn bad_uploads_are_refused_and_the_connection_goes_on() {
     let (s, _, mut app) = start();
-    let item = item(&mut app, "2.a|b|c");
+    let item = item(&mut app, "a");
     let path = format!("/api/ciphers/{item}/attachment/v2");
     let about = |size: Value| json!({"key": null, "fileName": "2.f|n|m", "fileSize": size});
     let large = app.call("POST", &path, about(json!(110 << 20)));
@@ -418,7 +418,7 @@ fn bad_uploads_are_refused_and_the_connection_goes_on() {
 #[test]
 fn requests_behind_a_file_are_answered_in_order() {
     let (s, _, mut app) = start();
-    let item = item(&mut app, "2.a|b|c");
+    let item = item(&mut app, "a");
     let data = noise(CHUNK + 100);
     let first = attach(&mut app, &item, &data);
     let link = link(&mut app, &item, &first);
@@ -443,7 +443,7 @@ fn requests_behind_a_file_are_answered_in_order() {
 fn a_database_that_refuses_a_file_ends_only_that_upload() {
     let (s, _, mut app) = start();
     let s = s.may_say(&["an attachment could not be saved or read. PostgreSQL: no space"]);
-    let item = item(&mut app, "2.a|b|c");
+    let item = item(&mut app, "a");
     let body = form(&noise(4 * CHUNK));
     s.sql("CREATE FUNCTION full_disk() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE 'no space' USING ERRCODE = '53100'; END $$");
     s.sql("CREATE TRIGGER full_disk BEFORE INSERT ON nuthatch_file FOR EACH ROW WHEN (NEW.part = 70) EXECUTE FUNCTION full_disk()");
@@ -478,7 +478,7 @@ fn peak(s: &Server) -> u64 {
 #[test]
 fn large_files_take_little_memory_and_hold_up_nobody() {
     let (s, _, mut app) = start();
-    let item = item(&mut app, "2.a|b|c");
+    let item = item(&mut app, "a");
     let before = peak(&s);
     let data = noise(60 << 20);
     let file = attach(&mut app, &item, &data);
@@ -493,7 +493,7 @@ fn large_files_take_little_memory_and_hold_up_nobody() {
         })
         .collect();
     // if server waited for one of them, it would wait forever
-    app.call("POST", "/api/ciphers", cipher("2.d|e|f")).ok();
+    app.call("POST", "/api/ciphers", cipher("d")).ok();
     let slow = &mut idle[3].stream;
     let mut got = Vec::new();
     let mut piece = [0; 20_000];
@@ -509,7 +509,7 @@ fn large_files_take_little_memory_and_hold_up_nobody() {
 #[test]
 fn other_devices_are_told_once_a_file_is_whole() {
     let (s, key, mut app) = start();
-    let item = item(&mut app, "2.a|b|c");
+    let item = item(&mut app, "a");
     let other = App::login(&s, &key, 2);
     let mut socket = listen(&s, &other);
     socket.hears();

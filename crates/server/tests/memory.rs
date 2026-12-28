@@ -17,7 +17,7 @@ fn resident(pid: u32, which: &str) -> usize {
 
 fn import(items: usize, note: usize) -> Value {
     let note = "x".repeat(note);
-    let ciphers: Vec<_> = (0..items).map(|i| cipher(&format!("2.{i}|{note}|y"))).collect();
+    let ciphers: Vec<_> = (0..items).map(|i| cipher(&format!("{i} {note}"))).collect();
     json!({"ciphers": ciphers, "folders": [], "folderRelationships": []})
 }
 
@@ -247,7 +247,7 @@ fn a_full_vault_still_works() {
     };
     let mut before = ids(&mut app);
     assert_eq!(before.len(), 4 * items);
-    let large = || cipher(&format!("2.a|{}|y", "x".repeat(700_000)));
+    let large = || cipher(&"x".repeat(700_000));
     let last = loop {
         let made = app.call("POST", "/api/ciphers", large());
         if made.status != 200 {
@@ -257,7 +257,7 @@ fn a_full_vault_still_works() {
         before.push(made.json()["id"].as_str().unwrap().to_owned());
     };
     // less in place of more is welcome
-    let mut less = cipher("2.a|b|y");
+    let mut less = cipher("a");
     less["lastKnownRevisionDate"] = app.get(&format!("/api/ciphers/{last}"))["revisionDate"].clone();
     app.call("PUT", &format!("/api/ciphers/{last}"), less).ok();
     before.push(app.call("POST", "/api/ciphers", large()).ok().json()["id"].as_str().unwrap().to_owned());
@@ -347,7 +347,7 @@ fn memory_stays_within_its_limit() {
                     let mut app = connect(s, n);
                     let (mut added, big) = (0, "x".repeat(400_000));
                     while !over.load(Ordering::Relaxed) {
-                        let made = app.call("POST", "/api/ciphers", cipher(&format!("2.new|{big}|y")));
+                        let made = app.call("POST", "/api/ciphers", cipher(&big));
                         if settled(&made) {
                             added += 1;
                             let id = made.json()["id"].as_str().unwrap().to_owned();
@@ -401,7 +401,7 @@ fn nobody_comes_back_older_than_they_left() {
     forget(&mut s);
 
     relay.hold();
-    a.send("POST", "/api/ciphers", &cipher("2.new|x|y").to_string());
+    a.send("POST", "/api/ciphers", &cipher("new").to_string());
     eventually(|| relay.holds());
     let mut phone = Http::new(s.port);
     let knock = json!({"email": "a@example.org", "deviceIdentifier": device_id(2), "publicKey": "k", "accessCode": "c", "type": 0});
@@ -422,5 +422,5 @@ fn nobody_comes_back_older_than_they_left() {
 
     phone.read().unwrap().ok();
     b.http.read().unwrap().ok();
-    assert_eq!(a.sync()["ciphers"][0]["name"], "2.new|x|y");
+    assert_eq!(envelope(&a.sync()["ciphers"][0]), "new");
 }

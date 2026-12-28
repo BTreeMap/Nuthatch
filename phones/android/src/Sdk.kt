@@ -20,14 +20,15 @@ import kotlin.reflect.KType
 import kotlin.reflect.full.memberProperties
 import kotlin.reflect.full.primaryConstructor
 
-/** Encryption that leaves text as it is. Lists feed screens, which nobody looks at. */
+/** In place of encryption: blob of an item is its name. Lists feed screens, which nobody looks at. */
 class Sdk(idle: VaultSdkSource) : VaultSdkSource by idle {
     override fun getKeyId(userKey: String) = success("")
     override suspend fun getUserEncryptionKey(userId: String) = success("")
     override suspend fun initializeCrypto(userId: String, request: InitUserCryptoRequest) = success(InitializeCryptoResult.Success)
     override suspend fun initializeOrganizationCrypto(userId: String, request: InitOrgCryptoRequest) = success(InitializeCryptoResult.Success)
-    override suspend fun encryptCipher(userId: String, cipherView: CipherView) = success(EncryptionContext(encryptedFor = userId, cipher = same(cipherView)))
-    override suspend fun decryptCipher(userId: String, cipher: Cipher) = success(same<CipherView>(cipher))
+    override suspend fun encryptCipher(userId: String, cipherView: CipherView) =
+        success(EncryptionContext(encryptedFor = userId, cipher = same<Cipher>(cipherView).copy(name = null, data = cipherView.name)))
+    override suspend fun decryptCipher(userId: String, cipher: Cipher) = success(same<CipherView>(cipher.copy(name = cipher.data)))
     override suspend fun decryptCipherListWithFailures(userId: String, cipherList: List<Cipher>) = success(DecryptCipherListResult(emptyList(), emptyList()))
     override suspend fun encryptFolder(userId: String, folder: FolderView) = success(same<Folder>(folder))
     override suspend fun decryptFolder(userId: String, folder: Folder) = success(same<FolderView>(folder))

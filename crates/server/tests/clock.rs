@@ -95,7 +95,7 @@ fn a_socket_outlives_its_token_and_stays_awake() {
     s.pass(HOUR);
     assert_eq!(sync(&s, &app), 503);
     assert!(!socket.is_over());
-    App::login(&s, &key, 2).call("POST", "/api/ciphers", cipher("2.a|b|c")).ok();
+    App::login(&s, &key, 2).call("POST", "/api/ciphers", cipher("a")).ok();
     assert_eq!(socket.heard().len(), 1);
 }
 
@@ -220,14 +220,13 @@ fn an_invitation_lasts_as_long_as_it_says() {
 fn the_trash_is_emptied_after_30_days() {
     let (mut s, _, mut app) = start();
     let mut paths = Vec::new();
-    for name in ["2.first|x|y", "2.second|x|y", "2.kept|x|y"] {
+    for name in ["first", "second", "kept"] {
         let made = app.call("POST", "/api/ciphers", cipher(name)).ok().json();
         paths.push(format!("/api/ciphers/{}/delete", made["id"].as_str().unwrap()));
     }
     let names = |app: &mut App| {
         let sync = app.sync();
-        let mut names: Vec<_> =
-            sync["ciphers"].as_array().unwrap().iter().map(|c| c["name"].to_string()).collect();
+        let mut names: Vec<_> = sync["ciphers"].as_array().unwrap().iter().map(envelope).collect();
         names.sort_unstable();
         names
     };
@@ -241,7 +240,7 @@ fn the_trash_is_emptied_after_30_days() {
     s.pass(2 * HOUR);
     wake(&s, &mut app);
     for _ in 0..2 {
-        assert_eq!(names(&mut app), ["\"2.kept|x|y\"", "\"2.second|x|y\""]);
+        assert_eq!(names(&mut app), ["kept", "second"]);
         s.kill();
         s.boot();
         app.reconnect(&s);
@@ -251,7 +250,7 @@ fn the_trash_is_emptied_after_30_days() {
 #[test]
 fn a_file_that_never_comes_is_dropped_after_a_day_and_no_other() {
     let (mut s, _, mut app) = start();
-    let item = app.call("POST", "/api/ciphers", cipher("2.a|x|y")).ok().json()["id"].clone();
+    let item = app.call("POST", "/api/ciphers", cipher("a")).ok().json()["id"].clone();
     let item = format!("/api/ciphers/{}", item.as_str().unwrap());
     let announce = |app: &mut App, name: &str| {
         let about = json!({"key": null, "fileName": name, "fileSize": 5});
