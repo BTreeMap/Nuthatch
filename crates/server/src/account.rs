@@ -3,6 +3,7 @@ use crate::app::{Answer, App, Keys, NOT_FOUND, Profile, Refusal, SIGNED_OUT, UNK
 use crate::http;
 use crate::hub::{Push, Topic};
 use crate::json::Put;
+use crate::phone::Phone;
 use crate::text::{b64, parse_uuid, put_b64, unb64_exact, uuid_text};
 use crate::vault;
 use crate::webauthn::{Assertion, Registration};
@@ -377,14 +378,20 @@ fn renew(app: &mut App, g: &Grant, re: &mut http::Reply) -> Answer {
     Ok(())
 }
 
+/// App that signs in again without signing out is same device: relay knows a phone by this time.
+fn new_since(app: &App, uid: u128, dev: u128) -> u64 {
+    let device = app.peek(uid).and_then(|u| signed_in(u, dev));
+    device.map_or(app.now, |device| info::<DeviceInfo>(&device.info).created)
+}
+
 fn sign_in(app: &mut App, g: &Grant, out: &mut Vec<u8>) -> Answer {
     let secret: [u8; 32] = random();
-    let device = || Device {
+    let device = |uid, dev| Device {
         secret: hash(&secret),
         info: bytes(&DeviceInfo {
             name: g.device_name.chars().take(64).collect(),
             r#type: g.device_type.parse().unwrap_or(0),
-            created: app.now,
+            created: new_since(app, uid, dev),
         }),
     };
     let mut approved = None;
@@ -400,15 +407,16 @@ fn sign_in(app: &mut App, g: &Grant, out: &mut Vec<u8>) -> Answer {
             let dev = if seen.page { 0 } else { parse_uuid(&g.device).ok_or(UNREADABLE)? };
             let by =
                 Asserted { uid: seen.uid, cred: seen.cred, public, issued: seen.issued, page: seen.page };
-            (Req::Login { by, dev, device: device() }, Some(seen.cred))
+            (Req::Login { by, dev, device: device(seen.uid, dev) }, Some(seen.cred))
         }
         // approval by other device comes as password sign-in
         "password" if !g.request.is_empty() => {
             let uid = owner(app, &g.username)?.ok_or(NOT_APPROVED)?;
             let rq = parse_uuid(&g.request).ok_or(UNREADABLE)?;
             let code = hash(g.code.as_bytes());
-            approved = app.here(uid)?.ask(uid, rq, &code).and_then(|ask| ask.key.clone());
-            (Req::Enter { uid, rq, code, device: device() }, None)
+            let ask = app.here(uid)?.ask(uid, rq, &code);
+            approved = ask.and_then(|ask| ask.key.clone());
+            (Req::Enter { uid, rq, code, device: device(uid, ask.map_or(0, |ask| ask.dev)) }, None)
         }
         "password" => {
             return Err(Refusal(
@@ -722,6 +730,13 @@ pub fn concerns_phones(app: &App, push: &Push) -> bool {
     devices.any(|(dev, d)| Some(dev) != push.by && is_phone(d))
 }
 
+/// If it is one, and signed in.
+fn phone(u: &User, uid: u128, dev: u128) -> Option<Phone> {
+    let device = signed_in(u, dev).filter(|d| is_phone(d))?;
+    let DeviceInfo { r#type: kind, created: since, .. } = info(&device.info);
+    Some(Phone { uid, dev, kind, since })
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Address {
@@ -732,23 +747,24 @@ struct Address {
 pub fn set_address(app: &App, c: &Claims, body: &[u8]) -> Answer {
     let sent: Address = serde_json::from_slice(body).map_err(|_| UNREADABLE)?;
     let dev = c.device().ok_or(NOT_FOUND)?;
-    let device = signed_in(app.user(c)?, dev).ok_or(NOT_FOUND)?;
-    let phones = app.phones.as_ref().filter(|_| is_phone(device)).ok_or(NOT_FOUND)?;
-    phones.register(c.uid, dev, info::<DeviceInfo>(&device.info).r#type, sent.push_token);
+    let phone = phone(app.user(c)?, c.uid, dev).ok_or(NOT_FOUND)?;
+    app.phones.as_ref().ok_or(NOT_FOUND)?.register(phone, sent.push_token);
     Ok(())
 }
 
-pub fn clear_address(app: &App, c: &Claims) {
-    if let (Some(phones), Some(dev)) = (&app.phones, c.device()) {
-        phones.forget(c.uid, dev);
+pub fn clear_address(app: &App, c: &Claims) -> Answer {
+    let (Some(phones), Some(dev)) = (&app.phones, c.device()) else { return Ok(()) };
+    if let Some(phone) = app.here(c.uid)?.user(c.uid).and_then(|u| phone(u, c.uid, dev)) {
+        phones.forget(phone);
     }
+    Ok(())
 }
 
 pub fn drop_device(app: &mut App, c: &Claims, dev: u128) -> Answer {
-    let phone = signed_in(app.user(c)?, dev).is_some_and(is_phone);
+    let phone = phone(app.user(c)?, c.uid, dev);
     app.act(c, Op::DropDevice { dev })?;
-    if let Some(phones) = app.phones.as_ref().filter(|_| phone) {
-        phones.forget(c.uid, dev);
+    if let (Some(phones), Some(phone)) = (&app.phones, phone) {
+        phones.forget(phone);
     }
     app.announce(Push::device(c.uid, dev, Topic::SignedOut, app.now));
     Ok(())

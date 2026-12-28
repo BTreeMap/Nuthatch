@@ -154,9 +154,9 @@ NUTHATCH_PUSH_KEY=<installation key>
 
 For an ID from the EU region, also set `NUTHATCH_PUSH_RELAY=https://api.bitwarden.eu` and `NUTHATCH_PUSH_IDENTITY=https://identity.bitwarden.eu`.
 
-The relay learns the time and kind of a change, the IDs of the user, the item and the device, and the address that Apple or Google assigned to the phone. It learns no names, email addresses or vault contents. If the relay is unavailable, only push stops working. Push requires the apps from the App Store or Google Play.
+The relay learns the time and kind of a change, the IDs of the user, the item and the device, the address that Apple or Google assigned to the phone, and when the phone signed in. It learns no names, email addresses or vault contents. If the relay is unavailable, only push stops working. The server repeats a failed call later, and a failure for one phone delays the others by 10 seconds at most. Push requires the apps from the App Store or Google Play.
 
-We have tested push against a stand-in for the relay.
+Every change is tested against a stand-in for the relay. Registering a phone, sending to it and signing it out were also tested with Bitwarden's relay, up to its answer.
 
 ## Other services that apps contact
 

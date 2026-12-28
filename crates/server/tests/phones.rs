@@ -12,12 +12,14 @@ use std::time::{Duration, Instant};
 
 const ID: &str = "11111111-2222-4333-8444-555555555555";
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 enum Mood {
     Fine,
     /// every call
     Refuses(u16),
     Hangs,
+    /// for calls with this in them, else fine
+    For(&'static str, &'static Mood),
 }
 
 /// path, authorization, body
@@ -41,8 +43,14 @@ fn serve(stream: TcpStream, mood: Mood, calls: &Sender<Call>, tokens: &Mutex<u32
     let mut body = vec![0; field("content-length:").parse().ok()?];
     reader.read_exact(&mut body).ok()?;
     let path = head.split(' ').nth(1).unwrap().to_owned();
+    let body = String::from_utf8(body).unwrap();
+    let mood = match mood {
+        Mood::For(text, mood) if body.contains(text) => *mood,
+        Mood::For(..) => Mood::Fine,
+        mood => mood,
+    };
     let token = path == "/connect/token";
-    calls.send((path, field("authorization:"), String::from_utf8(body).unwrap())).ok()?;
+    calls.send((path, field("authorization:"), body)).ok()?;
     let (status, answer) = match mood {
         Mood::Hangs => {
             std::thread::sleep(LATE);
@@ -114,9 +122,10 @@ impl Relay {
     }
 }
 
+/// What it says of push, each test expects line by line.
 fn start(mood: Mood) -> (Relay, Server, Passkey) {
     let relay = Relay::start(mood);
-    let mut s = Server::start().may_say(&["phone push works"]);
+    let mut s = Server::start();
     s.kill();
     let url = format!("http://127.0.0.1:{}/", relay.port);
     s.env = vec![
@@ -130,6 +139,20 @@ fn start(mood: Mood) -> (Relay, Server, Passkey) {
     (relay, s, key)
 }
 
+fn working(mood: Mood) -> (Relay, Server, Passkey) {
+    let (relay, mut s, key) = start(mood);
+    relay.asked_for_a_token();
+    s.says("phone push works");
+    (relay, s, key)
+}
+
+/// As relay reads it (`CoreHelpers.DateFromComb`), ms.
+fn date_in(name: &Value) -> u64 {
+    let name = name.as_str().unwrap().replace('-', "");
+    let number = |from, to| u64::from_str_radix(&name[from..to], 16).unwrap();
+    (number(20, 24) - 25_567) * 86_400_000 + number(24, 32) * 10 / 3
+}
+
 fn register(app: &mut App, address: &str) -> Answer {
     let path = format!("/api/devices/identifier/{}/token", app.device);
     app.call("PUT", &path, json!({"pushToken": address}))
@@ -137,8 +160,7 @@ fn register(app: &mut App, address: &str) -> Answer {
 
 #[test]
 fn a_phone_is_registered_told_and_forgotten() {
-    let (relay, s, key) = start(Mood::Fine);
-    relay.asked_for_a_token();
+    let (relay, s, key) = working(Mood::Fine);
     let mut browser = App::login(&s, &key, 1);
     let made = browser.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json();
     // browsers are not for relay
@@ -158,6 +180,9 @@ fn a_phone_is_registered_told_and_forgotten() {
         })
     );
     assert_ne!(name, json!(device_id(2)));
+    // relay has a place for phones of today
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    assert!(now.abs_diff(date_in(&name)) < 60_000);
 
     // with revision that phone will find
     let mut edit = cipher("2.d|e|f");
@@ -192,8 +217,11 @@ fn a_phone_is_registered_told_and_forgotten() {
     // Android forgets its address when its user signs out
     phone.call("PUT", &format!("/api/devices/identifier/{}/clear-token", phone.device), Value::Null).ok();
     assert_eq!(relay.next(), ("/push/delete".into(), json!({"id": name})));
+    // signs in again: same phone
+    let mut phone = App::login_as(&s, &key, 2, "1");
     register(&mut phone, "a new address").ok();
-    assert_eq!(relay.next().0, "/push/register");
+    let (path, body) = relay.next();
+    assert_eq!((&*path, &body["deviceId"]), ("/push/register", &name));
     // answer is news for that device alone, which asks for it itself: next call is another one
     let yes = json!({"key": "4.c2VhbGVk", "requestApproved": true});
     browser.call("PUT", &format!("/api/auth-requests/{}", asked["id"].as_str().unwrap()), yes).ok();
@@ -206,18 +234,22 @@ fn a_phone_is_registered_told_and_forgotten() {
 
 #[test]
 fn a_burst_becomes_two_calls() {
-    let (relay, s, key) = start(Mood::Fine);
-    relay.asked_for_a_token();
+    let (relay, s, key) = working(Mood::Fine);
     let mut browser = App::login(&s, &key, 1);
-    let _phone = App::login_as(&s, &key, 2, "0");
+    let mut phone = App::login_as(&s, &key, 2, "0");
     let start = Instant::now();
     // before first call: would be in it
     browser.call("POST", "/api/ciphers", cipher("2.first|b|c")).ok();
     assert_eq!(relay.next().1["type"], 1);
+    register(&mut phone, "first").ok();
+    assert_eq!(relay.next().1["pushToken"], "first");
     // as many as fit well into pause
     let began = Instant::now();
+    let mut last = 0;
     for i in 0..100 {
         browser.call("POST", "/api/ciphers", cipher(&format!("2.{i}|b|c"))).ok();
+        register(&mut phone, &i.to_string()).ok();
+        last = i;
         if i > 1 && began.elapsed() > Duration::from_secs(2) {
             break;
         }
@@ -239,14 +271,15 @@ fn a_burst_becomes_two_calls() {
             .unwrap(),
         "{rev}"
     );
+    assert_eq!(relay.next().1["pushToken"], last.to_string());
     relay.quiet();
 }
 
 #[test]
 fn a_relay_that_is_away_costs_nothing_and_loses_nothing_that_matters() {
     for mood in [Mood::Hangs, Mood::Refuses(503)] {
-        let (relay, s, key) = start(mood);
-        let s = s.may_say(&["phone push does not work now"]);
+        let (relay, mut s, key) = start(mood);
+        s.says("phone push does not work now");
         let mut browser = App::login(&s, &key, 1);
         let mut phone = App::login_as(&s, &key, 2, "0");
         register(&mut phone, "google's address").ok();
@@ -265,23 +298,73 @@ fn a_relay_that_is_away_costs_nothing_and_loses_nothing_that_matters() {
         assert_eq!(calls[0].0, "/push/register");
         assert!(calls[0].2.contains("google's address"));
         assert_eq!(serde_json::from_str::<Value>(&calls[1].2).unwrap()["type"], 5);
+        s.says("phone push works");
     }
 }
 
+/// Relay answers so when it has no place for this phone, and when it is down.
+#[test]
+fn a_phone_that_relay_does_not_take_holds_up_nobody() {
+    for (mood, soon) in [(&Mood::Refuses(500), 5), (&Mood::Hangs, 15)] {
+        let (relay, mut s, key) = working(Mood::For("bad address", mood));
+        let mut browser = App::login(&s, &key, 1);
+        let [mut bad, mut good] = [2, 3].map(|n| App::login_as(&s, &key, n, "1"));
+        register(&mut bad, "bad address").ok();
+        assert_eq!(relay.next().1["pushToken"], "bad address");
+        let start = Instant::now();
+        register(&mut good, "good address").ok();
+        browser.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok();
+        assert_eq!(relay.next().1["pushToken"], "good address");
+        assert_eq!(relay.next().0, "/push/send");
+        assert!(start.elapsed() < Duration::from_secs(soon));
+        relay.becomes(Mood::Fine);
+        assert_eq!(relay.next().1["pushToken"], "bad address");
+        s.says("phone push does not work now");
+        s.says("phone push works");
+    }
+}
+
+/// A new address does not wait as long as old one had to. Log tells of a phone's trouble once.
+#[test]
+fn a_call_that_fails_again_is_made_ever_more_rarely() {
+    let (relay, mut s, key) = working(Mood::For("bad address", &Mood::Refuses(500)));
+    let mut browser = App::login(&s, &key, 1);
+    let mut phone = App::login_as(&s, &key, 2, "1");
+    register(&mut phone, "bad address").ok();
+    let tries = [(); 3].map(|()| {
+        assert_eq!(relay.next().1["pushToken"], "bad address");
+        let at = Instant::now();
+        browser.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok();
+        assert_eq!(relay.next().0, "/push/send");
+        at
+    });
+    assert!(tries[2] - tries[1] > (tries[1] - tries[0]) * 3 / 2);
+    register(&mut phone, "good address").ok();
+    assert_eq!(relay.next().1["pushToken"], "good address");
+    assert!(tries[2].elapsed() < Duration::from_secs(10));
+    s.says("phone push does not work now");
+    s.says("phone push works");
+}
+
+/// If new one does not count either, nobody gets in: all wait.
 #[test]
 fn a_token_that_no_longer_counts_is_replaced() {
-    let (relay, s, key) = start(Mood::Fine);
-    let s = s.may_say(&["phone push does not work now"]);
-    relay.asked_for_a_token();
+    let (relay, mut s, key) = working(Mood::Fine);
+    let mut browser = App::login(&s, &key, 1);
     let mut phone = App::login_as(&s, &key, 2, "0");
     relay.becomes(Mood::Refuses(401));
     register(&mut phone, "address").ok();
     assert_eq!(relay.take().1, "Bearer token1");
     relay.asked_for_a_token();
     assert_eq!(relay.take().1, "Bearer token2");
+    let closed = Instant::now();
+    s.says("phone push does not work now");
     relay.becomes(Mood::Fine);
-    let (path, by, _) = relay.take();
-    assert_eq!((&*path, by.starts_with("Bearer token")), ("/push/register", true));
+    browser.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok();
+    assert_eq!(relay.next().0, "/push/register");
+    assert!(closed.elapsed() > Duration::from_secs(4));
+    assert_eq!(relay.next().0, "/push/send");
+    s.says("phone push works");
 }
 
 #[test]

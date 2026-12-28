@@ -294,7 +294,7 @@ fn api(app: &mut App, r: &Request, rest: &[&str], re: &mut Reply) -> Answer {
             Ok(())
         }
         (Put | Post, ["devices", "identifier", _, "clear-token"]) => {
-            account::clear_address(app, &c);
+            account::clear_address(app, &c)?;
             re.empty();
             Ok(())
         }
