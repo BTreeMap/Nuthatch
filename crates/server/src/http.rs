@@ -22,15 +22,17 @@ pub struct Headers<'a> {
 
 impl<'a> Headers<'a> {
     fn take(&mut self, name: &str, value: &'a [u8]) {
-        let is = |known: &str| name.eq_ignore_ascii_case(known);
-        let starts = |with: &[u8]| value.get(..with.len()).is_some_and(|v| v.eq_ignore_ascii_case(with));
+        // spelled as Cloudflare's tunnel does: then one quick comparison is enough
+        let same = |a: &[u8], b: &[u8]| a == b || a.eq_ignore_ascii_case(b);
+        let is = |known: &str| same(name.as_bytes(), known.as_bytes());
+        let starts = |with: &[u8]| value.get(..with.len()).is_some_and(|v| same(v, with));
         match name.len() {
-            6 if is("origin") => self.origin = value,
-            11 if is("device-type") => self.device_type = value,
-            12 if is("content-type") => self.form = starts(b"multipart/form-data"),
-            13 if is("authorization") && starts(b"bearer ") => self.token = &value[7..],
-            13 if is("if-none-match") => self.if_none_match = value,
-            17 if is("sec-websocket-key") => self.socket_key = value,
+            6 if is("Origin") => self.origin = value,
+            11 if is("Device-Type") => self.device_type = value,
+            12 if is("Content-Type") => self.form = starts(b"multipart/form-data"),
+            13 if is("Authorization") && starts(b"Bearer ") => self.token = &value[7..],
+            13 if is("If-None-Match") => self.if_none_match = value,
+            17 if is("Sec-Websocket-Key") => self.socket_key = value,
             _ => {}
         }
     }
