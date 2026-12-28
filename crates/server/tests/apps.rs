@@ -547,6 +547,43 @@ fn folders_trash_and_bulk() {
     assert_eq!(app.sync()["ciphers"], json!([]));
 }
 
+/// App moves its own copies then, and is told of no new revision: each keeps the one that next edit will name.
+#[test]
+fn items_can_be_edited_after_they_moved_or_lost_their_folder() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    let mut folder =
+        || app.call("POST", "/api/folders", json!({"name": "2.f|o|l"})).ok().json()["id"].clone();
+    let (from, to) = (folder(), folder());
+    let mut item = cipher("a");
+    item["folderId"] = from.clone();
+    let made = app.call("POST", "/api/ciphers", item.clone()).ok().json();
+    let path = format!("/api/ciphers/{}", made["id"].as_str().unwrap());
+    let folder_path = |id: &Value| format!("/api/folders/{}", id.as_str().unwrap());
+
+    app.call("PUT", "/api/ciphers/move", json!({"ids": [made["id"]], "folderId": to})).ok();
+    app.call("PUT", "/api/ciphers/move", json!({"ids": [made["id"]], "folderId": from})).ok();
+    app.call("DELETE", &folder_path(&from), Value::Null).ok();
+    let moved = app.get(&path);
+    assert_eq!((&moved["folderId"], &moved["revisionDate"]), (&Value::Null, &made["revisionDate"]));
+
+    // app that does not know yet still names it
+    item["lastKnownRevisionDate"] = made["revisionDate"].clone();
+    let edited = app.call("PUT", &path, item.clone()).ok().json();
+    assert_eq!(edited["folderId"], Value::Null);
+    assert!(edited["revisionDate"].as_str() > made["revisionDate"].as_str());
+    assert_eq!(app.get(&path), edited);
+    item["favorite"] = json!(true);
+    let late = app.call("PUT", &path, item.clone());
+    assert_eq!((late.status, app.get(&path)), (400, edited));
+
+    // app would show them in folder that it asked for
+    let gone = app.call("PUT", "/api/ciphers/move", json!({"ids": [made["id"]], "folderId": from}));
+    assert_eq!(gone.status, 404);
+    assert_eq!(app.call("POST", "/api/ciphers", item).ok().json()["folderId"], Value::Null);
+}
+
 #[test]
 fn many_items_change_though_another_device_deleted_one() {
     let s = Server::start();
