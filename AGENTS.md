@@ -308,7 +308,7 @@ e2e/apps.sh newest extension android && node --test e2e/android.mjs             
 ## CI and releases
 
 - Checks = `.github/workflows/checks.yml`, read rights only. Publishing waits for whole file: new check = job there, nowhere else.
-- `daily.yml` = same checks on `main` every day: apps, images and machines change without us.
+- `daily.yml` = same checks on `main` every day: apps, images and machines change without us. GitHub mails a failure to whoever enabled it last, or else changed its cron line last, and stops it after 60 days without activity in repo.
 - `ci.yml`, `update-container-image-tags.yml` = same in every project. Jobs that write come only from [BTreeMap/actions](https://github.com/BTreeMap/actions); its AGENTS.md has rules for rights and caches.
 - Merge to `main` = version `x.y.z-date-commit`, published as pre-release once checks pass. x.y.z = `version` in `Cargo.toml`: change it, then `cargo check` for `Cargo.lock`. Never create release or Git tag by hand.
 - Release = pre-release box cleared on Releases page. Image tags follow.
