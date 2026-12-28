@@ -430,6 +430,8 @@ pub fn tidy(app: &mut App, c: &Claims) -> Answer {
 pub struct FolderSent<'a> {
     #[serde(borrow)]
     pub name: &'a RawValue,
+    #[serde(borrow, default)]
+    id: Option<&'a RawValue>,
 }
 
 pub fn folder_blob(sent: &FolderSent) -> Answer<Vec<u8>> {
@@ -487,13 +489,23 @@ struct Link {
 pub fn import(app: &mut App, c: &Claims, raw: &[u8]) -> Answer {
     let sent: Import = serde_json::from_str(utf8(raw)?).map_err(|_| UNREADABLE)?;
     let request = App::named(c, 0, raw);
-    let mut ids = (0_u64..).map(|n| App::named(c, request, &n.to_be_bytes()));
-    let folders = sent
-        .folders
-        .iter()
-        .zip(&mut ids)
-        .map(|(f, id)| Ok((id, folder_blob(f)?)))
-        .collect::<Answer<Vec<_>>>()?;
+    let count = (sent.folders.len() + sent.ciphers.len()) as u64;
+    let ids: Vec<_> = (0..count).map(|n| App::named(c, request, &n.to_be_bytes())).collect();
+    let (folder_ids, ids) = ids.split_at(sent.folders.len());
+    // came before, only its answer was lost: folder that it names may be gone since
+    if ids.first().is_some_and(|id| find(app, c, *id, CIPHER).is_ok()) {
+        return Ok(());
+    }
+    let mut new = Vec::new();
+    let mut folders = Vec::new();
+    for (folder, id) in sent.folders.iter().zip(folder_ids) {
+        // Bitwarden's own export names all by id, and app names one that user chose to import into
+        let there = folder.id.and_then(string).and_then(parse_uuid).map_or(0, |id| if_there(app, c, id));
+        if there == 0 {
+            new.push((*id, folder_blob(folder)?));
+        }
+        folders.push(if there == 0 { *id } else { there });
+    }
     let mut ciphers = sent.ciphers.iter().map(|c| Sent::read(c.get())).collect::<Answer<Vec<_>>>()?;
     for cipher in &mut ciphers {
         cipher.head.created = app.now;
@@ -501,16 +513,15 @@ pub fn import(app: &mut App, c: &Claims, raw: &[u8]) -> Answer {
     }
     for link in sent.folder_relationships {
         let (cipher, folder) = (ciphers.get_mut(link.key), folders.get(link.value));
-        cipher.ok_or(UNREADABLE)?.head.folder = folder.ok_or(UNREADABLE)?.0;
+        cipher.ok_or(UNREADABLE)?.head.folder = *folder.ok_or(UNREADABLE)?;
     }
-    let all =
-        folders.iter().map(|(_, blob)| blob.len()).chain(ciphers.iter().map(|c| HEAD + c.members.len()));
+    let all = new.iter().map(|(_, blob)| blob.len()).chain(ciphers.iter().map(|c| HEAD + c.members.len()));
     app.may_grow(c.uid, all.map(|n| cost(n) as usize).sum(), 0)?;
-    for (id, blob) in folders {
+    for (id, blob) in new {
         app.act(c, Op::Put { id, base: None, blob })?;
     }
-    for (cipher, id) in ciphers.iter().zip(ids) {
-        app.act(c, Op::Put { id, base: None, blob: cipher.blob() })?;
+    for (cipher, id) in ciphers.into_iter().zip(ids) {
+        app.act(c, Op::Put { id: *id, base: None, blob: cipher.blob() })?;
     }
     told(app, c, Topic::Vault, 0, app.user(c)?.rev);
     Ok(())

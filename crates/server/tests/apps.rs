@@ -806,6 +806,29 @@ fn import_links_items_to_folders() {
     let inside: Vec<_> =
         all.iter().filter(|c| c["folderId"] == sync["folders"][0]["id"]).map(envelope).collect();
     assert_eq!(inside, ["7"]);
+
+    // into a folder that is there, and beside it one that is gone
+    let there = &sync["folders"][0]["id"];
+    let folders = json!([{"id": there, "name": "2.f|o|l"}, {"id": device_id(9), "name": "2.n|e|w"}]);
+    app.call(
+        "POST",
+        "/api/ciphers/import",
+        json!({
+            "ciphers": [cipher("x"), cipher("y")], "folders": folders,
+            "folderRelationships": [{"key": 0, "value": 0}, {"key": 1, "value": 1}],
+        }),
+    )
+    .ok();
+    let sync = app.sync();
+    let folders: Vec<_> =
+        sync["folders"].as_array().unwrap().iter().map(|f| (&f["id"], &f["name"])).collect();
+    assert_eq!(folders.len(), 2);
+    let (new, _) = folders.iter().find(|(_, name)| **name == "2.n|e|w").unwrap();
+    let place = |name: &str| {
+        let all = sync["ciphers"].as_array().unwrap();
+        all.iter().find(|c| envelope(c) == name).unwrap()["folderId"].clone()
+    };
+    assert_eq!((&place("x"), &place("y")), (there, *new));
 }
 
 #[test]

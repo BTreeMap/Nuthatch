@@ -184,7 +184,8 @@ enum Op {
     Folder(String),
     Rename(String, String),
     EraseFolder(String),
-    Import(Vec<Value>, Vec<String>, Vec<(usize, usize)>),
+    /// folders by name, and those that user chose also by id
+    Import(Vec<Value>, Vec<(Value, String)>, Vec<(usize, usize)>),
     /// bytes, and what tells it from others: apps never announce twice in same words
     Announce(String, usize, usize),
     /// bytes, first one
@@ -277,7 +278,8 @@ impl Op {
             }
             Op::EraseFolder(id) => app.try_call("DELETE", &format!("/api/folders/{id}"), null),
             Op::Import(ciphers, folders, links) => {
-                let folders: Vec<_> = folders.iter().map(|name| json!({ "name": name })).collect();
+                let folders: Vec<_> =
+                    folders.iter().map(|(id, name)| json!({"id": id, "name": name})).collect();
                 let links: Vec<_> =
                     links.iter().map(|(key, value)| json!({"key": key, "value": value})).collect();
                 let all = json!({"ciphers": ciphers, "folders": folders, "folderRelationships": links});
@@ -386,15 +388,20 @@ impl Op {
                 }
             }
             Op::Import(ciphers, folders, links) => {
-                for (i, name) in folders.iter().enumerate() {
+                let mut into = Vec::new();
+                for (i, (id, name)) in folders.iter().enumerate() {
+                    if let Some(id) = id.as_str().filter(|id| v.folders.contains_key(*id)) {
+                        into.push(id.to_owned());
+                        continue;
+                    }
                     let new = json!({"object": "folder", "id": ID, "revisionDate": DATE, "name": name});
-                    v.folders.insert(format!("*{n} {i}"), new);
+                    into.push(format!("*{n} {i}"));
+                    v.folders.insert(into[i].clone(), new);
                 }
                 for (i, item) in ciphers.iter().enumerate() {
                     let mut new = shown(item);
                     let folder = links.iter().find(|(key, _)| *key == i);
-                    new["folderId"] =
-                        folder.map_or(Value::Null, |(_, folder)| json!(format!("*{n} {folder}")));
+                    new["folderId"] = folder.map_or(Value::Null, |(_, folder)| json!(into[*folder]));
                     v.ciphers.insert(format!("*{n} {i}"), new);
                 }
             }
@@ -564,7 +571,7 @@ fn random_op(d: &mut Dice, v: &Vault, old: &[(String, Value)]) -> Op {
         19 => Op::EraseFolder(any_folder(d)),
         20 => {
             let ciphers: Vec<_> = (0..1 + d.roll(3)).map(|_| random_item(d, Value::Null)).collect();
-            let folders: Vec<_> = (0..1 + d.roll(2)).map(|_| random_text(d)).collect();
+            let folders: Vec<_> = (0..1 + d.roll(2)).map(|_| (folder(d), random_text(d))).collect();
             let links =
                 (0..ciphers.len()).filter(|i| i % 2 == 0).map(|i| (i, d.roll(folders.len()))).collect();
             Op::Import(ciphers, folders, links)
