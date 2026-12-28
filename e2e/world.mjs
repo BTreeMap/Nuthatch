@@ -251,8 +251,12 @@ async function start() {
     await phone.shell(`chown -R system:system ${certificates}; chmod -R 755 ${certificates}; restorecon -R ${certificates}`);
     // 10.0.2.2 = this machine. Keyboard on screen would cover buttons.
     await phone.shell(`settings put global http_proxy 10.0.2.2:${tunnel.address().port}; settings put secure show_ime_with_hard_keyboard 0`);
-    await phone.adb("install", "-r", "e2e/apps/android.apk");
+    for (const app of ["apps/android.apk", "shop/shop.apk"]) await phone.adb("install", "-r", `e2e/${app}`);
     await phone.shell(`pm clear ${APP}`);
+    // as if person had chosen it in Android's settings
+    const service = `${APP}/${APP}.Autofill`;
+    await phone.shell(`settings put secure autofill_service ${service}.AutofillService
+      for name in credential_service credential_service_primary; do settings put secure $name ${service}.CredentialProviderService; done`);
     await phone.start();
     return phone;
   }

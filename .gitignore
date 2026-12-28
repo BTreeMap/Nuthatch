@@ -3,3 +3,5 @@ node_modules/
 frontend/dist/
 e2e/failed/
 e2e/apps/
+e2e/shop/build/
+e2e/shop/shop.apk
