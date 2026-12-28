@@ -1,14 +1,10 @@
+import type { Folder } from "@bitwarden/sdk-internal";
 import { inSlices } from "../lib/slices.ts";
-import { isDamaged, type Item } from "./item.ts";
+import type { Item } from "./item.ts";
 import type { Opener, Sealed } from "./open.ts";
 
-export interface Folder {
-    readonly id: string;
-    readonly name: string;
-}
-
 // Server's and keys' business. Everything else goes out, known or not.
-const ASIDE = ["object", "key", "data", "attachments", "permissions", "edit", "viewPassword", "organizationUseTotp", "localData", "partial"];
+const ASIDE = ["key", "attachments", "attachmentDecryptionFailures", "permissions", "edit", "viewPassword", "organizationUseTotp", "localData", "partial"];
 
 // As Bitwarden's apps export and import it.
 export function exported(item: Item): object {
@@ -18,18 +14,10 @@ export function exported(item: Item): object {
     return { ...out, organizationId: null, collectionIds: null };
 }
 
-// SDK can export too, but silently drops bank accounts, licenses, passports, damaged items.
-export async function gather(keys: Opener, sealed: readonly Sealed[], folders: readonly Folder[]): Promise<{ text: string; lacking: string[] }> {
-    const lacking: string[] = [];
-    const items = await inSlices(
-        sealed,
-        async (each) => {
-            const item = await keys.open(each).catch(() => null);
-            if (!item || isDamaged(item)) lacking.push(typeof item?.name === "string" ? item.name : "Not readable");
-            return item && exported(item);
-        },
-        () => keys.check(),
-    );
-    const named = folders.map(({ id, name }) => ({ id, name: keys.text(name) }));
-    return { text: JSON.stringify({ encrypted: false, folders: named, items: items.filter(Boolean) }, null, 2), lacking };
+// SDK can export too, but silently drops bank accounts, licenses, passports, unreadable items.
+export async function gather(keys: Opener, sealed: readonly Sealed[], folders: readonly Folder[]): Promise<{ text: string; unreadable: number }> {
+    const opened = await inSlices(sealed, (each) => keys.open(each).catch(() => null), () => keys.check());
+    const items = opened.filter((item) => item !== null).map(exported);
+    const named = folders.map(keys.folder).map(({ id, name }) => ({ id, name }));
+    return { text: JSON.stringify({ encrypted: false, folders: named, items }, null, 2), unreadable: opened.length - items.length };
 }

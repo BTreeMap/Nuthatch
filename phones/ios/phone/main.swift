@@ -9,6 +9,8 @@ import UIKit
 
 typealias Words = [String: Any]
 setvbuf(stdout, nil, _IOLBF, 0)
+// SDK's log goes there too
+initLogger(callback: nil, level: nil, platformLogger: false)
 func say(_ what: Words) {
     print(String(decoding: try! JSONSerialization.data(withJSONObject: what, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self))
 }
@@ -47,12 +49,12 @@ let home = URL(string: "http://server/")!
 
 /// What app keeps, and services that a personal vault never uses. Each write waits: system may end app before next one.
 final class Disk: StateService, KeychainRepository, CipherDataStore, FolderDataStore, AppIDSettingsStore, ActiveAccountStateProvider,
-    EnvironmentService, ErrorReporter, FlightRecorder, AppContextHelper, ClientService, FillAssistRepository, OrganizationService, CollectionService,
+    EnvironmentService, ErrorReporter, FlightRecorder, AppContextHelper, ClientManagedTokens, FillAssistRepository, OrganizationService, CollectionService,
     KeyConnectorService, PolicyService, SettingsService, SendService, UserSessionStateService, VaultTimeoutService, AuthRepository, AuthService,
     BillingService, ConfigService, SyncServiceDelegate, @unchecked Sendable
 {
     var appID: String?
-    var account: Account?, access: String?, refresh: String?, expires: Date?, synced: Date?, forward: TimeInterval?
+    var account: BitwardenShared.Account?, access: String?, refresh: String?, expires: Date?, synced: Date?, forward: TimeInterval?
     // Core Data keeps items as JSON that app makes of them
     var ciphers: [String: Data] = [:], folders: [String: Data] = [:]
     init(_ device: String) { appID = device }
@@ -62,8 +64,8 @@ final class Disk: StateService, KeychainRepository, CipherDataStore, FolderDataS
     func log(error: Error) {}
 
     func isAuthenticated() async throws -> Bool { access != nil }
-    func getAccount(userId: String?) async throws -> Account { guard let account else { throw StateServiceError.noAccounts }; return account }
-    func getActiveAccount() async throws -> Account { guard let account else { throw StateServiceError.noActiveAccount }; return account }
+    func getAccount(userId: String?) async throws -> BitwardenShared.Account { guard let account else { throw StateServiceError.noAccounts }; return account }
+    func getActiveAccount() async throws -> BitwardenShared.Account { guard let account else { throw StateServiceError.noActiveAccount }; return account }
     func getActiveAccountId() async throws -> String { try await getActiveAccount().profile.userId }
     func setLoginRequest(_ value: LoginRequestNotification?) async {}
     func setNotificationsLastRegistrationDate(_ date: Date?) async throws {}
@@ -73,6 +75,7 @@ final class Disk: StateService, KeychainRepository, CipherDataStore, FolderDataS
     func setLastSyncTime(_ date: Date?, userId: String) async throws { synced = date; await kept("last sync") }
     func getLastSyncMonotonicTime(userId: String) async throws -> TimeInterval? { forward }
     func setLastSyncMonotonicTime(_ time: TimeInterval?, userId: String) async throws { forward = time; await kept("last sync") }
+    func doesActiveAccountHavePremium() async -> Bool { true }
     func getTimeoutAction() async throws -> SessionTimeoutAction { .lock }
     func setTimeoutAction(action: SessionTimeoutAction) async throws {}
     func setAccountCryptographicState(_ state: WrappedAccountCryptographicState, userId: String) async throws {}
@@ -81,6 +84,7 @@ final class Disk: StateService, KeychainRepository, CipherDataStore, FolderDataS
     func setV2UpgradeToken(_ token: V2UpgradeToken?, userId: String) async {}
     func updateProfile(from profile: ProfileResponseModel, userId: String) async { account?.profile.stamp = profile.securityStamp; await kept("profile") }
 
+    func getAccessToken() async -> String? { access }
     func getAccessToken(userId: String) async throws -> String { guard let access else { throw Missing() }; return access }
     func getRefreshToken(userId: String) async throws -> String { guard let refresh else { throw Missing() }; return refresh }
     func setAccessToken(_ value: String, userId: String) async throws { access = value; await kept("access token") }
@@ -160,11 +164,14 @@ var disk: Disk!
 final class App {
     let api: APIService, ciphers: DefaultCipherService, folders: DefaultFolderService, sync: DefaultSyncService, news: DefaultNotificationService
     let ids: AppIDService, tokens: DefaultTokenService, signOut = SignOut()
+    let sdk: Sdk, vault: DefaultVaultRepository, passkeys: Fido2CredentialStoreService
+    var asked: (AuthRequestResponse, id: String)?
 
     init() async {
         let (wire, version) = (Wire(), Bundle.main.appVersion)
         let agent = UserAgentBuilder(appName: "Bitwarden_Mobile", appVersion: version, systemDevice: UIDevice.current)
         ids = AppIDService(appIDSettingsStore: disk)
+        sdk = Sdk(await DefaultClientBuilder(appIDService: ids, environmentService: disk, tokenProvider: disk, userAgentBuilder: agent).buildClient())
         tokens = DefaultTokenService(errorReporter: disk, keychainRepository: disk, stateService: disk)
         let identity = HTTPServiceBuilder(
             client: wire, defaultHeadersRequestHandler: DefaultHeadersRequestHandler(appVersion: version, userAgentBuilder: agent),
@@ -179,18 +186,30 @@ final class App {
         ciphers = DefaultCipherService(cipherAPIService: api, cipherDataStore: disk, fileAPIService: api, stateService: disk)
         folders = DefaultFolderService(folderAPIService: api, folderDataStore: disk, stateService: disk)
         sync = DefaultSyncService(
-            accountAPIService: api, appContextHelper: disk, cipherService: ciphers, clientService: disk, collectionService: disk, fillAssistRepository: disk,
+            accountAPIService: api, appContextHelper: disk, cipherService: ciphers, clientService: sdk, collectionService: disk, fillAssistRepository: disk,
             flightRecorder: disk, folderService: folders, keyConnectorService: disk, organizationService: disk, policyService: disk, sendService: disk,
             settingsService: disk, stateService: disk, syncAPIService: api, timeProvider: clock, userSessionStateService: disk, vaultTimeoutService: disk)
         sync.delegate = disk
         news = DefaultNotificationService(
             appIDService: ids, authRepository: disk, authService: disk, billingService: disk, configService: disk, errorReporter: disk, flightRecorder: disk,
             notificationAPIService: api, refreshableApiService: Refresh(tokens: provider), stateService: disk, syncService: sync)
+        vault = DefaultVaultRepository(sdk, ciphers, disk)
+        passkeys = Fido2CredentialStoreService(cipherService: ciphers, clientService: sdk, errorReporter: disk, stateService: disk, syncService: sync)
         await provider.setDelegate(delegate: signOut)
     }
 
-    /// What person or push message wants.
-    func act(_ c: Words) async throws {
+    func signIn(_ email: String, code: String, request: String?) async throws -> IdentityTokenResponseModel {
+        let answer = try await api.getIdentityToken(IdentityTokenRequestModel(
+            authenticationMethod: .password(username: email, password: code), deeplinkScheme: "https",
+            deviceInfo: DeviceInfo(identifier: await ids.getOrCreateAppID(), name: "iPhone"), loginRequestId: request))
+        disk.account = try BitwardenShared.Account(identityTokenResponseModel: answer, environmentURLs: nil)
+        let end = clock.presentTime.addingTimeInterval(TimeInterval(answer.expiresIn))
+        try await tokens.setTokens(accessToken: answer.accessToken, refreshToken: answer.refreshToken, expirationDate: end)
+        return answer
+    }
+
+    /// What person or push message wants. Returns what person sees of it.
+    func act(_ c: Words) async throws -> Any {
         let id = c["id"] as? String ?? "", me = disk.account?.profile.userId ?? ""
         func own() throws -> Cipher { guard let item = disk.ciphers[id] else { throw Missing() }; return try disk.unpack(item) }
         // screens change a copy
@@ -200,18 +219,13 @@ final class App {
         }
         switch c["do"] as! String {
         case "sign in":
-            let answer = try await api.getIdentityToken(IdentityTokenRequestModel(
-                authenticationMethod: .password(username: c["email"] as! String, password: c["code"] as! String), deeplinkScheme: "https",
-                deviceInfo: DeviceInfo(identifier: await ids.getOrCreateAppID(), name: "iPhone"), loginRequestId: c["request"] as? String))
-            disk.account = try Account(identityTokenResponseModel: answer, environmentURLs: nil)
-            let end = clock.presentTime.addingTimeInterval(TimeInterval(answer.expiresIn))
-            try await tokens.setTokens(accessToken: answer.accessToken, refreshToken: answer.refreshToken, expirationDate: end)
+            _ = try await signIn(c["email"] as! String, code: c["code"] as! String, request: c["request"] as? String)
         case "open": try await sync.fetchSync(forceSync: false, isPeriodic: true)
         case "pull": try await sync.fetchSync(forceSync: false, isPeriodic: false)
         case "sync": try await sync.fetchSync(forceSync: true, isPeriodic: false)
         case "push": await news.messageReceived(["data": c["data"]!], notificationDismissed: nil, notificationTapped: nil)
-        case "add": _ = try await ciphers.addCipherWithServer(with("name", c["name"]!), encryptedByKeyId: nil, encryptedFor: me)
-        case "edit": try await ciphers.updateCipherWithServer(with("name", c["name"]!), encryptedByKeyId: nil, encryptedFor: me)
+        case "add": _ = try await ciphers.addCipherWithServer(with("data", c["data"]!), encryptedByKeyId: nil, encryptedFor: me)
+        case "edit": try await ciphers.updateCipherWithServer(with("data", c["data"]!), encryptedByKeyId: nil, encryptedFor: me)
         // VaultRepository hands these on with date it sets itself
         case "trash": try await ciphers.softDeleteCipherWithServer(id: id, with("deletedDate", clock.presentTime.timeIntervalSinceReferenceDate))
         case "restore": try await ciphers.restoreCipherWithServer(id: id, with("deletedDate", NSNull()))
@@ -221,8 +235,9 @@ final class App {
         case "add folder": _ = try await folders.addFolderWithServer(name: c["name"] as! String)
         case "rename folder": try await folders.editFolderWithServer(id: id, name: c["name"] as! String)
         case "delete folder": try await folders.deleteFolderWithServer(id: id)
-        default: fatalError("no such thing: \(c)")
+        default: return try await reads(c)
         }
+        return NSNull()
     }
 }
 
@@ -241,7 +256,7 @@ while let line = readLine() {
         say(["state": state])
     default:
         let n = c["n"]!, now = app!
-        Task { do { try await now.act(c); say(["done": n]) } catch { say(["failed": n, "why": "\(error)"]) } }
+        Task { do { say(["done": n, "what": try await now.act(c)]) } catch { say(["failed": n, "why": "\(error)"]) } }
     }
     settle()
     say(["idle": 1])

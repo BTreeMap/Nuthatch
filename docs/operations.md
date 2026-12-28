@@ -47,6 +47,8 @@ Nuthatch needs PostgreSQL 18 or later and opens three connections. They are not 
 
 An advisory lock, held for the duration of a connection, ensures that one server at a time uses a database. A second server waits for the lock, and takes over when the first one stops. The lock does not work through a connection pooler, so Nuthatch has to connect to PostgreSQL directly.
 
+Nuthatch supports only Bitwarden's account encryption version 2. Each vault item is stored as a single encrypted blob.
+
 A change is committed to disk before the app is told that it is saved. Failures are handled as follows:
 
 | Failure | Behavior |

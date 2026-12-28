@@ -2,7 +2,7 @@
 
 Nuthatch = self-hosted Bitwarden server. Passkey only, personal vaults only. Rust core verified in Verus. Goal: rules that guard vault proved on code that runs.
 
-State: server, page (account, read-only vault) work. Tests run official Chromium extension, Linux desktop app and Android app, and own code of both phone apps as far as it talks to server. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too, and leave account key and passkey's key in `wrapped` as they are). Not tried: iOS on a phone, Firefox, Safari, desktop on macOS and Windows.
+State: server, page (account, read-only vault) work. Tests run official Chromium extension, Linux desktop app and Android app, and own code of both phone apps: iPhone's with its SDK, Android's as far as it talks to server. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too, and leave account key and passkey's key in `wrapped` as they are). Not tried: iOS on a phone, Firefox, Safari, desktop on macOS and Windows.
 
 ## How to use this file
 
@@ -30,7 +30,7 @@ State: server, page (account, read-only vault) work. Tests run official Chromium
 Server stores bytes it cannot open:
 - Vault items, wrapped keys, passkey key sets = opaque bytes. Server never decrypts them; reads only JSON member names of item to separate its own from app's.
 - No recovery code, no escrow, no operator bypass: each would be second key. Page asks for second passkey right after first.
-- V2 account encryption only.
+- Account encryption version 2 only. Item = one encrypted blob, opened by SDK. No other version or item format exists here. Daily app run proves it.
 
 Keys stay in page, and go when it goes:
 - PRF output never leaves browser. `passkey.ts` builds JSON sent to server field by field. Vault key and account key never leave `session.ts`: screens get functions, not key.
@@ -56,7 +56,7 @@ Rows = truth, memory = copies:
 - Never hold index over all users. Address and sign-in request lead to user through database (`Who`); indexes cover users in memory only.
 
 What is in rows is permanent; add, never change:
-- Record tags and field order (`wire::fields`), first byte of item, `Head` and `Entry` layout, `PART`, `KNOWN` order (`vault.rs`), public key first byte (`webauthn.rs`), field names of structs kept in `info`, `profile`, `keys`, `wrapped`. Other row layout = other `FORMAT`, old one stays readable.
+- Record tags and field order (`wire::fields`), first byte of item, `Head` and `Entry` layout, `PART`, public key first byte (`webauthn.rs`), field names of structs kept in `info`, `profile`, `keys`, `wrapped`. Other row layout = other `FORMAT`, old one stays readable.
 - Rows hold deltas, not requests: code of `decide` may change, meaning of old delta may not.
 - Purpose string of `Key::derive` = permanent and unique.
 - Backup is opened years later, maybe without database: its form, names in `accountKey.ts` and `backup.ts` = permanent too. Tests hold values, `docs/operations.md` definition.
@@ -126,9 +126,10 @@ Only run of real app is evidence:
 - Why these two: new monthly version comes every 3 to 5 weeks, stores have it within days. Bitwarden's own promise = apps and servers up to two monthly versions apart, both ways (contributing.bitwarden.com, "Version compatibility"). New app on old server is what breaks: Vaultwarden had to update for apps of 2026.7, 2026.8 and 2026.12.
 - Code only for older apps goes once oldest is past them.
 - `VERSION` in `api.rs` = Bitwarden server that we behave like. Its next monthly version is out (`scripts/app-tag.sh newest server "v*"`) = compare both tags in `src/Api`, `src/Identity`, `src/Notifications`, do here what personal vaults need, raise it. Tests do not show this: apps hardly look at version, and new rule of their server breaks nothing here.
+- `OLDEST_APP` next to it = oldest app that can sign in, one number for all apps: version is all they say about what they can do. First release of oldest monthly version we test, or Bitwarden's own limit if later (`src/Core/KeyManagement/Constants.cs`). Goes up with `VERSION`. Person reads "Update the app" only in answer to `connect/token`, and in extension to `assertion-options`: other refusals show as "An error has occurred".
 - Newest fails, oldest passes = Bitwarden's release did it, and people have it within days. Fix first, then own change.
-- `e2e` = person's main paths in official extension, desktop app and Android app (emulator), behind TLS proxy. New path = new step there. Run before claiming app works. Apps reach this machine only: Bitwarden's live flags change their screens. Flake may be server's: reproduce with 3 runs at once.
-- `phones/` = own code of both phone apps, unchanged, on small stand-ins for what iOS and Android give it. Runs without a phone, so test can lose any request and end app at any moment. Proves nothing about what is a stand-in there: screens, keychain, encryption, delivery of push.
+- `e2e` = person's main paths in official extension, desktop app and Android app (emulator), and in iPhone app's own code, behind TLS proxy. New path = new step there. Run before claiming app works. Apps reach this machine only: Bitwarden's live flags change their screens. Flake may be server's: reproduce with 3 runs at once.
+- `phones/` = own code of both phone apps, unchanged, on small stand-ins for what iOS and Android give it. Runs without a phone, so test can lose any request and end app at any moment. iPhone's has its real SDK, built for Linux from commit that app was built with, so what it saves is what app saves. Proves nothing about what is a stand-in there: screens, keychain, delivery of push, and Android's encryption, which e2e has.
 - Next release of phone app may need more: compiler, or program that stops with a name, says what stand-in lacks. Add that, nothing else.
 - Policy or flag needs run in each app it goes to.
 
@@ -141,7 +142,7 @@ App cannot be told what server lacks, so hide it or refuse in words app shows:
 What apps do, found by running them:
 - Android opens vault after approval only when token answer has `Key`, and as trusted device would ask for approval after every lock: it gets `KeyConnectorOption` instead. Apps differ in case of request names: Bitwarden's server ignores it.
 - Android hides attachment whose `url` in item is null.
-- Store item members server does not own exactly as sent, unknown kinds too. Members apps expect though absent = `KNOWN`, sent as null.
+- Store item members server does not own exactly as sent, unknown kinds too. Item without `type` is refused: iPhone app's whole sync would fail over it.
 - iOS writes `/` in JSON as `\/`, and base64 is full of them: text may come escaped, never borrow it as `&str`.
 - RP ID = exact hostname of `NUTHATCH_ORIGIN`: extension derives it from server URL. Permanent; changing it locks every vault.
 - App syncs once SignalR handshake is answered. Device signing in: answer 3 seconds after its last sync. Sooner = two syncs meet, extension 2026.11 shows empty list. Later = sync takes back what user just saved. Any other device: answer at once.
@@ -177,6 +178,8 @@ Here:
 - `tests/answers/session.txt` = every route, whole answer, what other devices hear. New route or field = new lines there: `ANSWERS=write cargo test --test answers`, then read diff as app would.
 - Test never looks for free port by bind and close. Program that other thread starts holds copy of listener from fork to exec: connects succeed, then all reset. Server binds port 0 and prints it. Printed line = ready. Connect that succeeds = not proof.
 - `vault/item.ts` is total; `item.test.ts` checks it on 20,000 random shapes. e2e compares page's backup with app's own export, imports it, and opens one with a passkey alone after database is lost.
+- e2e's proxy reads every item in server's answers: one that is not a blob of version 1 fails its test (`isBlob`). Then an app writes something new: learn what, in its SDK, before changing anything here.
+- `e2e/vaults` = accounts as server and apps stored them, with passkey and app's own export. Page and every app open all of it. `e2e/save.mjs` makes newest one again until first real vault exists. After that none changes, ever: new format = new folder.
 - `src/vault/` can import nothing that writes: ESLint refuses.
 
 ## 7. Request does only needed work
@@ -252,9 +255,9 @@ Here:
 - Break-glass vault = for when app is newer than server, or no app is at hand. Strict read-only: page that cannot write cannot damage vault. No code in `src/vault/` that creates, edits or deletes, ever.
 - `vault/item.ts` decides what item shows. Every text of item ends in one place, unknown members too (hidden, under own name). New item type works without change; `RULES` only gives better labels and order.
 - What cannot be opened says so. Never shorter list, never empty item. SDK calls item empty when it does not recognize sealed data: `Opener.open` refuses that.
-- Apps seal item as whole (`data`): SDK opens it. Older ones seal each member: page opens those itself, because SDK drops damaged member and reports success.
+- What SDK opens is shown. Page never judges how it was sealed: e2e does, and nobody loses a password over it.
 - One item at a time: SDK rejects whole list over one unknown type.
-- Backup = Bitwarden's password-protected export, made on page: `vault/export.ts` (contents), `lib/backup.ts` (form, password), `vault/backup.ts`. Apps import it. Nobody chooses password: people choose badly, and lose it. Page finds it again from file and passkey. SDK can export too, but drops bank accounts, licenses, passports and damaged items in silence: unused. Backup names what it lacks. No place for attachments in format: page says so.
+- Backup = Bitwarden's password-protected export, made on page: `vault/export.ts` (contents), `lib/backup.ts` (form, password), `vault/backup.ts`. Apps import it. Nobody chooses password: people choose badly, and lose it. Page finds it again from file and passkey. SDK can export too, but drops bank accounts, licenses, passports and damaged items in silence: unused. Page says when backup lacks an item. No place for attachments in format: page says so too.
 - Vault revision is read before items: page never hides a change.
 - Links in items: only `http` and `https` become links. Item text is data, never code.
 
@@ -267,11 +270,12 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 scripts/check.sh                        # proofs; verus and cargo-verus on PATH, version in checks.yml
 cargo bench --target x86_64-unknown-linux-musl
-phones/ios/build.sh newest              # Swift. phones/android/build.sh: Java, any GITHUB_TOKEN
+phones/ios/build.sh newest              # Swift. First time builds its SDK too: 10 minutes. phones/android/build.sh: Java, any GITHUB_TOKEN
 PHONE=$PWD/phones/ios/.build/debug/phone cargo test --test lives -- --ignored   # or phones/android/build/install/phone/bin/phone
 npm ci --prefix e2e
 e2e/apps.sh newest extension desktop && node --test --test-concurrency=4 e2e/*.test.mjs
 e2e/apps.sh newest extension android && node --test e2e/android.mjs             # emulator as in checks.yml
+e2e/apps.sh newest extension && node --test e2e/iphone.mjs                      # after phones/ios/build.sh
 ```
 
 ## Layout
@@ -299,14 +303,14 @@ e2e/apps.sh newest extension android && node --test e2e/android.mjs             
 | `frontend/src/{session,keys,passkey,api,sdk}.ts` | Who is signed in and what their keys do; SDK calls; WebAuthn; requests; loading SDK |
 | `frontend/src/lib/{accountKey,backup}.ts` | Nuthatch's own keys; form and password of a backup |
 | `frontend/src/ui`, `frontend/src/vault` | Account screens; vault, read-only |
-| `phones` | Programs around own code of phone apps. `pick.py` = which of its files, `system` = stand-ins |
-| `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser, phone |
+| `phones` | Programs around own code of phone apps. `pick.py` = what they take from it, `system` = stand-ins |
+| `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser, phone; `vaults` = saved accounts |
 | `frontend/icon/mark.svg` | Icon source. `frontend/icon/icons.sh` makes `frontend/public` from it |
 
 ## CI and releases
 
 - Checks = `.github/workflows/checks.yml`, read rights only. Publishing waits for whole file: new check = job there, nowhere else.
-- `daily.yml` = same checks on `main` every day: apps, images and machines change without us.
+- `daily.yml` = same checks on `main` every day: apps, images and machines change without us. GitHub mails a failure to whoever enabled it last, or else changed its cron line last, and stops it after 60 days without activity in repo.
 - `ci.yml`, `update-container-image-tags.yml` = same in every project. Jobs that write come only from [BTreeMap/actions](https://github.com/BTreeMap/actions); its AGENTS.md has rules for rights and caches.
 - Merge to `main` = version `x.y.z-date-commit`, published as pre-release once checks pass. x.y.z = `version` in `Cargo.toml`: change it, then `cargo check` for `Cargo.lock`. Never create release or Git tag by hand.
 - Release = pre-release box cleared on Releases page. Image tags follow.

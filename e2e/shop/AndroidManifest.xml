@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.example.shop">
+    <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="36" />
+    <!-- lets it ask for a website, as browsers do -->
+    <uses-permission android:name="android.permission.CREDENTIAL_MANAGER_SET_ORIGIN" />
+    <application android:label="Shop">
+        <activity android:name=".Shop" android:exported="true" />
+    </application>
+</manifest>

@@ -143,7 +143,7 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
     let theirs = join(&s, "b@example.org");
     let mut b = App::login(&s, &theirs, 1);
     for i in 0..20 {
-        b.call("POST", "/api/ciphers", cipher(&format!("2.{i}|x|y"))).ok();
+        b.call("POST", "/api/ciphers", cipher(&i.to_string())).ok();
     }
     let theirs_too = b.sync()["ciphers"][3]["id"].as_str().unwrap().to_owned();
     let about = json!({"key": "2.k|e|y", "fileName": "2.f|n|m", "fileSize": 5});
@@ -166,8 +166,7 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
 
     let key = join(&s, "a@example.org");
     let mut a = App::login(&s, &key, 1);
-    let item =
-        a.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json()["id"].as_str().unwrap().to_owned();
+    let item = a.call("POST", "/api/ciphers", cipher("a")).ok().json()["id"].as_str().unwrap().to_owned();
     let (sent, awaited) = (attach(&mut a, &item, Some("mine")), attach(&mut a, &item, None));
     let link = a.get(&sent)["url"].as_str().unwrap().strip_prefix(ORIGIN).unwrap().to_owned();
     let folder = a.call("POST", "/api/folders", json!({"name": "2.f|o|l"})).ok().json()["id"].clone();
@@ -180,7 +179,7 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
     let (invite, _) = s.invite("c@example.org");
     let knock = json!({"email": "a@example.org", "deviceIdentifier": device_id(7), "publicKey": "k", "accessCode": "c", "type": 0});
     let ids = json!({"ids": [item, b.sync()["ciphers"][0]["id"]], "folderId": folder});
-    let import = json!({"ciphers": [cipher("2.a|b|c")], "folders": [{"name": "2.f|o|l"}], "folderRelationships": [{"key": 0, "value": 0}]});
+    let import = json!({"ciphers": [cipher("a")], "folders": [{"name": "2.f|o|l"}], "folderRelationships": [{"key": 0, "value": 0}]});
     let refresh =
         form(&[("grant_type", "refresh_token"), ("client_id", "browser"), ("refresh_token", &a.refresh)]);
     let text = |v: Value| v.to_string().into_bytes();
@@ -196,15 +195,11 @@ fn hostile_requests_change_nothing_and_stop_nothing() {
         ("GET", "/api/devices".into(), vec![]),
         ("GET", format!("/api/devices/identifier/{}", device_id(1)), vec![]),
         ("DELETE", format!("/api/devices/{}", device_id(3)), vec![]),
-        ("POST", "/api/ciphers".into(), text(cipher("2.a|b|c"))),
-        (
-            "POST",
-            "/api/ciphers/create".into(),
-            text(json!({"cipher": cipher("2.a|b|c"), "collectionIds": []})),
-        ),
+        ("POST", "/api/ciphers".into(), text(cipher("a"))),
+        ("POST", "/api/ciphers/create".into(), text(json!({"cipher": cipher("a"), "collectionIds": []}))),
         ("POST", "/api/ciphers/import".into(), text(import)),
         ("GET", c("/details"), vec![]),
-        ("PUT", c(""), text(cipher("2.a|b|c"))),
+        ("PUT", c(""), text(cipher("a"))),
         ("PUT", c("/partial"), text(json!({"folderId": folder, "favorite": true}))),
         ("PUT", c("/delete"), vec![]),
         ("PUT", c("/restore"), vec![]),

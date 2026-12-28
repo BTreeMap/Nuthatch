@@ -1,0 +1,236 @@
+{
+  "encrypted": false,
+  "folders": [
+    {
+      "name": "Paperwork",
+      "id": "57cc996f-d4b5-45f6-be7e-c950d1c2f0b4"
+    }
+  ],
+  "items": [
+    {
+      "type": 6,
+      "favorite": false,
+      "reprompt": 0,
+      "id": "9303d5f8-283b-cb3e-f3ac-9c2c493b6715",
+      "collectionIds": null,
+      "folderId": "57cc996f-d4b5-45f6-be7e-c950d1c2f0b4",
+      "name": "My bank",
+      "fields": [],
+      "bankAccount": {
+        "bankName": "Example Bank",
+        "nameOnAccount": "Joe Doe",
+        "accountType": "savings",
+        "accountNumber": "000123456",
+        "routingNumber": "000000000",
+        "branchNumber": "001",
+        "pin": "1234",
+        "swiftCode": "EXAMPLEX",
+        "iban": "GB00EXAM",
+        "bankContactPhone": "555-0101"
+      },
+      "passwordHistory": [],
+      "creationDate": "2026-12-28T03:12:28.745Z",
+      "revisionDate": "2026-12-28T03:12:28.749Z"
+    },
+    {
+      "type": 3,
+      "favorite": false,
+      "reprompt": 0,
+      "id": "a742bc88-4a21-8d44-165f-562b3f3956c7",
+      "collectionIds": null,
+      "name": "My card",
+      "fields": [],
+      "card": {
+        "cardholderName": "Joe Doe",
+        "brand": "Visa",
+        "number": "4111111111111111",
+        "expMonth": "4",
+        "expYear": "2031",
+        "code": "737"
+      },
+      "passwordHistory": [],
+      "creationDate": "2026-12-28T03:12:28.745Z",
+      "revisionDate": "2026-12-28T03:12:28.752Z"
+    },
+    {
+      "type": 4,
+      "favorite": false,
+      "reprompt": 0,
+      "id": "5bdf275b-0295-7147-90e7-df17bd7dd523",
+      "collectionIds": null,
+      "name": "My identity",
+      "fields": [],
+      "identity": {
+        "title": "Mr",
+        "firstName": "Joe",
+        "middleName": "J",
+        "lastName": "Doe",
+        "address1": "1 Main St",
+        "address2": "Floor 2",
+        "address3": "Desk 3",
+        "city": "Toronto",
+        "state": "ON",
+        "postalCode": "M5S 2E4",
+        "country": "CA",
+        "company": "Example",
+        "email": "joe@example.org",
+        "phone": "555-0100",
+        "ssn": "000-00-0000",
+        "username": "joe",
+        "passportNumber": "AA000000",
+        "licenseNumber": "D0000"
+      },
+      "passwordHistory": [],
+      "creationDate": "2026-12-28T03:12:28.745Z",
+      "revisionDate": "2026-12-28T03:12:28.748Z"
+    },
+    {
+      "type": 5,
+      "favorite": false,
+      "reprompt": 0,
+      "id": "5fe097a1-d303-408b-cbcd-6f0aba7c9b93",
+      "collectionIds": null,
+      "name": "My key",
+      "fields": [],
+      "sshKey": {
+        "privateKey": "not a private key",
+        "publicKey": "ssh-ed25519 AAAA",
+        "keyFingerprint": "SHA256:test"
+      },
+      "passwordHistory": [],
+      "creationDate": "2026-12-28T03:12:28.745Z",
+      "revisionDate": "2026-12-28T03:12:28.750Z"
+    },
+    {
+      "type": 7,
+      "favorite": false,
+      "reprompt": 0,
+      "id": "4c91aa2b-0489-36c0-7f27-f389651f050e",
+      "collectionIds": null,
+      "folderId": "57cc996f-d4b5-45f6-be7e-c950d1c2f0b4",
+      "name": "My license",
+      "fields": [],
+      "driversLicense": {
+        "firstName": "Joe",
+        "middleName": "J",
+        "lastName": "Doe",
+        "dateOfBirth": "2000-01-02",
+        "licenseNumber": "D0000-00000",
+        "issuingCountry": "CA",
+        "issuingState": "ON",
+        "issueDate": "2024-05-06",
+        "expirationDate": "2029-05-06",
+        "issuingAuthority": "MTO",
+        "licenseClass": "G"
+      },
+      "passwordHistory": [],
+      "creationDate": "2026-12-28T03:12:28.745Z",
+      "revisionDate": "2026-12-28T03:12:28.746Z"
+    },
+    {
+      "type": 1,
+      "favorite": true,
+      "reprompt": 1,
+      "id": "56ceeb86-359e-5442-43ff-b751bdbcd5eb",
+      "collectionIds": null,
+      "name": "My mail",
+      "notes": "你好, two\nlines",
+      "fields": [
+        {
+          "type": 1,
+          "name": "PIN",
+          "value": "4242"
+        },
+        {
+          "type": 2,
+          "name": "Paper mail",
+          "value": "false"
+        }
+      ],
+      "login": {
+        "uris": [
+          {
+            "uri": "https://mail.example.org",
+            "match": 3
+          },
+          {
+            "uri": "androidapp://org.example.mail"
+          }
+        ],
+        "fido2Credentials": [
+          {
+            "credentialId": "5f0c0c0c-0000-4000-8000-000000000000",
+            "keyType": "public-key",
+            "keyAlgorithm": "ECDSA",
+            "keyCurve": "P-256",
+            "keyValue": "bm90IGEga2V5",
+            "rpId": "mail.example.org",
+            "counter": "0",
+            "discoverable": "true",
+            "creationDate": "2026-12-01T10:00:00.123Z",
+            "userHandle": "am9l",
+            "userName": "joe",
+            "rpName": "Mail",
+            "userDisplayName": "Joe"
+          }
+        ],
+        "username": "joe@example.org",
+        "password": "correct horse",
+        "totp": "JBSWY3DPEHPK3PXP",
+        "httpAuthenticationEnabled": false
+      },
+      "passwordHistory": [
+        {
+          "password": "battery staple",
+          "lastUsedDate": "2026-12-01T10:00:00.123Z"
+        }
+      ],
+      "creationDate": "2026-12-28T03:12:28.745Z",
+      "revisionDate": "2026-12-28T03:12:28.747Z"
+    },
+    {
+      "type": 8,
+      "favorite": false,
+      "reprompt": 0,
+      "id": "d78f794c-b1c9-6b9c-f6d4-3bbe88dc6be9",
+      "collectionIds": null,
+      "folderId": "57cc996f-d4b5-45f6-be7e-c950d1c2f0b4",
+      "name": "My passport",
+      "fields": [],
+      "passport": {
+        "surname": "Doe",
+        "givenName": "Joe",
+        "dateOfBirth": "2000-01-02",
+        "sex": "M",
+        "birthPlace": "Toronto",
+        "nationality": "Canadian",
+        "issuingCountry": "CA",
+        "passportNumber": "AA000000",
+        "passportType": "P",
+        "nationalIdentificationNumber": "000",
+        "issuingAuthority": "IRCC",
+        "issueDate": "2024-05-06",
+        "expirationDate": "2034-05-06"
+      },
+      "passwordHistory": [],
+      "creationDate": "2026-12-28T03:12:28.745Z",
+      "revisionDate": "2026-12-28T03:12:30.998Z"
+    },
+    {
+      "type": 2,
+      "favorite": false,
+      "reprompt": 0,
+      "id": "37271385-926c-4131-3a6f-eef4f4a31ffa",
+      "collectionIds": null,
+      "name": "My wifi",
+      "notes": "guest, guest",
+      "fields": [],
+      "secureNote": {
+        "type": 0
+      },
+      "passwordHistory": [],
+      "creationDate": "2026-12-28T03:12:28.745Z",
+      "revisionDate": "2026-12-28T03:12:28.753Z"
+    }
+  ]
+}

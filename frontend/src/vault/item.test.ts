@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isAbout, show, UNREADABLE, type Item, type Text } from "./item.ts";
+import { isAbout, show, type Item } from "./item.ts";
 
 const item = (more: object): Item => ({ id: "1", type: 1, name: "Shop", ...more });
 const facts = (more: object) => show(item(more)).facts.map(({ label, text, kind }) => [label, text, kind]);
@@ -36,14 +36,8 @@ test("what this page does not know is shown too, hidden and by its own name", ()
 });
 
 test("what is only about the item stays out, with all that it holds", () => {
-    const about = { object: "cipherDetails", attachments: [{ id: "a", key: "k", fileName: "plan.pdf" }], permissions: { delete: "x" }, localData: { lastUsedDate: "d" }, revisionDate: "r" };
+    const about = { key: "k", attachments: [{ id: "a", key: "k", fileName: "plan.pdf" }], localData: { lastUsedDate: "d" }, revisionDate: "r" };
     assert.deepEqual(show(item(about)), { facts: [], passkeys: [], old: [] });
-});
-
-test("what could not be opened is not left out", () => {
-    const shown = show(item({ login: { password: UNREADABLE }, identity: { firstName: "Ann", lastName: UNREADABLE }, passwordHistory: [{ password: UNREADABLE, lastUsedDate: "2026-01-02" }] }));
-    assert.deepEqual(shown.facts.map(({ text }) => text), [UNREADABLE, UNREADABLE]);
-    assert.deepEqual(shown.old, [{ text: UNREADABLE, until: "2026-01-02" }]);
 });
 
 test("a passkey says whose it is, and never shows its key", () => {
@@ -53,7 +47,7 @@ test("a passkey says whose it is, and never shows its key", () => {
     assert.ok(!JSON.stringify(shown).includes("SECRET"));
 });
 
-// Members known or not, objects, lists, readable or not. Each text has own number.
+// Members known or not, objects, lists. Each text has own number.
 const MEMBERS = ["login", "username", "password", "totp", "uris", "uri", "card", "number", "expYear", "identity", "firstName", "city", "fields", "name", "value", "passwordHistory", "notes", "future", "kept", "deep"];
 let seed = 7;
 const random = (n: number) => {
@@ -61,7 +55,7 @@ const random = (n: number) => {
     return Math.floor((seed / 2 ** 32) * n);
 };
 let made = 0;
-const text = (): Text => `<${made++}>`;
+const text = () => `<${made++}>`;
 const pick = () => MEMBERS[random(MEMBERS.length)];
 function shape(depth: number): unknown {
     const kind = random(depth > 3 ? 2 : 6);

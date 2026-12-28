@@ -30,6 +30,7 @@ for app; do
     android)
         fetch android "$(../scripts/app-tag.sh "$which" android "v*-bwpm")" com.x8bit.bitwarden.apk
         mv apps/file apps/android.apk
+        shop/build.sh
         ;;
     esac
 done

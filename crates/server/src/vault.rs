@@ -17,38 +17,13 @@ pub const CIPHER: u8 = 1;
 const FOLDER: u8 = 2;
 pub const FILE: u8 = 3;
 
-/// Apps expect these even when absent. Order = stored bit: add at end, never change.
-const KNOWN: [&str; 16] = [
-    "type",
-    "name",
-    "notes",
-    "login",
-    "secureNote",
-    "card",
-    "identity",
-    "sshKey",
-    "bankAccount",
-    "driversLicense",
-    "passport",
-    "fields",
-    "passwordHistory",
-    "reprompt",
-    "key",
-    "data",
-];
-
 /// Server answers for these, whatever app sends.
-const OWNED: [&str; 19] = [
+const OWNED: [&str; 14] = [
     "id",
     "object",
-    "organizationId",
-    "folderId",
-    "favorite",
-    "lastKnownRevisionDate",
-    "revisionDate",
     "creationDate",
+    "revisionDate",
     "deletedDate",
-    "archivedDate",
     "attachments",
     "attachments2",
     "encryptedFor",
@@ -73,11 +48,9 @@ pub struct Head {
     favorite: bool,
     /// second bit: some are attached
     pub files: bool,
-    /// members of `KNOWN` present
-    known: u32,
 }
 
-const HEAD: usize = 1 + 8 * 3 + 16 + 1 + 4;
+const HEAD: usize = 1 + 8 * 3 + 16 + 1;
 
 impl Head {
     fn of(blob: &[u8]) -> Option<Head> {
@@ -90,13 +63,12 @@ impl Head {
             folder: u128::from_le_bytes(b[25..41].try_into().expect("sixteen bytes")),
             favorite: b[41] & 1 != 0,
             files: b[41] & 2 != 0,
-            known: u32::from_le_bytes(b[42..46].try_into().expect("four bytes")),
         })
     }
 
     /// Decides length and text of cipher's front, but for ids and dates of fixed length.
-    fn shape(&self) -> (u64, u64, bool, bool, bool, u32) {
-        (self.deleted, self.archived, self.folder == 0, self.favorite, self.files, self.known)
+    fn shape(&self) -> (u64, u64, bool, bool, bool) {
+        (self.deleted, self.archived, self.folder == 0, self.favorite, self.files)
     }
 
     fn bytes(&self) -> [u8; HEAD] {
@@ -107,7 +79,6 @@ impl Head {
         b[17..25].copy_from_slice(&self.archived.to_le_bytes());
         b[25..41].copy_from_slice(&self.folder.to_le_bytes());
         b[41] = u8::from(self.favorite) | u8::from(self.files) << 1;
-        b[42..46].copy_from_slice(&self.known.to_le_bytes());
         b
     }
 }
@@ -133,37 +104,31 @@ impl Sent {
     pub fn read(raw: &[u8]) -> Answer<Sent> {
         // checked once: from bytes, parser checks each member by itself
         let text = str::from_utf8(raw).map_err(|_| UNREADABLE)?;
-        let Members(members) = serde_json::from_str(text).map_err(|_| UNREADABLE)?;
+        let Members(mut members) = serde_json::from_str(text).map_err(|_| UNREADABLE)?;
+        // to apps, null and absent are the same
+        members.retain(|(_, value)| value.get() != "null");
+        // iPhone app cannot sync at all if one item lacks it
+        if !members.iter().any(|(name, _)| *name == "type") {
+            return Err(UNREADABLE);
+        }
         let mut sent = Sent { head: Head::default(), members: Vec::with_capacity(raw.len()), base: None };
         for (name, value) in members {
-            let null = value.get() == "null";
-            if OWNED.contains(&name) {
-                match name {
-                    _ if null => {}
-                    "organizationId" => {
-                        return Err(Refusal(400, "This server does not support organizations."));
+            match name {
+                "folderId" => sent.head.folder = string(value).and_then(parse_uuid).ok_or(UNREADABLE)?,
+                "favorite" => sent.head.favorite = value.get() == "true",
+                "archivedDate" => sent.head.archived = string(value).and_then(parse_date).unwrap_or(0),
+                "lastKnownRevisionDate" => sent.base = string(value).and_then(parse_date),
+                "organizationId" => {
+                    return Err(Refusal(400, "This server does not support organizations."));
+                }
+                _ if OWNED.contains(&name) => {}
+                _ => {
+                    if !sent.members.is_empty() {
+                        sent.members.push(b',');
                     }
-                    "folderId" => sent.head.folder = string(value).and_then(parse_uuid).ok_or(UNREADABLE)?,
-                    "favorite" => sent.head.favorite = value.get() == "true",
-                    "lastKnownRevisionDate" => sent.base = string(value).and_then(parse_date),
-                    "archivedDate" => sent.head.archived = string(value).and_then(parse_date).unwrap_or(0),
-                    _ => {}
+                    sent.members.text(name).raw(":").raw(value.get());
                 }
-                continue;
             }
-            if let Some(bit) = KNOWN.iter().position(|k| *k == name) {
-                if null {
-                    continue;
-                }
-                sent.head.known |= 1 << bit;
-            }
-            if !sent.members.is_empty() {
-                sent.members.push(b',');
-            }
-            sent.members.text(name).raw(":").raw(value.get());
-        }
-        if sent.head.known & 1 == 0 {
-            return Err(UNREADABLE);
         }
         Ok(sent)
     }
@@ -174,7 +139,7 @@ impl Sent {
 }
 
 /// Most that `Front::put` adds to stored cipher.
-const AROUND: usize = 768;
+const AROUND: usize = 512;
 
 /// Where they start in `Front::text`.
 const ID: usize = r#"{"object":"cipherDetails","id":""#.len();
@@ -233,12 +198,6 @@ impl<'a> Front<'a> {
         out.raw(r#","organizationId":null,"organizationUseTotp":true,"collectionIds":[],"edit":true,"viewPassword":true,"permissions":{"delete":true,"restore":true},"#);
         if !head.files {
             out.raw(r#""attachments":null,"#);
-        }
-        for (bit, name) in KNOWN.iter().enumerate() {
-            if head.known & 1 << bit == 0 {
-                let none = if *name == "reprompt" { "\":0," } else { "\":null," };
-                out.raw("\"").raw(name).raw(none);
-            }
         }
     }
 }
@@ -324,8 +283,7 @@ pub fn create(app: &mut App, c: &Claims, raw: &[u8]) -> Answer<u128> {
 pub fn update(app: &mut App, c: &Claims, id: u128, raw: &[u8]) -> Answer {
     let mut sent = Sent::read(raw)?;
     let old = Head::of(&find(app, c, id, CIPHER)?.blob).ok_or(NOT_FOUND)?;
-    sent.head =
-        Head { folder: sent.head.folder, favorite: sent.head.favorite, known: sent.head.known, ..old };
+    sent.head = Head { folder: sent.head.folder, favorite: sent.head.favorite, ..old };
     // edit that does not say what it started from cannot be checked
     let base = Some(sent.base.ok_or(STALE)?);
     let done = app.act(c, Op::Put { id, base, blob: sent.blob() });

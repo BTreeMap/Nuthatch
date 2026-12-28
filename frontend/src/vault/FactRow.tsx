@@ -3,21 +3,11 @@ import { Eye, EyeOff } from "lucide-react";
 import { CopyIconButton, IconButton } from "noiseless";
 import { opener } from "../session.ts";
 import { siteOf } from "./entries.ts";
-import { UNREADABLE, type Fact } from "./item.ts";
+import type { Fact } from "./item.ts";
 
 // Secret copies without showing.
 export function FactRow({ fact: { label, text, kind } }: { fact: Fact }) {
     const [seen, setSeen] = useState(false);
-    if (text === UNREADABLE) {
-        return (
-            <div className="fact">
-                <div className="grow">
-                    <dt className="soft small">{label}</dt>
-                    <dd className="warn">Not readable</dd>
-                </div>
-            </div>
-        );
-    }
     if (kind === "code") return <CodeRow label={label} secret={text} />;
     const hidden = kind === "secret" && !seen;
     return (

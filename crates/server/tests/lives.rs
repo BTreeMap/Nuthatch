@@ -154,7 +154,7 @@ fn pass_on(s: &Server, ask: &Value) -> (u16, String) {
     (answer.status, String::from_utf8(answer.body).unwrap())
 }
 
-/// Each item: name, in trash, in archive. Each folder: name.
+/// Each item: blob, in trash, in archive. Each folder: name.
 type View = BTreeMap<String, (Value, bool, bool)>;
 
 fn view<'a>(
@@ -162,7 +162,7 @@ fn view<'a>(
     folders: impl Iterator<Item = (&'a str, &'a Value)>,
 ) -> View {
     let set = |x: &Value| !x.is_null();
-    let item = |x: &Value| (x["name"].clone(), set(&x["deletedDate"]), set(&x["archivedDate"]));
+    let item = |x: &Value| (x["data"].clone(), set(&x["deletedDate"]), set(&x["archivedDate"]));
     let items = items.map(|(id, x)| (id.to_owned(), item(x)));
     items.chain(folders.map(|(id, name)| (id.to_owned(), (name.clone(), false, false)))).collect()
 }
@@ -236,8 +236,8 @@ impl Life {
         };
         let (id, folder) = (one_of("ciphers"), one_of("folders"));
         let wish = match (self.d.roll(14), id, folder) {
-            (0, Some(id), _) => json!({"do": "add", "id": id, "name": sealed()}),
-            (1 | 2, Some(id), _) => json!({"do": "edit", "id": id, "name": sealed()}),
+            (0, Some(id), _) => json!({"do": "add", "id": id, "data": blob(&sealed())}),
+            (1 | 2, Some(id), _) => json!({"do": "edit", "id": id, "data": blob(&sealed())}),
             (3, Some(id), _) => json!({"do": "trash", "id": id}),
             (4, Some(id), _) => json!({"do": "restore", "id": id}),
             (5, Some(id), _) => json!({"do": "archive", "id": id}),
@@ -255,12 +255,12 @@ impl Life {
     fn laptop(&mut self) {
         let there = self.there();
         let mut all: Vec<_> = there["ciphers"].as_array().unwrap().iter().collect();
-        all.sort_unstable_by_key(|one| one["name"].to_string());
+        all.sort_unstable_by_key(|one| one["data"].to_string());
         let (topic, made) = match self.d.one(&all) {
             Some(one) if self.d.roll(3) > 0 => {
                 let mut item = (*one).clone();
                 item["lastKnownRevisionDate"] = item["revisionDate"].clone();
-                item["name"] = json!(sealed());
+                item["data"] = blob(&sealed());
                 let path = format!("/api/ciphers/{}", item["id"].as_str().unwrap());
                 (0, self.laptop.call("PUT", &path, item).ok().json())
             }
@@ -359,9 +359,9 @@ fn every_wish_comes_true() {
     let mut l = Life::begins(Phone::new(), 1);
     let first = |all: View| all.into_keys().next().unwrap();
     let id = first(l.shown());
-    let (old, new) = (sealed(), sealed());
+    let (old, new) = (blob("old"), blob("new"));
     for (wish, trash, archive) in [
-        (json!({"do": "edit", "id": id, "name": old}), false, false),
+        (json!({"do": "edit", "id": id, "data": old}), false, false),
         (json!({"do": "trash", "id": id}), true, false),
         (json!({"do": "restore", "id": id}), false, false),
         (json!({"do": "archive", "id": id}), false, true),
@@ -369,16 +369,17 @@ fn every_wish_comes_true() {
     ] {
         println!("{wish}");
         l.gets(wish);
-        assert_eq!(l.at_server(), [(id.clone(), (json!(old), trash, archive))].into());
+        assert_eq!(l.at_server(), [(id.clone(), (old.clone(), trash, archive))].into());
         assert_eq!(l.shown(), l.at_server());
     }
-    l.gets(json!({"do": "add", "id": id, "name": new}));
+    l.gets(json!({"do": "add", "id": id, "data": new}));
     l.gets(json!({"do": "delete", "id": id}));
     let all: Vec<_> = l.at_server().into_values().collect();
-    assert_eq!(all, [(json!(new), false, false)]);
+    assert_eq!(all, [(new, false, false)]);
     let id = first(l.shown());
     l.gets(json!({"do": "delete", "id": id}));
 
+    let (old, new) = (sealed(), sealed());
     l.gets(json!({"do": "add folder", "name": old}));
     let id = first(l.shown());
     l.gets(json!({"do": "rename folder", "id": id, "name": new}));

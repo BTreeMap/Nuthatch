@@ -191,8 +191,8 @@ fn main() {
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
     // 500 logins of 1 KB: large personal vault
-    let note = "x".repeat(400);
-    let ciphers: Vec<_> = (0..500).map(|i| cipher(&format!("2.{i}|{note}|{note}"))).collect();
+    let envelope = "x".repeat(860);
+    let ciphers: Vec<_> = (0..500).map(|_| cipher(&envelope)).collect();
     let import = json!({"ciphers": ciphers, "folders": [], "folderRelationships": []});
     app.call("POST", "/api/ciphers/import", import).ok();
     let sync = app.sync();
@@ -214,7 +214,7 @@ fn main() {
         &refresh,
     ]
     .concat();
-    let logged = 64 + 3 + 4 * 16 + 8 + 46 + 1100;
+    let logged = 64 + 3 + 4 * 16 + 8 + 42 + 980;
     let scenarios = [
         Scenario { name: "revision date", requests: vec![get("/api/accounts/revision-date"); 8], logged: 0 },
         Scenario { name: "refresh token", requests: vec![refresh; 8], logged: 0 },

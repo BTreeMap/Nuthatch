@@ -3,54 +3,62 @@ import assert from "node:assert/strict";
 import { b64, unb64 } from "../lib/bytes.ts";
 import * as keys from "../keys.ts";
 import { entryOf, find, siteOf, sorted } from "./entries.ts";
-import { show, UNREADABLE } from "./item.ts";
-import type { Sealed } from "./open.ts";
-import { account, byMember, itemKey, opener, sdk, seal, whole } from "./sample.ts";
+import { filesOf, show } from "./item.ts";
+import { account, keyOf, newKey, opener, sdk, sealed } from "./sample.ts";
 
 const login = { username: "joe", password: "s3cret", uris: [{ uri: "https://www.shop.example/login" }] };
 
-test("an item opens to the same whichever way it was sealed", async () => {
-    const sealedLogin = { username: seal("joe"), password: seal("s3cret"), uris: [{ uri: seal("https://www.shop.example/login") }] };
-    const [a, b] = [await opener.open(await whole({ login, notes: "n" })), await opener.open(byMember({ login: sealedLogin, notes: seal("n") }))];
-    assert.deepEqual(show(a), show(b));
-    assert.equal(a.name, "Shop");
-    assert.equal(a.key, null, "the key of the item stays inside");
+test("an item opens", async () => {
+    const item = await opener.open(await sealed({ login, notes: "n" }));
+    assert.equal(item.name, "Shop");
+    assert.deepEqual(show(item).facts.map(({ text }) => text), ["joe", "s3cret", "https://www.shop.example/login", "n"]);
 });
 
-test("a member that is damaged is said to be, and the rest can be read", async () => {
-    const other = seal("x", unb64(sdk.PureCrypto.make_aes256_cbc_hmac_key() as string));
-    const item = await opener.open(byMember({ login: { username: seal("joe"), password: other } }));
-    assert.deepEqual(show(item).facts.map(({ text }) => text), ["joe", UNREADABLE]);
-});
-
-test("an item that cannot be opened at all fails by itself", async () => {
-    const good = await whole({ login });
-    for (const bad of [{ ...good, type: 99 }, { ...good, key: byMember({}).key }, { ...good, data: "{}" }, { ...byMember({}), key: "2.AAAA|AAAA|AAAA" }]) {
-        await assert.rejects(opener.open(bad as Sealed));
+test("an item that cannot be opened fails by itself, and is not taken for an empty one", async () => {
+    const good = await sealed({ login });
+    const other = await sealed({ login });
+    const later = { ...JSON.parse(good.data as string), format_version: 2 };
+    for (const bad of [
+        { type: 99 },
+        { key: other.key },
+        { data: other.data },
+        { data: JSON.stringify(later) },
+        { data: JSON.stringify({ format_version: 2, future: "x" }) },
+        { data: "{}" },
+        { data: null },
+    ]) {
+        await assert.rejects(opener.open({ ...good, ...bad }), JSON.stringify(bad));
     }
     assert.equal((await opener.open(good)).name, "Shop");
 });
 
-test("an attachment opens with its own key, and shows its name but no key", async () => {
-    const fileKey = unb64(sdk.PureCrypto.make_aes256_cbc_hmac_key() as string);
-    const sealed = byMember({ attachments: [{ id: "f", key: sdk.PureCrypto.wrap_symmetric_key(fileKey, unb64(itemKey)), fileName: seal("plan.pdf"), sizeName: "6 bytes", url: "u" }] });
-    assert.deepEqual((await opener.open(sealed)).attachments, [{ id: "f", fileName: "plan.pdf", sizeName: "6 bytes" }]);
+test("an attachment opens, also if its name does not", async () => {
+    const item = await sealed({ login });
+    const fileKey = newKey();
+    const file = (id: string, nameKey: Uint8Array) => ({
+        id, sizeName: "6 Bytes", size: "6", url: "u", object: "attachment",
+        key: sdk.PureCrypto.wrap_symmetric_key(fileKey, keyOf(item)), fileName: sdk.PureCrypto.symmetric_encrypt_string("plan.pdf", nameKey),
+    });
+    const whole = { ...item, attachments: [file("a", keyOf(item)), file("b", newKey())] };
+    const files = filesOf(await opener.open(whole));
+    assert.deepEqual(files.map(({ id, fileName, sizeName }) => [id, fileName, sizeName]), [["a", "plan.pdf", "6 Bytes"], ["b", undefined, "6 Bytes"]]);
     const contents = sdk.PureCrypto.symmetric_encrypt_filedata(new TextEncoder().encode("a plan"), fileKey);
-    assert.equal(new TextDecoder().decode(opener.file(sealed, "f", contents)), "a plan");
+    for (const each of files) assert.equal(new TextDecoder().decode(opener.file(whole, each, contents)), "a plan");
 });
 
 test("a list line keeps no password, and a card shows its last digits only", async () => {
-    const sealed = await whole({ login });
-    const entry = entryOf({ ...sealed, data: null }, await opener.open(sealed));
+    const shop = await sealed({ login });
+    const entry = entryOf(shop, await opener.open(shop));
     assert.ok(!JSON.stringify(entry).includes("s3cret"));
     assert.deepEqual([entry.sub, entry.site, entry.hasPassword], ["joe", "shop.example", true]);
-    const card = await whole({ type: 3, card: { brand: "Visa", number: "4111111111111234" } });
+    const card = await sealed({ type: 3, card: { brand: "Visa", number: "4111111111111234" } });
     assert.equal(entryOf(card, await opener.open(card)).sub, "Visa •••• 1234");
 });
 
 test("the list runs from A to Z, what cannot be read comes last, and a search needs no accents", () => {
-    const named = (name: string) => entryOf(byMember({}), { id: name, type: 1, name });
-    const list = sorted([entryOf(byMember({}), null), ...["site 10", "Zürich", "apple", "Site 9"].map(named)]);
+    const some = { id: "i", type: 1, favorite: false };
+    const named = (name: string) => entryOf(some, { ...some, name });
+    const list = sorted([entryOf(some, null), ...["site 10", "Zürich", "apple", "Site 9"].map(named)]);
     assert.deepEqual(list.map((e) => e.name), ["apple", "Site 9", "site 10", "Zürich", "Not readable"]);
     assert.deepEqual(find(list, "zur").map((e) => e.name), ["Zürich"]);
     assert.deepEqual(find(list, " 10  site ").map((e) => e.name), ["site 10"]);

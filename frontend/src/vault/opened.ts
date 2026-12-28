@@ -1,14 +1,15 @@
+import type { AttachmentView } from "@bitwarden/sdk-internal";
 import type { Source } from "noiseless";
 import { download, read } from "../api.ts";
 import { save } from "../lib/save.ts";
 import { opener } from "../session.ts";
 import type { Entry } from "./entries.ts";
-import { show, type Attachment, type Item, type Shown } from "./item.ts";
+import { filesOf, show, type Item, type Shown } from "./item.ts";
 
 export interface Opened extends Shown {
     readonly username?: string;
     readonly password?: string;
-    readonly attachments: readonly Attachment[];
+    readonly attachments: readonly AttachmentView[];
 }
 
 const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
@@ -20,7 +21,7 @@ export const opened = (entry: Entry): Source<Opened> => ({
     read: async () => {
         const item = await opener().open(entry.sealed);
         const { username, password } = loginOf(item);
-        return { ...show(item), username: text(username), password: text(password), attachments: item.attachments ?? [] };
+        return { ...show(item), username: text(username), password: text(password), attachments: filesOf(item) };
     },
     lasting: true,
 });
@@ -29,8 +30,8 @@ export async function passwordOf({ sealed }: Entry): Promise<string> {
     return text(loginOf(await opener().open(sealed)).password) ?? Promise.reject(new Error("This password could not be read."));
 }
 
-export async function saveFile({ id, sealed }: Entry, file: Attachment): Promise<void> {
+export async function saveFile({ id, sealed }: Entry, file: AttachmentView): Promise<void> {
     const { url } = await read<{ url: string }>(`api/ciphers/${id}/attachment/${file.id}`);
-    const contents = opener().file(sealed, file.id, await download(url));
-    save(typeof file.fileName === "string" ? file.fileName : "attachment", contents);
+    const contents = opener().file(sealed, file, await download(url));
+    save(file.fileName ?? "attachment", contents);
 }

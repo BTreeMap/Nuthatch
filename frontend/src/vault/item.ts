@@ -1,44 +1,35 @@
-// No keys here, no changes.
+import type { AttachmentView } from "@bitwarden/sdk-internal";
 
-// Members as server and apps gave them, text where ciphertext was.
+// As SDK opens it. Not its `CipherView`: page also shows what this version does not know.
 export interface Item {
     readonly id: string;
     readonly type: number;
-    readonly name?: Text | null;
-    readonly notes?: Text | null;
-    readonly favorite?: boolean;
-    readonly archivedDate?: string | null;
-    readonly attachments?: readonly Attachment[] | null;
+    readonly name: string;
+    readonly attachments?: readonly AttachmentView[];
+    // without name
+    readonly attachmentDecryptionFailures?: readonly AttachmentView[];
     readonly [member: string]: unknown;
 }
 
-// Stored, but cannot be opened.
-export const UNREADABLE = Symbol("unreadable");
-export type Text = string | typeof UNREADABLE;
-
-export interface Attachment {
-    readonly id: string;
-    readonly fileName: Text;
-    readonly sizeName: string;
-}
+export const filesOf = ({ attachments = [], attachmentDecryptionFailures = [] }: Item): readonly AttachmentView[] => [...attachments, ...attachmentDecryptionFailures];
 
 // secret: hidden until asked. code: changes by itself.
 export type Kind = "text" | "secret" | "code" | "link";
 
 export interface Fact {
     readonly label: string;
-    readonly text: Text;
+    readonly text: string;
     readonly kind: Kind;
 }
 
 export interface Old {
-    readonly text: Text;
+    readonly text: string;
     readonly until: string;
 }
 
 export interface Shown {
     readonly facts: readonly Fact[];
-    readonly passkeys: readonly Text[];
+    readonly passkeys: readonly string[];
     readonly old: readonly Old[];
 }
 
@@ -71,7 +62,6 @@ const RULES: readonly Rule[] = [
     ["Private key", "sshKey.privateKey", "secret"],
     ["Public key", "sshKey.publicKey"],
     ["Fingerprint", "sshKey.fingerprint"],
-    ["Fingerprint", "sshKey.keyFingerprint"],
 
     ["Bank", "bankAccount.bankName"],
     ["Name on account", "bankAccount.nameOnAccount"],
@@ -109,19 +99,18 @@ const RULES: readonly Rule[] = [
 
 // About item itself, or how apps fill it in: no content.
 const ABOUT = [
-    "id", "object", "type", "name", "key", "data", "organizationId", "folderId", "collectionIds", "revisionDate", "creationDate",
-    "deletedDate", "archivedDate", "attachments", "attachmentDecryptionFailures", "permissions", "localData", "partialData",
-    "login.uris.uriChecksum", "login.passwordRevisionDate",
+    "id", "name", "key", "organizationId", "folderId", "collectionIds", "revisionDate", "creationDate", "deletedDate", "archivedDate",
+    "attachments", "attachmentDecryptionFailures", "localData", "login.uris.uriChecksum", "login.passwordRevisionDate",
 ];
 export const isAbout = (path: string) => ABOUT.some((name) => path === name || path.startsWith(`${name}.`));
 
 type Members = Record<string, unknown>;
 
 const isObject = (value: unknown): value is Members => typeof value === "object" && value !== null && !Array.isArray(value);
-const isText = (value: unknown): value is Text => value === UNREADABLE || (typeof value === "string" && value !== "");
+const isText = (value: unknown): value is string => typeof value === "string" && value !== "";
 const isList = (value: unknown): value is readonly Members[] => Array.isArray(value) && value.every(isObject);
 
-type Leaf = readonly [path: string, text: Text];
+type Leaf = readonly [path: string, text: string];
 
 // Path of names. List places have no name.
 function* leaves(value: unknown, path = ""): Generator<Leaf> {
@@ -130,45 +119,37 @@ function* leaves(value: unknown, path = ""): Generator<Leaf> {
     else if (isObject(value)) for (const [name, each] of Object.entries(value)) yield* leaves(each, path ? `${path}.${name}` : name);
 }
 
-// Attachments are read one by one.
-export const isDamaged = (item: Item) => [...leaves({ ...item, attachments: null })].some(([, text]) => text === UNREADABLE);
-
 // "bankAccount.branchNumber": "Branch number".
 const spoken = (path: string) => {
     const words = path.slice(path.lastIndexOf(".") + 1).replace(/([a-z\d])([A-Z])/g, "$1 $2").toLowerCase();
     return words.charAt(0).toUpperCase() + words.slice(1);
 };
 
-const joined = (texts: readonly Text[], between: string): Text => (texts.includes(UNREADABLE) ? UNREADABLE : texts.join(between));
-
 // Secret? Nobody knows. So yes.
 const unknown = ([path, text]: Leaf): Fact => ({ label: spoken(path), text, kind: "secret" });
 
 // Texts under these names, and all others.
-function split(thing: Members, ...names: readonly string[]): [Record<string, Text | undefined>, Fact[]] {
+function split(thing: Members, ...names: readonly string[]): [Record<string, string | undefined>, Fact[]] {
     const own = Object.fromEntries(Object.entries(thing).filter(([name, value]) => names.includes(name) && isText(value)));
     const others = Object.fromEntries(Object.entries(thing).filter(([name]) => !(name in own)));
-    return [own as Record<string, Text>, [...leaves(others)].map(unknown)];
+    return [own as Record<string, string>, [...leaves(others)].map(unknown)];
 }
 
 const FIELD = { hidden: 1, checkbox: 2, linked: 3 };
 
 // User's own field, by its own name.
 function custom(field: Members): Fact[] {
-    const [{ name, value: text = "" }, more] = split(field, "name", "value");
+    const [{ name: label = "Field", value: text = "" }, more] = split(field, "name", "value");
     const { type } = field;
-    const label = name === UNREADABLE || !name ? "Field" : name;
-    if (name === UNREADABLE) more.push({ label: "Field name", text: UNREADABLE, kind: "text" });
     if (type === FIELD.linked && !text) return [{ label, text: "Linked to another field", kind: "text" }, ...more];
     if (type === FIELD.checkbox && (text === "true" || text === "false")) return [{ label, text: text === "true" ? "Yes" : "No", kind: "text" }, ...more];
     return [{ label, text, kind: type === FIELD.hidden ? "secret" : "text" }, ...more];
 }
 
 // Whose passkey, and where. Key works only in apps, stays out.
-const passkey = (key: Members): Text => {
+const passkey = (key: Members): string => {
     const [{ rpName, rpId, userDisplayName, userName }] = split(key, "rpName", "rpId", "userDisplayName", "userName");
-    const names: Text[] = [rpName ?? rpId, userDisplayName ?? userName].filter(isText);
-    return names.length ? joined(names, ", ") : UNREADABLE;
+    return [rpName ?? rpId, userDisplayName ?? userName].filter(isText).join(", ");
 };
 
 // Total: every text of item lands in exactly one place, known or not, unless `isAbout`.
@@ -188,11 +169,11 @@ export function show(item: Item): Shown {
     const passkeys = lift(login as Members, "fido2Credentials");
     const left = [...leaves(rest)].filter(([path]) => !isAbout(path));
 
-    const take = (member: string): Text[] => left.filter(([path]) => path === member).map(([, text]) => text);
+    const take = (member: string): string[] => left.filter(([path]) => path === member).map(([, text]) => text);
     const known = RULES.flatMap(([label, members, kind = "text", between]): Fact[] => {
         if (between === undefined) return take(members).map((text) => ({ label, text, kind }));
         const parts = members.split(" ").map((part) => part.split("+").flatMap(take)).filter((texts) => texts.length > 0);
-        return parts.length ? [{ label, text: joined(parts.map((texts) => joined(texts, " ")), between), kind }] : [];
+        return parts.length ? [{ label, text: parts.map((texts) => texts.join(" ")).join(between), kind }] : [];
     });
     const members = new Set(RULES.flatMap(([, members]) => members.split(/[ +]/)));
     const others = left.filter(([path]) => !members.has(path)).map(unknown);
@@ -202,6 +183,6 @@ export function show(item: Item): Shown {
     return {
         facts: [...before, ...others, ...fields.flatMap(custom), ...history.flatMap(([, more]) => more), ...after],
         passkeys: passkeys.map(passkey),
-        old: history.map(([{ password = UNREADABLE, lastUsedDate = "" }]) => ({ text: password, until: String(lastUsedDate) })),
+        old: history.map(([{ password = "", lastUsedDate = "" }]) => ({ text: password, until: lastUsedDate })),
     };
 }

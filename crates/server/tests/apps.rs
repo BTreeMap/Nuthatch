@@ -202,7 +202,7 @@ fn a_device_signed_out_gets_nothing_more() {
     let s = Server::start();
     let key = join(&s, "a@example.org");
     let (mut a, mut b) = (App::login(&s, &key, 1), App::login(&s, &key, 2));
-    let item = b.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json()["id"].clone();
+    let item = b.call("POST", "/api/ciphers", cipher("a")).ok().json()["id"].clone();
     let path = format!("/api/ciphers/{}/attachment", item.as_str().unwrap());
     let about = json!({"key": null, "fileName": "2.f|n|m", "fileSize": 5});
     let file = b.call("POST", &format!("{path}/v2"), about).ok().json()["attachmentId"].clone();
@@ -283,6 +283,39 @@ fn passkeys_have_ids_of_any_length() {
         http.call("POST", "/identity/connect/token", &[], &grant).ok();
     }
     assert_eq!(app.again(&s).get("/api/webauthn")["data"].as_array().unwrap().len(), 5);
+}
+
+#[test]
+fn old_apps_are_told_to_update() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut http = Http::new(s.port);
+    let options = |http: &mut Http, version| {
+        let version = [("Bitwarden-Client-Version", version)];
+        http.call("GET", "/identity/accounts/webauthn/assertion-options", &version, b"")
+    };
+    let sign_in = |http: &mut Http, version, origin, client| {
+        let options = options(http, "").ok().json();
+        let body = String::from_utf8(login_body_at(&key, &options, &device_id(1), "2", origin)).unwrap();
+        let body = body.replace("client_id=browser", client);
+        let version = [("Bitwarden-Client-Version", version)];
+        http.call("POST", "/identity/connect/token", &version, body.as_bytes())
+    };
+    let told = |answer: Answer| (answer.status, answer.message().contains("too old"));
+    for version in ["2026.10.1", "2026.9.3", "2026.10", "2026", "2025.12.9", "new", "2026.x.3", "-1.0.0"] {
+        assert_eq!(told(options(&mut http, version)), (400, true), "{version:?}, before its passkey");
+        assert_eq!(
+            told(sign_in(&mut http, version, EXTENSION, "client_id=browser")),
+            (400, true),
+            "{version:?}"
+        );
+    }
+    assert_eq!(told(sign_in(&mut http, "", EXTENSION, "client_id=browser")), (400, true), "no version");
+    for version in ["2026.10.2", "2026.10.10", "2026.11.0", "2027.1", "2027.1.0-beta"] {
+        assert_eq!(options(&mut http, version).status, 200, "{version:?}, before its passkey");
+        assert_eq!(sign_in(&mut http, version, EXTENSION, "client_id=browser").status, 200, "{version:?}");
+    }
+    assert_eq!(sign_in(&mut http, "", ORIGIN, "client_id=web").status, 200, "account page is no app");
 }
 
 /// PostgreSQL refuses text with NUL, and anyone can send one.
@@ -410,7 +443,7 @@ fn items_change_only_from_their_latest_revision() {
     let s = Server::start();
     let key = join(&s, "a@example.org");
     let (mut a, mut b) = (App::login(&s, &key, 1), App::login(&s, &key, 2));
-    let made = a.call("POST", "/api/ciphers", cipher("2.one|x|y")).ok().json();
+    let made = a.call("POST", "/api/ciphers", cipher("one")).ok().json();
     let path = format!("/api/ciphers/{}", made["id"].as_str().unwrap());
     let seen = b.sync()["ciphers"][0].clone();
     assert_eq!(seen, made);
@@ -420,13 +453,13 @@ fn items_change_only_from_their_latest_revision() {
         c["lastKnownRevisionDate"] = from["revisionDate"].clone();
         c
     };
-    let after = a.call("PUT", &path, edit("2.two|x|y", &made)).ok().json();
-    let late = b.call("PUT", &path, edit("2.three|x|y", &seen));
+    let after = a.call("PUT", &path, edit("two", &made)).ok().json();
+    let late = b.call("PUT", &path, edit("three", &seen));
     assert_eq!((late.status, late.message().contains("changed since you opened it")), (400, true));
-    assert_eq!(b.get(&path)["name"], "2.two|x|y");
+    assert_eq!(envelope(&b.get(&path)), "two");
     assert!(after["revisionDate"].as_str() > made["revisionDate"].as_str());
     assert_eq!(after["creationDate"], made["creationDate"]);
-    assert_eq!(b.call("PUT", &path, cipher("2.blind|x|y")).status, 400, "does not say what it edits");
+    assert_eq!(b.call("PUT", &path, cipher("blind")).status, 400, "does not say what it edits");
 }
 
 /// Extension 2026.11.2 sends revision back without fraction. Good edit passes, stale one does not, however fast edits come.
@@ -435,33 +468,36 @@ fn a_revision_cut_to_seconds_still_names_one_version() {
     let s = Server::start();
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
-    let mut seen = app.call("POST", "/api/ciphers", cipher("2.0|x|y")).ok().json();
+    let mut seen = app.call("POST", "/api/ciphers", cipher("0")).ok().json();
     let path = format!("/api/ciphers/{}", seen["id"].as_str().unwrap());
     for i in 1..5 {
-        let mut edit = cipher(&format!("2.{i}|x|y"));
+        let mut edit = cipher(&i.to_string());
         edit["lastKnownRevisionDate"] = json!(format!("{}Z", &seen["revisionDate"].as_str().unwrap()[..19]));
         let next = app.call("PUT", &path, edit.clone()).ok().json();
-        edit["name"] = json!("2.late|x|y");
+        edit["data"] = blob("late");
         assert_eq!(app.call("PUT", &path, edit).status, 400, "stale within the same second");
         seen = next;
     }
 }
 
 #[test]
-fn items_of_unknown_kinds_come_back_whole() {
+fn an_item_comes_back_as_it_was_sent() {
     let s = Server::start();
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
-    let mut c = cipher("2.n|a|m");
-    c.as_object_mut().unwrap().remove("login");
+    let mut c = cipher("a");
     c["type"] = json!(99);
-    c["hologram"] = json!({"beam": "2.x|y|z", "n": [1.50, null]});
+    c["newInAFutureRelease"] = json!({"n": [1.50, null]});
     let made = app.call("POST", "/api/ciphers", c.clone()).ok().json();
-    assert_eq!((&made["type"], &made["hologram"]), (&c["type"], &c["hologram"]));
-    assert!(made["login"].is_null() && made.as_object().unwrap().contains_key("login"));
+    for member in ["type", "reprompt", "key", "data", "newInAFutureRelease"] {
+        assert_eq!(made[member], c[member]);
+    }
+    assert_eq!(made.get("notes"), None, "null is not kept");
 
     c["organizationId"] = json!("5f0c0c0c-0000-4000-8000-000000000000");
     assert_eq!(app.call("POST", "/api/ciphers", c).status, 400);
+    // iPhone's sync would fail over it
+    assert_eq!(app.call("POST", "/api/ciphers", json!({"data": blob("a")})).status, 400);
 }
 
 #[test]
@@ -470,12 +506,12 @@ fn folders_trash_and_bulk() {
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
     let folder = app.call("POST", "/api/folders", json!({"name": "2.f|o|l"})).ok().json();
-    let mut c = cipher("2.a|a|a");
+    let mut c = cipher("a");
     c["folderId"] = folder["id"].clone();
     c["favorite"] = json!(true);
     let one = app.call("POST", "/api/ciphers", c).ok().json();
     let two = app
-        .call("POST", "/api/ciphers/create", json!({"Cipher": cipher("2.b|b|b"), "CollectionIds": []}))
+        .call("POST", "/api/ciphers/create", json!({"Cipher": cipher("b"), "CollectionIds": []}))
         .ok()
         .json();
     assert_eq!(
@@ -517,7 +553,7 @@ fn many_items_change_though_another_device_deleted_one() {
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
     let mut item = |name: &str| app.call("POST", "/api/ciphers", cipher(name)).ok().json()["id"].clone();
-    let [one, gone, two] = ["2.a|a|a", "2.b|b|b", "2.c|c|c"].map(&mut item);
+    let [one, gone, two] = ["a", "b", "c"].map(&mut item);
     let path = |id: &Value| format!("/api/ciphers/{}", id.as_str().unwrap());
     app.call("DELETE", &path(&gone), Value::Null).ok();
     let mut socket = listen(&s, &app);
@@ -555,14 +591,14 @@ fn a_request_that_comes_twice_is_done_once() {
         assert_eq!(of(&first), of(&again), "{verb} {path}");
         first
     };
-    let made = twice(&mut s, "POST", "/api/ciphers", cipher("2.a|x|y"));
+    let made = twice(&mut s, "POST", "/api/ciphers", cipher("a"));
     let path = format!("/api/ciphers/{}", made["id"].as_str().unwrap());
-    let mut edit = cipher("2.b|x|y");
+    let mut edit = cipher("b");
     edit["lastKnownRevisionDate"] = made["revisionDate"].clone();
     let edited = twice(&mut s, "PUT", &path, edit.clone());
     let folder = twice(&mut s, "POST", "/api/folders", json!({"name": "2.f|x|y"}));
     // same words twice in one import are two items
-    let import = json!({"ciphers": [cipher("2.c|x|y"), cipher("2.c|x|y")], "folders": [{"name": "2.g|x|y"}], "folderRelationships": []});
+    let import = json!({"ciphers": [cipher("c"), cipher("c")], "folders": [{"name": "2.g|x|y"}], "folderRelationships": []});
     twice(&mut s, "POST", "/api/ciphers/import", import);
     let about = json!({"key": "2.k|x|y", "fileName": "2.n|x|y", "fileSize": 5});
     let announced = twice(&mut s, "POST", &format!("{path}/attachment/v2"), about);
@@ -571,10 +607,10 @@ fn a_request_that_comes_twice_is_done_once() {
     let count = |of: &str| sync[of].as_array().unwrap().len();
     assert_eq!((count("ciphers"), count("folders")), (3, 2));
     let now = sync["ciphers"].as_array().unwrap().iter().find(|c| c["id"] == made["id"]).unwrap();
-    assert_eq!((&now["name"], now["attachments"].as_array().unwrap().len()), (&edited["name"], 1));
+    assert_eq!((&now["data"], now["attachments"].as_array().unwrap().len()), (&edited["data"], 1));
 
     // too late: another device went on from there
-    let mut next = cipher("2.d|x|y");
+    let mut next = cipher("d");
     next["lastKnownRevisionDate"] = now["revisionDate"].clone();
     other.call("PUT", &path, next).ok();
     assert_eq!(app.call("PUT", &path, edit).status, 400);
@@ -594,20 +630,20 @@ fn an_app_with_an_old_copy_is_told_to_fetch_the_item() {
     let s = Server::start();
     let key = join(&s, "a@example.org");
     let (mut app, other) = (App::login(&s, &key, 1), App::login(&s, &key, 2));
-    let made = app.call("POST", "/api/ciphers", cipher("2.a|x|y")).ok().json();
+    let made = app.call("POST", "/api/ciphers", cipher("a")).ok().json();
     let path = format!("/api/ciphers/{}", made["id"].as_str().unwrap());
     let edit = |name: &str| {
         let mut edit = cipher(name);
         edit["lastKnownRevisionDate"] = made["revisionDate"].clone();
         edit
     };
-    app.call("PUT", &path, edit("2.b|x|y")).ok();
+    app.call("PUT", &path, edit("b")).ok();
     let mut sockets = [&app, &other].map(|app| listen(&s, app));
     for socket in &mut sockets {
         assert_eq!(socket.hears(), HELLO);
         socket.heard();
     }
-    assert_eq!(app.call("PUT", &path, edit("2.c|x|y")).status, 400);
+    assert_eq!(app.call("PUT", &path, edit("c")).status, 400);
     let [mine, others] = sockets.map(|mut socket| socket.heard());
     let [news] = &mine[..] else { panic!("{mine:?}") };
     let says = |text: &str| news.windows(text.len()).any(|w| w == text.as_bytes());
@@ -629,8 +665,8 @@ fn text_is_kept_however_an_app_escapes_it() {
     };
     let folder = call("/api/folders", json!({"name": "2.a/b|c/d|e/f"}).to_string());
     assert_eq!(folder["name"], "2.a/b|c/d|e/f");
-    let item = call("/api/ciphers", cipher("2.g/h|i|j").to_string());
-    assert_eq!(item["name"], "2.g/h|i|j");
+    let item = call("/api/ciphers", cipher("g/h").to_string());
+    assert_eq!(item["data"], blob("g/h"));
     let about = json!({"key": "2.k/l|m|n", "fileName": "2.o/p|q|r", "fileSize": 5}).to_string();
     let told = call(&format!("/api/ciphers/{}/attachment/v2", item["id"].as_str().unwrap()), about);
     let file = &told["cipherResponse"]["attachments"][0];
@@ -722,7 +758,7 @@ fn import_links_items_to_folders() {
     let s = Server::start();
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
-    let ciphers: Vec<_> = (0..300).map(|i| cipher(&format!("2.{i}|x|y"))).collect();
+    let ciphers: Vec<_> = (0..300).map(|i| cipher(&i.to_string())).collect();
     app.call("POST", "/api/ciphers/import", json!({
         "ciphers": ciphers, "folders": [{"name": "2.f|o|l"}], "folderRelationships": [{"key": 7, "value": 0}],
     }))
@@ -731,8 +767,8 @@ fn import_links_items_to_folders() {
     let all = sync["ciphers"].as_array().unwrap();
     assert_eq!(all.len(), 300);
     let inside: Vec<_> =
-        all.iter().filter(|c| c["folderId"] == sync["folders"][0]["id"]).map(|c| &c["name"]).collect();
-    assert_eq!(inside, ["2.7|x|y"]);
+        all.iter().filter(|c| c["folderId"] == sync["folders"][0]["id"]).map(envelope).collect();
+    assert_eq!(inside, ["7"]);
 }
 
 #[test]
@@ -740,9 +776,9 @@ fn accounts_cannot_reach_each_other() {
     let mut s = Server::start();
     let (ka, kb) = (join(&s, "a@example.org"), join(&s, "b@example.org"));
     let (mut a, mut b) = (App::login(&s, &ka, 1), App::login(&s, &kb, 1));
-    let made = a.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json();
+    let made = a.call("POST", "/api/ciphers", cipher("a")).ok().json();
     let path = format!("/api/ciphers/{}", made["id"].as_str().unwrap());
-    let mut edit = cipher("2.stolen|x|y");
+    let mut edit = cipher("stolen");
     edit["lastKnownRevisionDate"] = made["revisionDate"].clone();
     assert_eq!(b.call("GET", &path, Value::Null).status, 404);
     assert_eq!(b.call("PUT", &path, edit).status, 404);
@@ -756,7 +792,7 @@ fn accounts_cannot_reach_each_other() {
     for socket in &mut sockets {
         assert_eq!(socket.hears(), HELLO);
     }
-    a.call("POST", "/api/ciphers", cipher("2.d|e|f")).ok();
+    a.call("POST", "/api/ciphers", cipher("d")).ok();
     assert_eq!(sockets.map(|mut socket| socket.heard().len()), [1, 0]);
 }
 
@@ -925,7 +961,7 @@ fn a_large_vault_reaches_a_slow_reader() {
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
     let big = "x".repeat(4000);
-    let ciphers: Vec<_> = (0..3000).map(|i| cipher(&format!("2.{i}|{big}|y"))).collect();
+    let ciphers: Vec<_> = (0..3000).map(|i| cipher(&format!("{i} {big}"))).collect();
     app.call(
         "POST",
         "/api/ciphers/import",
@@ -993,7 +1029,7 @@ fn a_device_signed_out_is_told_and_only_that_one() {
     // in turn that signs it out, server also closes sockets of devices signed out: news first
     s.jump(20);
     a.call("DELETE", &format!("/api/devices/{}", b.device), Value::Null).ok();
-    a.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok();
+    a.call("POST", "/api/ciphers", cipher("a")).ok();
     assert_eq!((to_b.hears(), to_c.hears()), (HELLO.to_vec(), HELLO.to_vec()));
     // server hangs up after it told first one
     let topics = |all: Vec<Vec<u8>>| all.iter().map(|frame| topic(frame)).collect::<Vec<_>>();
@@ -1005,7 +1041,7 @@ fn a_change_is_pushed_with_its_revision() {
     let s = Server::start();
     let key = join(&s, "a@example.org");
     let (mut a, mut b) = (App::login(&s, &key, 1), App::login(&s, &key, 2));
-    let made = a.call("POST", "/api/ciphers", cipher("2.a|b|c")).ok().json();
+    let made = a.call("POST", "/api/ciphers", cipher("a")).ok().json();
     let id = made["id"].as_str().unwrap().to_owned();
 
     // device signs in: handshake waits until vault is open

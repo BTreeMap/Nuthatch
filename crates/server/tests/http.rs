@@ -106,7 +106,7 @@ fn a_sender_may_ask_before_it_sends_a_body() {
         let body = cipher(&"n".repeat(size)).to_string();
         assert_eq!(ask(&mut app, "/api/ciphers", "application/json", body.len()).status, 100);
         app.http.stream.write_all(body.as_bytes()).unwrap();
-        assert_eq!(app.http.read().unwrap().ok().json()["name"], "n".repeat(size));
+        assert_eq!(app.http.read().unwrap().ok().json()["data"], blob(&"n".repeat(size)));
     }
 
     let item = app.sync()["ciphers"][0]["id"].as_str().unwrap().to_owned();

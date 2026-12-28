@@ -544,76 +544,52 @@ heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"000
 200
 {"continuationToken":null,"data":[{"id":"id-2","object":"folder"}],"object":"list"}
 
-> browser POST /api/ciphers {"type": 1, "encryptedFor": "x", "folderId": "id-2", "name": "2.a|b|c", "favorite": true, "reprompt": 1, "login": {"username": "2.u|v|w"}, "newInAFutureRelease": [1]}
+> browser POST /api/ciphers {"type": 1, "encryptedFor": "x", "folderId": "id-2", "name": null, "favorite": true, "reprompt": 1, "key": "2.k|e|y", "data": "{\"format_version\":1}", "newInAFutureRelease": [1]}
 200
 {
   "archivedDate": null
   "attachments": null
-  "bankAccount": null
-  "card": null
   "collectionIds": []
   "creationDate": "a date"
-  "data": null
+  "data": "{\"format_version\":1}"
   "deletedDate": null
-  "driversLicense": null
   "edit": true
   "favorite": true
-  "fields": null
   "folderId": "id-2"
   "id": "id-3"
-  "identity": null
-  "key": null
-  "login": {"username":"2.u|v|w"}
-  "name": "2.a|b|c"
+  "key": "2.k|e|y"
   "newInAFutureRelease": [1]
-  "notes": null
   "object": "cipherDetails"
   "organizationId": null
   "organizationUseTotp": true
-  "passport": null
-  "passwordHistory": null
   "permissions": {"delete":true,"restore":true}
   "reprompt": 1
   "revisionDate": "a date"
-  "secureNote": null
-  "sshKey": null
   "type": 1
   "viewPassword": true
 }
 heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","Id":"id-3","RevisionDate":"a date","UserId":"id-1"},"Type":1,"UserId":"id-1"}]]
 
-> phone POST /api/ciphers/create {"cipher": {"type": 2, "name": "2.s|e|c", "secureNote": {"type": 0}}, "collectionIds": []}
+> phone POST /api/ciphers/create {"cipher": {"type": 2, "reprompt": 0, "key": "2.k|e|y", "data": "{\"format_version\":1}"}, "collectionIds": []}
 200
 {
   "archivedDate": null
   "attachments": null
-  "bankAccount": null
-  "card": null
   "collectionIds": []
   "creationDate": "a date"
-  "data": null
+  "data": "{\"format_version\":1}"
   "deletedDate": null
-  "driversLicense": null
   "edit": true
   "favorite": false
-  "fields": null
   "folderId": null
   "id": "id-4"
-  "identity": null
-  "key": null
-  "login": null
-  "name": "2.s|e|c"
-  "notes": null
+  "key": "2.k|e|y"
   "object": "cipherDetails"
   "organizationId": null
   "organizationUseTotp": true
-  "passport": null
-  "passwordHistory": null
   "permissions": {"delete":true,"restore":true}
   "reprompt": 0
   "revisionDate": "a date"
-  "secureNote": {"type":0}
-  "sshKey": null
   "type": 2
   "viewPassword": true
 }
@@ -623,7 +599,7 @@ heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"000
 200
 {"id":"id-3","object":"cipherDetails"}
 
-> browser PUT /api/ciphers/id-3 {"type": 1, "name": "2.late|b|c"}
+> browser PUT /api/ciphers/id-3 {"type": 1, "data": "{\"format_version\":1}"}
 400
 refused: This item has changed since you opened it. Sync and try again.
 
@@ -696,7 +672,7 @@ heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"000
 }
 heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","UserId":"id-1"},"Type":5,"UserId":"id-1"}]]
 
-> browser POST /api/ciphers/import {"ciphers": [{"type": 1, "name": "2.i|m|p"}], "folders": [{"name": "2.n|e|w"}], "folderRelationships": [{"key": 0, "value": 0}]}
+> browser POST /api/ciphers/import {"ciphers": [{"type": 1, "reprompt": 0, "key": "2.k|e|y", "data": "{\"format_version\":1}"}], "folders": [{"name": "2.n|e|w"}], "folderRelationships": [{"key": 0, "value": 0}]}
 200
 heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"00000000-0000-4000-8000-000000000001","Payload":{"Date":"a date","UserId":"id-1"},"Type":5,"UserId":"id-1"}]]
 
@@ -710,33 +686,21 @@ heard by browser, desktop, phone: [1,{},null,"ReceiveMessage",[{"ContextId":"000
     {
       "archivedDate": null
       "attachments": null
-      "bankAccount": null
-      "card": null
       "collectionIds": []
       "creationDate": "a date"
-      "data": null
+      "data": "{\"format_version\":1}"
       "deletedDate": null
-      "driversLicense": null
       "edit": true
       "favorite": false
-      "fields": null
       "folderId": "id-5"
       "id": "id-6"
-      "identity": null
-      "key": null
-      "login": null
-      "name": "2.i|m|p"
-      "notes": null
+      "key": "2.k|e|y"
       "object": "cipherDetails"
       "organizationId": null
       "organizationUseTotp": true
-      "passport": null
-      "passwordHistory": null
       "permissions": {"delete":true,"restore":true}
       "reprompt": 0
       "revisionDate": "a date"
-      "secureNote": null
-      "sshKey": null
       "type": 1
       "viewPassword": true
     }

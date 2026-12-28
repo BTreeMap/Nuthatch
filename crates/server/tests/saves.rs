@@ -14,7 +14,7 @@ const STALE: &str = "was not saved: its data is not as this server left it";
 fn names(app: &mut App) -> HashMap<String, usize> {
     let mut all = HashMap::new();
     for c in app.sync()["ciphers"].as_array().unwrap() {
-        *all.entry(c["name"].as_str().unwrap().to_owned()).or_default() += 1;
+        *all.entry(envelope(c)).or_default() += 1;
     }
     all
 }
@@ -48,7 +48,7 @@ fn answers_are_true(says: &[&'static str], trouble: impl Fn(&Server, &dyn Fn() -
                     if over.load(Ordering::Relaxed) {
                         break;
                     }
-                    let name = format!("2.{n} {i}|x|y");
+                    let name = format!("{n} {i}");
                     let answer = app.call("POST", "/api/ciphers", cipher(&name));
                     match answer.status {
                         200 => saved.lock().unwrap().push((n % 2, name)),
@@ -137,7 +137,7 @@ fn a_save_of_unknown_outcome_is_looked_up() {
     assert_eq!(socket.hears(), b"{}\x1e");
     for round in 0..5 {
         for when in [Cut::Before, Cut::After] {
-            let name = format!("2.{round} {}|x|y", when as u8);
+            let name = format!("{round} {}", when as u8);
             relay.cut(when);
             let answer = app.call("POST", "/api/ciphers", cipher(&name));
             if when == Cut::Before {
@@ -151,7 +151,7 @@ fn a_save_of_unknown_outcome_is_looked_up() {
                 assert_eq!(names(&mut app).get(&name), Some(&1));
             }
             other.call("POST", "/api/ciphers", cipher(&name)).ok();
-            app.call("POST", "/api/ciphers", cipher(&format!("2.{round} then {}|x|y", when as u8))).ok();
+            app.call("POST", "/api/ciphers", cipher(&format!("{round} then {}", when as u8))).ok();
         }
     }
     let before = names(&mut app);
@@ -169,19 +169,19 @@ fn a_refused_save_undoes_itself_and_shuts_nobody_out() {
     let mut s = Server::start().may_say(&["the disk is full"]);
     let keys = ["a@example.org", "b@example.org"].map(|email| join(&s, email));
     let [mut a, mut b] = [0, 1].map(|n| App::login(&s, &keys[n], 1));
-    let made = a.call("POST", "/api/ciphers", cipher("2.one|x|y")).ok().json();
+    let made = a.call("POST", "/api/ciphers", cipher("one")).ok().json();
     let path = format!("/api/ciphers/{}", made["id"].as_str().unwrap());
     let before = a.sync();
     refuse(&s, before["profile"]["id"].as_str().unwrap());
-    let mut edit = cipher("2.two|x|y");
+    let mut edit = cipher("two");
     edit["lastKnownRevisionDate"] = made["revisionDate"].clone();
     for (method, path, body) in
-        [("PUT", &*path, edit), ("POST", "/api/ciphers", cipher("2.new|x|y")), ("DELETE", &path, Value::Null)]
+        [("PUT", &*path, edit), ("POST", "/api/ciphers", cipher("new")), ("DELETE", &path, Value::Null)]
     {
         let refused = a.call(method, path, body);
         assert_eq!((refused.status, refused.message().contains("could not save")), (503, true));
         assert_eq!(a.sync(), before, "{method} {path}");
-        b.call("POST", "/api/ciphers", cipher("2.b|x|y")).ok();
+        b.call("POST", "/api/ciphers", cipher("b")).ok();
     }
     // sign-in that is not saved is none
     let options = b.http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json();
@@ -194,8 +194,8 @@ fn a_refused_save_undoes_itself_and_shuts_nobody_out() {
     s.sql("DROP TRIGGER refuse ON nuthatch_log");
     // nor is challenge used up
     b.http.call("POST", "/identity/connect/token", &[], &body).ok();
-    a.call("POST", "/api/ciphers", cipher("2.new|x|y")).ok();
-    assert_eq!(names(&mut b).get("2.b|x|y"), Some(&3));
+    a.call("POST", "/api/ciphers", cipher("new")).ok();
+    assert_eq!(names(&mut b).get("b"), Some(&3));
 }
 
 /// It is undone, so nobody may hear of it: app would delete its vault for nothing.
@@ -263,7 +263,7 @@ fn an_old_copy_saves_nothing() {
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
     for i in 0..3 {
-        app.call("POST", "/api/ciphers", cipher(&format!("2.{i}|x|y"))).ok();
+        app.call("POST", "/api/ciphers", cipher(&i.to_string())).ok();
     }
     let whose = owner(&mut app);
     // as if another server wrote and folded meanwhile: next version is free again
@@ -277,7 +277,7 @@ fn an_old_copy_saves_nothing() {
     ] {
         s.sql(&change);
         let rows = s.sql("SELECT version, body FROM nuthatch_log ORDER BY version");
-        let refused = app.call("POST", "/api/ciphers", cipher("2.late|x|y"));
+        let refused = app.call("POST", "/api/ciphers", cipher("late"));
         assert_eq!(refused.status, 503, "{change}");
         assert_eq!(s.sql("SELECT version, body FROM nuthatch_log ORDER BY version"), rows, "{change}");
         s.sql("DELETE FROM nuthatch_log");
@@ -288,12 +288,12 @@ fn an_old_copy_saves_nothing() {
     }
     // as after restore: it goes on from old rows
     let old = s.sql("SELECT FROM nuthatch_log").len();
-    app.call("POST", "/api/ciphers", cipher("2.undone|x|y")).ok();
-    app.call("POST", "/api/ciphers", cipher("2.undone too|x|y")).ok();
+    app.call("POST", "/api/ciphers", cipher("undone")).ok();
+    app.call("POST", "/api/ciphers", cipher("undone too")).ok();
     s.sql(&format!("DELETE FROM nuthatch_log WHERE version > {old}"));
-    assert_eq!(app.call("POST", "/api/ciphers", cipher("2.late|x|y")).status, 503);
+    assert_eq!(app.call("POST", "/api/ciphers", cipher("late")).status, 503);
     assert_eq!(names(&mut app).len(), 3);
-    app.call("POST", "/api/ciphers", cipher("2.next|x|y")).ok();
+    app.call("POST", "/api/ciphers", cipher("next")).ok();
     assert_eq!(names(&mut app).len(), 4);
 
     let mut other = Server::new();
@@ -304,7 +304,7 @@ fn an_old_copy_saves_nothing() {
     app.reconnect(&other);
     let big = "x".repeat(300_000);
     for i in 0..5 {
-        app.call("POST", "/api/ciphers", cipher(&format!("2.theirs {i}|{big}|y"))).ok();
+        app.call("POST", "/api/ciphers", cipher(&format!("theirs {i} {big}"))).ok();
     }
     let theirs = app.sync();
     let version = |s: &Server, which: &str| {
@@ -317,9 +317,9 @@ fn an_old_copy_saves_nothing() {
     s.sql("DELETE FROM nuthatch_address");
     copy(&mut database(&other.database), &s, "");
     app.reconnect(&s);
-    assert_eq!(app.call("POST", "/api/ciphers", cipher("2.late|x|y")).status, 503);
+    assert_eq!(app.call("POST", "/api/ciphers", cipher("late")).status, 503);
     assert_eq!(app.sync(), theirs);
-    app.call("POST", "/api/ciphers", cipher("2.next|x|y")).ok();
+    app.call("POST", "/api/ciphers", cipher("next")).ok();
     // six of its own, "next" twice among them, five of other's
     assert_eq!(names(&mut app).values().sum::<usize>(), 10);
 }
@@ -340,7 +340,7 @@ fn one_accounts_refused_save_is_nobody_elses() {
                 scope.spawn(move || {
                     let mut saved = 0;
                     while !over.load(Ordering::Relaxed) {
-                        b.call("POST", "/api/ciphers", cipher("2.b|x|y")).ok();
+                        b.call("POST", "/api/ciphers", cipher("b")).ok();
                         saved += 1;
                     }
                     saved
@@ -348,19 +348,19 @@ fn one_accounts_refused_save_is_nobody_elses() {
             })
             .collect();
         for _ in 0..30 {
-            a.call("POST", "/api/ciphers", cipher("2.gone|x|y")).ok();
+            a.call("POST", "/api/ciphers", cipher("gone")).ok();
             s.sql(&format!(
                 "DELETE FROM nuthatch_log l WHERE owner = '{whose}' \
                  AND version = (SELECT max(version) FROM nuthatch_log WHERE owner = l.owner)"
             ));
-            assert_eq!(a.call("POST", "/api/ciphers", cipher("2.late|x|y")).status, 503);
+            assert_eq!(a.call("POST", "/api/ciphers", cipher("late")).status, 503);
             assert_eq!(names(&mut a).len(), 0);
         }
         drop(end);
         others.into_iter().map(|t| t.join().unwrap()).sum::<usize>()
     });
     let mut b = App::login(&s, &keys[1], 1);
-    assert_eq!(names(&mut b)["2.b|x|y"], total);
+    assert_eq!(names(&mut b)["b"], total);
 }
 
 #[test]
@@ -371,7 +371,7 @@ fn requests_wait_for_the_database_and_not_for_ever() {
     s.boot();
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
-    app.call("POST", "/api/ciphers", cipher("2.one|x|y")).ok();
+    app.call("POST", "/api/ciphers", cipher("one")).ok();
     let before = app.sync();
     // server's lock is taken when it comes back
     let lock = i64::from_be_bytes(*b"nuthatch");
@@ -387,7 +387,7 @@ fn requests_wait_for_the_database_and_not_for_ever() {
     s.says("is lost, and requests wait for it");
     let mut second = App::from(Http::new(s.port), app.login.clone(), 1);
     second.send("GET", "/api/sync", "");
-    app.send("POST", "/api/ciphers", &cipher("2.two|x|y").to_string());
+    app.send("POST", "/api/ciphers", &cipher("two").to_string());
     // it has read them
     s.pass(0);
     s.pass(2);
@@ -414,8 +414,7 @@ fn an_upload_ends_with_the_connection_and_can_be_repeated() {
     let s = Server::start().may_say(&LOST);
     let key = join(&s, "a@example.org");
     let mut app = App::login(&s, &key, 1);
-    let item =
-        app.call("POST", "/api/ciphers", cipher("2.a|x|y")).ok().json()["id"].as_str().unwrap().to_owned();
+    let item = app.call("POST", "/api/ciphers", cipher("a")).ok().json()["id"].as_str().unwrap().to_owned();
     let about = json!({"key": null, "fileName": "2.f|n|m", "fileSize": 700_000});
     let told = app.call("POST", &format!("/api/ciphers/{item}/attachment/v2"), about).ok().json();
     let path = format!("/api/ciphers/{item}/attachment/{}", told["attachmentId"].as_str().unwrap());
@@ -451,7 +450,7 @@ fn an_answer_that_waits_too_long_says_that_it_does_not_know() {
     let mut slow = database(&s.database);
     slow.run("BEGIN").unwrap();
     slow.run("LOCK TABLE nuthatch_log IN EXCLUSIVE MODE").unwrap();
-    a.send("POST", "/api/ciphers", &cipher("2.slow|x|y").to_string());
+    a.send("POST", "/api/ciphers", &cipher("slow").to_string());
     s.pass(0);
     s.pass(2);
     assert!(a.http.waits());
@@ -461,7 +460,7 @@ fn an_answer_that_waits_too_long_says_that_it_does_not_know() {
     assert_eq!((answer.status, answer.message().contains("may not have been saved")), (503, true));
     assert_eq!(b.sync(), before);
     slow.run("COMMIT").unwrap();
-    assert_eq!(names(&mut a).get("2.slow|x|y"), Some(&1));
+    assert_eq!(names(&mut a).get("slow"), Some(&1));
 }
 
 #[test]
@@ -517,7 +516,7 @@ fn a_made_up_account_is_looked_for_and_forgotten() {
         eventually(|| lookups.load(Ordering::Relaxed) > 100);
         let before = lookups.load(Ordering::Relaxed);
         for i in 0..200 {
-            app.call("POST", "/api/ciphers", cipher(&format!("2.{i}|x|y"))).ok();
+            app.call("POST", "/api/ciphers", cipher(&i.to_string())).ok();
         }
         assert!(lookups.load(Ordering::Relaxed) > before + 100, "the flood was over too soon");
     });
