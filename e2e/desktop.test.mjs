@@ -1,4 +1,5 @@
-// Desktop app: approved on account page, in step with extension, signed out from afar, and not by loss of data.
+// Desktop app: approved on account page, opens the saved vault, in step with extension, signed out from afar, and not by
+// loss of data.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { test } from "node:test";
@@ -6,8 +7,7 @@ import { ORIGIN, fillImport, path } from "./world.mjs";
 
 test("the desktop app", (t) => path(t, async (w) => {
   const joe = await w.browser();
-  await joe.provider();
-  await joe.join(w.invite("joe@example.org"));
+  const names = (await w.saved(joe)).items.map(({ name }) => name);
   await joe.chooseServer();
   await joe.signIn();
   // page stays open in first tab, which holds passkey
@@ -37,6 +37,7 @@ test("the desktop app", (t) => path(t, async (w) => {
   await signIn();
   await desk.getByText("Generator", { exact: true }).waitFor();
   assert.equal(await desk.getByText("Send", { exact: true }).count(), 0, "Send is not offered");
+  for (const name of names) await desk.getByText(name, { exact: true }).first().waitFor();
 
   await press(/^(New|Add)$/);
   await desk.locator(".cdk-overlay-container").getByText("Login", { exact: true }).click();
@@ -57,15 +58,16 @@ test("the desktop app", (t) => path(t, async (w) => {
   await press("Import");
   await fillImport(desk, JSON.stringify({ encrypted: false, folders: [], items: [{ type: 1, name: "Old mail", login: { username: "joe" } }] }));
   await press(/^Ok$/i);
-  await popup.lists(["Bank", "Bank - Clone", "Old mail"]);
-  await popup.add("Note", "Wifi");
+  await popup.lists([...names, "Bank", "Bank - Clone", "Old mail"].sort());
+  // near top: app draws only rows in sight
+  await popup.add("Note", "Door code");
   await popup.save("Item added");
-  await desk.getByText("Wifi", { exact: true }).first().waitFor();
+  await desk.getByText("Door code", { exact: true }).first().waitFor();
 
   // file shows once it is whole
   writeFileSync(w.file("plan.txt"), "a plan");
-  await popup.attach("Wifi", w.file("plan.txt"));
-  await desk.getByText("Wifi", { exact: true }).first().click();
+  await popup.attach("Door code", w.file("plan.txt"));
+  await desk.getByText("Door code", { exact: true }).first().click();
   await desk.evaluate(() => {
     const make = URL.createObjectURL;
     URL.createObjectURL = (file) => make.call(URL, (window.given = file));
@@ -79,7 +81,7 @@ test("the desktop app", (t) => path(t, async (w) => {
   await gone;
   desk = await app();
   await signIn();
-  await desk.getByText("Wifi", { exact: true }).first().waitFor();
+  await desk.getByText("Door code", { exact: true }).first().waitFor();
 
   // nobody signed it out, server only lost its data: vault stays
   await joe.page.goto("about:blank");
@@ -91,5 +93,5 @@ test("the desktop app", (t) => path(t, async (w) => {
   await joe.hears("503 POST /api/folders", () => desk.getByRole("button", { name: "Save", exact: true }).last().click());
   w.expect("503");
   await press("Cancel");
-  await desk.getByText("Wifi", { exact: true }).first().waitFor();
+  await desk.getByText("Door code", { exact: true }).first().waitFor();
 }));

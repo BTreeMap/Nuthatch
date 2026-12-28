@@ -73,11 +73,12 @@ async function start() {
   const url = (name) => process.env.DATABASE_URL.replace(/[^/]+$/, name);
   const sql = (text) => execFileSync("psql", [url("postgres"), "-qc", text]);
   const databases = [];
-  /** Empty, or copy of first one, which no server may use then. */
-  const database = (copy) => {
+  /** Empty, from file, or copy (`true`) of the one in use, which no server may use then. */
+  const database = (from) => {
     const name = `nuthatch_e2e_${process.pid}_${Date.now()}`;
-    sql(`CREATE DATABASE ${name}${copy ? ` TEMPLATE ${databases[0]}` : ""}`);
+    sql(`CREATE DATABASE ${name}${from === true ? ` TEMPLATE ${env.DATABASE_URL.split("/").at(-1)}` : ""}`);
     databases.push(name);
+    if (typeof from === "string") execFileSync("psql", [url(name), "-q", "-v", "ON_ERROR_STOP=1", "-f", from], { stdio: ["ignore", "ignore", "inherit"] });
     return url(name);
   };
   const env = {
@@ -258,6 +259,15 @@ async function start() {
 
   return {
     journal, refused, odd, icons, contexts, file, database, boot, kill, browser, desktop, android,
+    /** `joe` has the saved vault from now on. Returns its export. */
+    saved: async (joe) => {
+      const read = (name) => JSON.parse(readFileSync(join(SAVED, name)));
+      await joe.provider({ saved: read("passkey.json") });
+      await kill();
+      await boot({ DATABASE_URL: database(join(SAVED, "server.sql")) });
+      return read("export.json");
+    },
+    url: () => env.DATABASE_URL,
     lose: (begin) => (lost = begin),
     later: () => (later = true),
     invite: (email) => execFileSync(binary, ["invite", email], { env }).toString().trim(),
@@ -338,6 +348,9 @@ function leaks(q, r) {
   r.end(q.url === `/range/${hash.slice(0, 5)}` ? `${hash.slice(5)}:9` : `${"0".repeat(35)}:1`);
 }
 
+/** Vault with one item of every type, one file, as apps wrote it in December 2026. Made by `save.mjs`. */
+export const SAVED = "e2e/vaults/2026-12";
+
 /** Picture of one dot. */
 export const DOT = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 
@@ -371,8 +384,8 @@ class Browser {
     this.journal = journal;
   }
 
-  /** Ends with tab's debugging session: tabs that hold passkeys must stay open. */
-  async provider(options = {}) {
+  /** Empty, or with `saved` passkey. Ends with tab's debugging session: tabs that hold passkeys must stay open. */
+  async provider({ saved, ...options } = {}) {
     await this.cdp.send("WebAuthn.enable", { enableUI: false });
     const { authenticatorId } = await this.cdp.send("WebAuthn.addVirtualAuthenticator", {
       options: {
@@ -381,9 +394,19 @@ class Browser {
       },
     });
     const send = (name, more) => this.cdp.send(`WebAuthn.${name}`, { authenticatorId, ...more });
+    if (saved) {
+      await send("addCredential", { credential: saved.credential });
+      // it does not take secret behind PRF: page gets saved result instead
+      await this.page.addInitScript((prf) => {
+        const get = navigator.credentials.get.bind(navigator.credentials);
+        const first = Uint8Array.from(atob(prf), (c) => c.charCodeAt(0)).buffer;
+        navigator.credentials.get = async (ask) => Object.assign(await get(ask), { getClientExtensionResults: () => ({ prf: { results: { first } } }) });
+      }, saved.prf);
+    }
     return {
       present: (enabled) => send("setAutomaticPresenceSimulation", { enabled }),
       remove: () => send("removeVirtualAuthenticator"),
+      credentials: async () => (await send("getCredentials")).credentials,
     };
   }
 
@@ -553,6 +576,18 @@ class Browser {
     await this.answer(/Import/);
   }
 
+  /** Extension asks for code, account page in `page` shows it. */
+  async export(page) {
+    await this.open("/export");
+    await this.press("Export");
+    await this.reads("Code sent");
+    await page.signInToPage();
+    await this.dialog().locator("input").fill(await page.button(/Copy code \d{6}/).innerText());
+    const file = this.page.waitForEvent("download");
+    await this.answer("Continue");
+    return JSON.parse(readFileSync(await (await file).path()));
+  }
+
   /** From item's menu, on vault screen or other. */
   async choose(name, action, screen = "/tabs/vault") {
     await this.open(screen);
@@ -611,17 +646,18 @@ class Phone {
   /** Two hours pass on its clock: token is old. */
   later = () => this.shell(`settings put global auto_time 0; date @${Math.floor(Date.now() / 1000) + 7200}`);
 
-  /** Waits for it on screen that has come to rest. */
-  async see(what) {
+  /** Waits for all of them on screen that has come to rest. Returns first. */
+  async see(...all) {
     for (const end = Date.now() + 20_000; ; ) {
       const parts = [...(await this.adb("exec-out", "uiautomator dump /dev/tty")).matchAll(/<node [^>]+>/g)].map(([node]) => {
         const [text, id, says] = ["text", "resource-id", "content-desc"].map((name) => node.match(` ${name}="([^"]*)"`)[1]);
         const [x1, y1, x2, y2] = node.match(/ bounds="([^"]*)"/)[1].match(/\d+/g).map(Number);
         return { words: [id && `#${id}`, text, says].filter(Boolean), x: (x1 + x2) / 2, y: (y1 + y2) / 2 };
       }).filter(({ words }) => words.length);
-      const found = parts.find(({ words }) => words.some((word) => (what.test ? what.test(word) : what === word)));
-      if (found) return found;
-      assert.ok(Date.now() < end, `phone shows no ${what}, but ${parts.map(({ words }) => words.join(" ")).join(", ")}`);
+      const found = all.map((what) => parts.find(({ words }) => words.some((word) => (what.test ? what.test(word) : what === word))));
+      if (!found.includes(undefined)) return found[0];
+      const missing = all.filter((_, i) => !found[i]);
+      assert.ok(Date.now() < end, `phone shows no ${missing}, but ${parts.map(({ words }) => words.join(" ")).join(", ")}`);
     }
   }
 

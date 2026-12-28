@@ -178,6 +178,7 @@ Here:
 - Test never looks for free port by bind and close. Program that other thread starts holds copy of listener from fork to exec: connects succeed, then all reset. Server binds port 0 and prints it. Printed line = ready. Connect that succeeds = not proof.
 - `vault/item.ts` is total; `item.test.ts` checks it on 20,000 random shapes. e2e compares page's backup with app's own export, imports it, and opens one with a passkey alone after database is lost.
 - e2e's proxy reads every item in server's answers: one that is not a blob of version 1 fails its test (`isBlob`). Then an app writes something new: learn what, in its SDK, before changing anything here.
+- `e2e/vaults` = accounts as server and apps stored them, with passkey and app's own export. Page and every app open all of it. `e2e/save.mjs` makes newest one again until first real vault exists. After that none changes, ever: new format = new folder.
 - `src/vault/` can import nothing that writes: ESLint refuses.
 
 ## 7. Request does only needed work
@@ -301,7 +302,7 @@ e2e/apps.sh newest extension android && node --test e2e/android.mjs             
 | `frontend/src/lib/{accountKey,backup}.ts` | Nuthatch's own keys; form and password of a backup |
 | `frontend/src/ui`, `frontend/src/vault` | Account screens; vault, read-only |
 | `phones` | Programs around own code of phone apps. `pick.py` = which of its files, `system` = stand-ins |
-| `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser, phone |
+| `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser, phone; `vaults` = saved accounts |
 | `frontend/icon/mark.svg` | Icon source. `frontend/icon/icons.sh` makes `frontend/public` from it |
 
 ## CI and releases

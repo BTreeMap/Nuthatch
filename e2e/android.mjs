@@ -1,5 +1,5 @@
-// Android app: approved on account page, in step with extension, opened with a PIN while server is away, signed out from
-// afar, and not by loss of data.
+// Android app: approved on account page, opens the saved vault, in step with extension, opened with a PIN while server is
+// away, signed out from afar, and not by loss of data.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { test } from "node:test";
@@ -7,8 +7,7 @@ import { DOT, ORIGIN, path } from "./world.mjs";
 
 test("the Android app", (t) => path(t, async (w) => {
   const joe = await w.browser();
-  await joe.provider();
-  await joe.join(w.invite("joe@example.org"));
+  const names = (await w.saved(joe)).items.map(({ name }) => name);
   await joe.chooseServer();
   await joe.signIn();
   // page stays open in first tab, which holds passkey
@@ -34,7 +33,10 @@ test("the Android app", (t) => path(t, async (w) => {
   // it asks whether this account pays
   w.expect("404 GET /api/account/billing/vnext/subscription");
 
-  await phone.tap("#VaultTab", "#AddItemButton", "Login", "#AcceptAlertButton");
+  await phone.tap("#VaultTab", "#SearchButton");
+  await phone.type("#SearchFieldEntry", "My");
+  await phone.see(...names);
+  await phone.tap("#CloseButton", "#AddItemButton", "Login", "#AcceptAlertButton");
   await phone.type("#ItemNameEntry", "Bank");
   await phone.type("#LoginUsernameEntry", "joe");
   await phone.tap("#SaveButton");
@@ -44,7 +46,7 @@ test("the Android app", (t) => path(t, async (w) => {
   await joe.hears("200 PUT /api/ciphers/", () => phone.tap("#SaveButton"));
   await phone.tap("#HeaderBarOptionsButton", "Clone");
   await joe.hears("200 POST /api/ciphers", () => phone.tap("#SaveButton"));
-  await popup.lists(["Bank", "Bank - Clone"]);
+  await popup.lists([...names, "Bank", "Bank - Clone"].sort());
   writeFileSync(w.file("map.png"), DOT);
   await popup.add("Note", "Wifi");
   await popup.save("Item added");

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createDecipheriv, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
-import { LEAKED, path } from "./world.mjs";
+import { DOT, LEAKED, path } from "./world.mjs";
 
 /** Password-protected export: https://bitwarden.com/help/encrypted-export */
 function unlock(file, password) {
@@ -26,6 +26,23 @@ function held(value) {
   const members = Object.entries(value).filter(([name, each]) => !EXTRA.includes(name) && each !== null && each !== "" && !(Array.isArray(each) && each.length === 0));
   return Object.fromEntries(members.sort().map(([name, each]) => [name, held(each)]));
 }
+
+test("a vault of December 2026", (t) => path(t, async (w) => {
+  const joe = await w.browser();
+  const saved = held(await w.saved(joe));
+  await joe.chooseServer();
+  await joe.signIn();
+  const app = await joe.window();
+  // later apps may write more
+  assert.partialDeepStrictEqual(held(await app.export(joe)), saved);
+  const backup = await joe.backUp();
+  const password = await joe.button(/^Copy password/).getAttribute("title");
+  assert.partialDeepStrictEqual(held(unlock(readFileSync(backup), password)), saved);
+  await app.view("My passport");
+  const map = app.page.waitForEvent("download");
+  await app.press(/Download map.png/);
+  assert.ok(readFileSync(await (await map).path()).equals(DOT));
+}));
 
 test("a vault in daily use", (t) => path(t, async (w) => {
   const joe = await w.browser();
@@ -157,16 +174,8 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   await joe.press(/Download scan.pdf/);
   assert.ok(readFileSync(await (await saved).path()).equals(scan), "the file is not the one that was attached");
 
-  // app asks for code, account page shows it
   const app = await joe.window();
-  await app.open("/export");
-  await app.press("Export");
-  await app.reads("Code sent");
-  await joe.signInToPage();
-  await app.dialog().locator("input").fill(await joe.button(/Copy code \d{6}/).innerText());
-  const file = app.page.waitForEvent("download");
-  await app.answer("Continue");
-  const out = JSON.parse(readFileSync(await (await file).path()));
+  const out = await app.export(joe);
   assert.deepEqual(out.items.map((i) => i.name).sort(), ["Me", "Old mail", "Server key", "Shop", "Visa", "Wifi"]);
   const shop = out.items.find((i) => i.name === "Shop");
   assert.equal(shop.login.password, "a longer one, 9 words");
