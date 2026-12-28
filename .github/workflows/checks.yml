@@ -80,9 +80,11 @@ jobs:
         env:
           NUTHATCH_TEST_FORGETFUL: 1
 
+  # Oldest and newest release that we support of each app (scripts/app-tag.sh). A new one can turn these two jobs red.
+  #
   # Phone apps' own code, on small stand-ins for what iOS and Android give them.
   phones:
-    name: Phones (${{ matrix.system }})
+    name: Phones (${{ matrix.release }} ${{ matrix.system }} app)
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -91,8 +93,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        release: [oldest, newest]
+        system: [iPhone, Android]
         include:
-          - system: iOS
+          - system: iPhone
             folder: phones/ios
             program: .build/debug/phone
           - system: Android
@@ -113,7 +117,7 @@ jobs:
         run: npm ci && npm run build
         working-directory: frontend
       - name: Build phone
-        run: ${{ matrix.folder }}/build.sh
+        run: ${{ matrix.folder }}/build.sh ${{ matrix.release }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - name: Run phones against the server
@@ -129,26 +133,30 @@ jobs:
     cache-mode: read
     uses: BTreeMap/actions/.github/workflows/build-rust-container-image.yml@main
 
+  # The released apps themselves.
   e2e:
-    name: End-to-end tests (${{ matrix.apps }} apps)
+    name: End-to-end tests (${{ matrix.name }})
     needs: image
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
         include:
-          - apps: oldest
-            extension: 2026.10.1
-            extension_sha256: d7c2d924f0d21ccb36f57e39bdaf732732644e94db95d5dd967629d8b878b93a
-            desktop: 2026.10.1
-            desktop_sha256: 02cb6bc6a429d8d0da9fdf9d23739358165cf7b98a245783d6f641526f75b0a7
-          - apps: newest
-            extension: 2026.10.2
-            extension_sha256: 2ebc61246a2ea82a65c589b8484e26a5678253fa6474c26dc5b6a7a7fcacbda4
-            desktop: 2026.10.4
-            desktop_sha256: a45a34a20a9d5becbb1c710851717583ad578597d10fbd2bd57fe597f7625f41
+          - name: oldest apps
+            apps: oldest extension desktop
+            tests: "*.test.mjs"
+          - name: newest apps
+            apps: newest extension desktop
+            tests: "*.test.mjs"
+          - name: oldest Android app
+            apps: oldest extension android
+            tests: android.mjs
+          - name: newest Android app
+            apps: newest extension android
+            tests: android.mjs
     services:
       postgres: *postgres
     env:
@@ -160,42 +168,40 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: 26
-      - name: Install Chromium, the Bitwarden extension and the desktop app
+      - name: Start Android
+        if: matrix.tests == 'android.mjs'
         env:
-          EXTENSION: ${{ matrix.extension }}
-          DESKTOP: ${{ matrix.desktop }}
+          IMAGE: system-images;android-36;aosp_atd;x86_64
+        run: |
+          sudo chmod 666 /dev/kvm
+          export ANDROID_AVD_HOME="$RUNNER_TEMP" PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          sdkmanager emulator "$IMAGE" > /dev/null
+          avdmanager create avd --name phone --package "$IMAGE" --device pixel_5
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
+            > "$RUNNER_TEMP/android.log" 2>&1 &
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Install Chromium and the apps
         run: |
           npm ci --prefix e2e
           e2e/node_modules/.bin/playwright-core install chromium
-          cd "$RUNNER_TEMP"
-          releases=https://github.com/bitwarden/clients/releases/download
-          curl -fsSL -o extension.zip "$releases/browser-v$EXTENSION/dist-chrome-$EXTENSION.zip"
-          curl -fsSL -o desktop.deb "$releases/desktop-v$DESKTOP/Bitwarden-$DESKTOP-amd64.deb"
-          sha256sum -c <<EOF
-          ${{ matrix.extension_sha256 }}  extension.zip
-          ${{ matrix.desktop_sha256 }}  desktop.deb
-          EOF
-          unzip -q extension.zip -d extension
-          dpkg-deb --extract desktop.deb desktop
+          e2e/apps.sh ${{ matrix.apps }}
       - name: Download server
         uses: actions/download-artifact@v8
         with:
           name: container-image-amd64
       - name: Run the apps against the server
         env:
-          EXTENSION: ${{ runner.temp }}/extension
-          DESKTOP: ${{ runner.temp }}/desktop/opt/Bitwarden/bitwarden-app
           NUTHATCH: nuthatch-linux-amd64
         run: |
           chmod +x "$NUTHATCH" # artifact lost it
           CHROME=$(cd e2e && node -p 'require("playwright-core").chromium.executablePath()')
           export CHROME
-          node --test --test-concurrency=4 e2e/*.test.mjs
+          node --test --test-concurrency=4 e2e/${{ matrix.tests }}
       - name: Upload screenshots
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: screenshots-${{ matrix.apps }}
+          name: screenshots-${{ matrix.name }}
           path: e2e/failed
           if-no-files-found: ignore
 

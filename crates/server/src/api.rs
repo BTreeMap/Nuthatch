@@ -479,8 +479,8 @@ fn folders(app: &mut App, c: &Claims, r: &Request, rest: &[&str], re: &mut Reply
     json(re, |out| vault::show_folder(app, c, id, out))
 }
 
-/// Apps compare features against it.
-const VERSION: &str = "2026.10.1";
+/// Bitwarden server that this one behaves like: AGENTS.md, section 5.
+const VERSION: &str = "2026.11.4";
 
 fn config(app: &App, out: &mut Vec<u8>) {
     let o = &app.site.origin;

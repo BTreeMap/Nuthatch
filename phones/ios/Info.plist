@@ -4,6 +4,6 @@
     <key>CFBundleIdentifier</key>
     <string>com.8bit.bitwarden</string>
     <key>CFBundleShortVersionString</key>
-    <string>2026.12.0</string>
+    <string>VERSION</string>
 </dict>
 </plist>

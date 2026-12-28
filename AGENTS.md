@@ -2,7 +2,7 @@
 
 Nuthatch = self-hosted Bitwarden server. Passkey only, personal vaults only. Rust core verified in Verus. Goal: rules that guard vault proved on code that runs.
 
-State: server, page (account, read-only vault) work. Tests run official Chromium extension and Linux desktop app, and own code of both phone apps as far as it talks to server. Tried by hand: Android. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too, and leave account key and passkey's key in `wrapped` as they are). Not tried: iOS on a phone, Firefox, Safari, desktop on macOS and Windows.
+State: server, page (account, read-only vault) work. Tests run official Chromium extension, Linux desktop app and Android app, and own code of both phone apps as far as it talks to server. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too, and leave account key and passkey's key in `wrapped` as they are). Not tried: iOS on a phone, Firefox, Safari, desktop on macOS and Windows.
 
 ## How to use this file
 
@@ -122,9 +122,14 @@ Identity comes from token alone:
 
 Only run of real app is evidence:
 - Reading app source is not evidence: released build differs from source tree.
-- `e2e` = person's main paths in official extension and desktop app, behind TLS proxy. New path = new step there. Run before claiming app works. CI runs oldest supported version and newest on GitHub. Chrome store is ahead of GitHub: before release, run store build too (`EXTENSION`). Apps reach this machine only: Bitwarden's live flags change their screens. Flake may be server's: reproduce with 3 runs at once.
+- Every app is tested in two releases, on every change and every day (`scripts/app-tag.sh`). Newest = latest release. Oldest = oldest we support, last release of monthly version before. Never pin them: apps update unasked, and a pin goes on passing with apps nobody has.
+- Why these two: new monthly version comes every 3 to 5 weeks, stores have it within days. Bitwarden's own promise = apps and servers up to two monthly versions apart, both ways (contributing.bitwarden.com, "Version compatibility"). New app on old server is what breaks: Vaultwarden had to update for apps of 2026.7, 2026.8 and 2026.12.
+- Code only for older apps goes once oldest is past them.
+- `VERSION` in `api.rs` = Bitwarden server that we behave like. Its next monthly version is out (`scripts/app-tag.sh newest server "v*"`) = compare both tags in `src/Api`, `src/Identity`, `src/Notifications`, do here what personal vaults need, raise it. Tests do not show this: apps hardly look at version, and new rule of their server breaks nothing here.
+- Newest fails, oldest passes = Bitwarden's release did it, and people have it within days. Fix first, then own change.
+- `e2e` = person's main paths in official extension, desktop app and Android app (emulator), behind TLS proxy. New path = new step there. Run before claiming app works. Apps reach this machine only: Bitwarden's live flags change their screens. Flake may be server's: reproduce with 3 runs at once.
 - `phones/` = own code of both phone apps, unchanged, on small stand-ins for what iOS and Android give it. Runs without a phone, so test can lose any request and end app at any moment. Proves nothing about what is a stand-in there: screens, keychain, encryption, delivery of push.
-- Newer phone app = other commit in `phones/*/build.sh`. Compiler, or program that stops with a name, says what stand-in lacks: add that, nothing else.
+- Next release of phone app may need more: compiler, or program that stops with a name, says what stand-in lacks. Add that, nothing else.
 - Policy or flag needs run in each app it goes to.
 
 App cannot be told what server lacks, so hide it or refuse in words app shows:
@@ -164,7 +169,7 @@ Client is someone else's software, value may be pasted from anywhere: honest one
 - Done = every command under Commands passes.
 
 Here:
-- Proof claims in README and `docs/operations.md` = what `scripts/check.sh` checks. App support = what ran, with its version: State above. What did not run is not mentioned there: reader looks for what works.
+- Proof claims in README and `docs/operations.md` = what `scripts/check.sh` checks. App support = what ran: section 5. What did not run is not mentioned there: reader looks for what works.
 - Server tests (`crates/server/tests`) = real binary over TCP, software passkey. `eventually`, `hears`, `heard`, `says` wait; `LATE` is one limit for all, only hang reaches it. Rule about time = `pass` moves server's clock (file in `NUTHATCH_TEST_CLOCK`, debug builds only), once just before its end, once just after.
 - Server line that no test expects fails that test. Test makes trouble = it names line with `may_say`.
 - `tests/histories.rs` = devices ask at once while server is killed, sessions end, saves are refused. Model in it is written from what apps expect, never from server's code. New route that changes vault = new `Op` there. Change to saves, copies or attachments = `HISTORIES=200`, and once with `HISTORY_CRASH`.
@@ -219,7 +224,7 @@ Here:
 - `crates/http`, `crates/postgres` know nothing of Nuthatch: no route, no SQL, no key. `http` = bytes in caller's buffers, no I/O. `postgres` = one socket, no thread; `Session` waits, `Nonblocking` never does. Which headers, statements and settings this server wants = `http.rs`, `store.rs`, `db.rs`, `reader.rs`, `parts.rs`.
 - Bitwarden's `sdk-internal` only on page, exact version from npm, never patched: bundler minifies its script, WebAssembly served as published. Server crates never depend on it.
 - Copies that change together: Rust version in `rust-toolchain.toml`, `Cargo.toml` `rust-version`, `Dockerfile`, and `VERUS_VERSION` in `checks.yml`. Rust version = the one Verus is built with (`version.json` in its release): `cargo verus` refuses crate with higher `rust-version`. Icon: `frontend/icon/mark.svg` is source, `emblem.tsx` repeats its paths.
-- CI downloads that are not official actions: pinned by version and SHA-256, sources by commit.
+- CI downloads that are not official actions: pinned by version and SHA-256. Bitwarden's apps are not: section 5.
 - Licence = MIT: source, binary, image, `Cargo.toml`. README caveat about SDK stays one line.
 
 ## 9. Interface is calm, exact, consistent
@@ -262,10 +267,11 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 scripts/check.sh                        # proofs; verus and cargo-verus on PATH, version in checks.yml
 cargo bench --target x86_64-unknown-linux-musl
-phones/ios/build.sh                     # Swift. phones/android/build.sh: Java, any GITHUB_TOKEN
+phones/ios/build.sh newest              # Swift. phones/android/build.sh: Java, any GITHUB_TOKEN
 PHONE=$PWD/phones/ios/.build/debug/phone cargo test --test lives -- --ignored   # or phones/android/build/install/phone/bin/phone
 npm ci --prefix e2e
-EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concurrency=4 e2e/*.test.mjs
+e2e/apps.sh newest extension desktop && node --test --test-concurrency=4 e2e/*.test.mjs
+e2e/apps.sh newest extension android && node --test e2e/android.mjs             # emulator as in checks.yml
 ```
 
 ## Layout
@@ -294,12 +300,13 @@ EXTENSION=<unpacked extension> DESKTOP=<bitwarden-app> node --test --test-concur
 | `frontend/src/lib/{accountKey,backup}.ts` | Nuthatch's own keys; form and password of a backup |
 | `frontend/src/ui`, `frontend/src/vault` | Account screens; vault, read-only |
 | `phones` | Programs around own code of phone apps. `pick.py` = which of its files, `system` = stand-ins |
-| `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser |
+| `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser, phone |
 | `frontend/icon/mark.svg` | Icon source. `frontend/icon/icons.sh` makes `frontend/public` from it |
 
 ## CI and releases
 
 - Checks = `.github/workflows/checks.yml`, read rights only. Publishing waits for whole file: new check = job there, nowhere else.
+- `daily.yml` = same checks on `main` every day: apps, images and machines change without us.
 - `ci.yml`, `update-container-image-tags.yml` = same in every project. Jobs that write come only from [BTreeMap/actions](https://github.com/BTreeMap/actions); its AGENTS.md has rules for rights and caches.
 - Merge to `main` = version `x.y.z-date-commit`, published as pre-release once checks pass. x.y.z = `version` in `Cargo.toml`: change it, then `cargo check` for `Cargo.lock`. Never create release or Git tag by hand.
 - Release = pre-release box cleared on Releases page. Image tags follow.

@@ -1,0 +1,19 @@
+name: Daily checks
+
+# People's apps update without us. So every day all checks run again, with the releases of that day.
+
+on:
+  schedule:
+    - cron: "17 9 * * *"
+
+permissions: {}
+cache-mode: none
+
+jobs:
+  checks:
+    name: Checks
+    permissions:
+      contents: read
+      packages: read
+    cache-mode: write
+    uses: $/.github/workflows/checks.yml

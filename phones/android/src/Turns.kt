@@ -3,6 +3,7 @@
 package phone
 
 import com.bitwarden.core.data.manager.dispatcher.DispatcherManager
+import com.bitwarden.network.interceptor.AuthTokenManager
 import java.lang.management.ManagementFactory
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -25,8 +26,9 @@ class Turns(private val now: () -> Long) : MainCoroutineDispatcher(), Delay, Dis
     private val pieces = ArrayDeque<Runnable>()
     private var later = listOf<Later>()
     private var calls = 0
-    private var asks = 0
     private val callers = HashSet<Thread>()
+    /** Requests that server has not answered, with thread of their call. */
+    private val asks = HashMap<Int, Long>()
 
     override val immediate get() = this
     override val default get() = this
@@ -64,6 +66,7 @@ class Turns(private val now: () -> Long) : MainCoroutineDispatcher(), Delay, Dis
                     call.run()
                 } finally {
                     synchronized(this@Turns) {
+                        asks.values -= me.threadId()
                         callers -= me
                         calls--
                     }
@@ -72,10 +75,14 @@ class Turns(private val now: () -> Long) : MainCoroutineDispatcher(), Delay, Dis
         }
     }
 
-    /** Calls that wait for server. */
     @Synchronized
-    fun asked(more: Int) {
-        asks += more
+    fun asked(at: Int, thread: Long) {
+        asks[at] = thread
+    }
+
+    @Synchronized
+    fun answered(at: Int) {
+        asks -= at
     }
 
     /** Until whatever app does waits: for server, for later, or for a call that waits. */
@@ -92,12 +99,11 @@ class Turns(private val now: () -> Long) : MainCoroutineDispatcher(), Delay, Dis
     }
 
     @Synchronized
-    private fun still() = pieces.isEmpty() && calls == asks + callers.count(::held)
+    private fun still() = pieces.isEmpty() && calls == callers.count { it.threadId() in asks.values || held(it) }
 
-    /** One call renews token, others wait at that lock. */
+    /** One call renews token, others wait at that lock until server answers. Other locks are free again at once. */
     private fun held(caller: Thread): Boolean {
-        if (caller.state != Thread.State.BLOCKED) return false
-        val owner = ManagementFactory.getThreadMXBean().getThreadInfo(caller.threadId())?.lockOwnerId
-        return callers.any { it.threadId() == owner }
+        val waits = ManagementFactory.getThreadMXBean().getThreadInfo(caller.threadId())
+        return waits?.lockInfo?.className == AuthTokenManager::class.java.name && waits.lockOwnerId in asks.values
     }
 }

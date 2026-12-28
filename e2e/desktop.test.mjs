@@ -50,12 +50,7 @@ test("the desktop app", (t) => path(t, async (w) => {
 
   // file shows once it is whole
   writeFileSync(w.file("plan.txt"), "a plan");
-  await popup.view("Wifi");
-  await popup.press("Edit");
-  await popup.page.getByText("Attachments").first().click();
-  await popup.page.locator("input[type=file]").setInputFiles(w.file("plan.txt"));
-  await popup.press("Upload");
-  await popup.reads("Attachment saved");
+  await popup.attach("Wifi", w.file("plan.txt"));
   await desk.getByText("Wifi", { exact: true }).first().click();
   await desk.evaluate(() => {
     const make = URL.createObjectURL;

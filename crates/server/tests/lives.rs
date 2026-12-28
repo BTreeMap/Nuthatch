@@ -36,8 +36,6 @@ struct Phone {
     diary: Vec<String>,
     /// seconds by which its clock and server's are ahead
     ahead: u64,
-    /// when somebody last changed vault at server
-    changed: f64,
 }
 
 impl Phone {
@@ -48,7 +46,7 @@ impl Phone {
         let mut child = command.args(words).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let (tell, said) = (child.stdin.take(), BufReader::new(child.stdout.take().unwrap()));
         let (asks, kept, diary) = (vec![], vec![], vec![]);
-        Phone { child, tell, said, asks, kept, wishes: 0, n: 0, diary, ahead: 0, changed: 0.0 }
+        Phone { child, tell, said, asks, kept, wishes: 0, n: 0, diary, ahead: 0 }
     }
 
     fn notes(&mut self, what: impl std::fmt::Display) {
@@ -106,9 +104,6 @@ impl Phone {
         let ask = &self.asks[which].0;
         let what = ask["ask"].as_str().unwrap().to_owned();
         if self.asks[which].1.is_none() {
-            if ["POST /api/", "PUT /api/", "DELETE /api/"].iter().any(|it| what.starts_with(it)) {
-                self.changed = now(self.ahead);
-            }
             let answer = pass_on(s, ask);
             self.notes(format_args!("  {what} {}", answer.0));
             self.asks[which].1 = Some(answer);
@@ -261,7 +256,6 @@ impl Life {
         let there = self.there();
         let mut all: Vec<_> = there["ciphers"].as_array().unwrap().iter().collect();
         all.sort_unstable_by_key(|one| one["name"].to_string());
-        self.phone.changed = now(self.phone.ahead);
         let (topic, made) = match self.d.one(&all) {
             Some(one) if self.d.roll(3) > 0 => {
                 let mut item = (*one).clone();
@@ -349,8 +343,10 @@ fn life(phone: Phone, seed: u64, rough: bool) -> (Phone, bool) {
     let there = l.at_server();
     let enough = l.shown() == there;
     if !enough {
-        // Both apps note when a sync ended, not when server answered. They miss a change in between until next one.
-        assert!(synced >= Some(l.phone.changed), "phone shows {:#?}, server has {there:#?}", l.shown());
+        // Both apps note time of a sync after server has answered, Android's before it has stored that answer.
+        // So they can lack something until next change.
+        let changed = l.laptop.get("/api/accounts/revision-date").as_f64().map(|ms| ms / 1000.0);
+        assert!(synced >= changed, "phone shows {:#?}, server has {there:#?}", l.shown());
         l.gets(json!({"do": "sync"}));
         assert_eq!(l.shown(), there);
     }
