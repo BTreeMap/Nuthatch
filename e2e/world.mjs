@@ -1,7 +1,7 @@
 // What every path starts from: a real server behind a proxy that ends TLS, real Chromium with the official extension,
 // the official desktop app, and other websites, all on this machine.
 //
-//   EXTENSION=<unpacked extension> DESKTOP=<desktop app> node --test e2e/*.test.mjs
+//   e2e/apps.sh newest extension desktop && node --test e2e/*.test.mjs
 //
 //   DATABASE_URL   PostgreSQL 18 whose user may create databases, as for cargo test
 //   NUTHATCH       server binary (default target/release/nuthatch)
@@ -55,7 +55,7 @@ async function start() {
   const work = mkdtempSync(join(tmpdir(), "nuthatch-e2e-"));
   const file = (name) => join(work, name);
 
-  cpSync(resolve(process.env.EXTENSION), file("extension"), { recursive: true });
+  cpSync("e2e/apps/extension", file("extension"), { recursive: true });
   const manifest = JSON.parse(readFileSync(file("extension/manifest.json")));
   writeFileSync(file("extension/manifest.json"), JSON.stringify({ ...manifest, key: STORE_KEY }));
 
@@ -187,7 +187,7 @@ async function start() {
     const home = file("desktop");
     mkdirSync(home);
     const { DBUS_SESSION_BUS_ADDRESS, PATH } = process.env;
-    const app = spawn("xvfb-run", ["-a", process.env.DESKTOP, "--no-sandbox", "--disable-gpu", "--no-proxy-server",
+    const app = spawn("xvfb-run", ["-a", resolve("e2e/apps/desktop/opt/Bitwarden/bitwarden-app"), "--no-sandbox", "--disable-gpu", "--no-proxy-server",
       "--remote-debugging-port=0", `--ignore-certificate-errors-spki-list=${pin}`,
       `--host-resolver-rules=${names.join()}, MAP * ~NOTFOUND`,
     ], { env: { DBUS_SESSION_BUS_ADDRESS, PATH, HOME: home, XDG_CONFIG_HOME: home, TMPDIR: home }, stdio: "ignore", detached: true });

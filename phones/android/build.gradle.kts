@@ -1,5 +1,5 @@
 plugins {
-    alias(libs.plugins.kotlin.jvm)
+    kotlin("jvm") version libs.versions.kotlin.get()
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
     application

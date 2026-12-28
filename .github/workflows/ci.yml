@@ -1,6 +1,6 @@
 name: CI
 
-# Same file in every project. Pull request: checks. Push to main: checks, then publish.
+# Same file in every project, but for what `checks` may read. Pull request: checks. Push to main: checks, then publish.
 # `publish` waits for all of checks.yml: new check goes there. `dependencies` helps later builds: nothing waits for it.
 
 on:

@@ -53,21 +53,15 @@ On the login screen, choose **Self-hosted** and enter your server's URL.
 
 Set up a PIN or biometrics in these other apps next. Without one, an app signs out when it restarts and needs your approval again. On Android, also change the session timeout action to **Lock**.
 
-Apps must be version 2026.10.1 or later. These were tested with Nuthatch:
+Bitwarden releases a new version of its apps about once a month. Nuthatch supports the latest one and the one before it, so let the apps update themselves. Update Nuthatch once a month too, because the apps only support servers that are at most two versions behind.
 
-| App | Tested |
-|---|---|
-| Chromium extension 2026.10.1 and 2026.10.2 | On every change |
-| Linux desktop app 2026.10.1 and 2026.10.4 | On every change |
-| Chromium extension 2026.11.2 | Once, with the same tests |
-| iPhone 2026.12.0 | On every change, the part that talks to the server |
-| Android 2026.12.0 | On every change, the part that talks to the server. By hand, the whole app in an emulator |
+Every change is tested with both versions of the extension for Chromium browsers and the Linux desktop app, and with the part of both phone apps that talks to the server.
 
 ## Without an app
 
 Open your server's URL and sign in with your passkey. **Vault** has your passwords, notes, one-time codes and attachments, to search, copy and download. Your browser opens the items. The key is gone when you close the tab, reload it or sign out, and 15 minutes after you last used your passkey.
 
-This page is tested with Chromium on every change, and was also tried in WebKit, the engine of Safari.
+This page is tested with Chromium on every change.
 
 ## Backups
 

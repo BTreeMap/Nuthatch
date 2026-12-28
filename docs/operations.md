@@ -129,6 +129,8 @@ HKDF is defined in RFC 5869 and AES key wrap in RFC 3394. The PRF output is the 
 
 ## Upgrades
 
+Upgrade once a month. Apps update by themselves, and Bitwarden makes them for servers that are at most [two monthly versions](https://contributing.bitwarden.com/contributing/version-compatibility/) behind.
+
 Take a backup first. `docker compose pull` and `docker compose up -d` then install the newest version of the main branch. To follow releases, or to stay on one version, set `NUTHATCH_IMAGE_TAG` in `.env`:
 
 | Tag | Image |
