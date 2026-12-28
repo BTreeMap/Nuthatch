@@ -854,10 +854,12 @@ fn every_history_has_an_explanation() {
     let number = |name: &str, usual: u64| std::env::var(name).map_or(usual, |n| n.parse().unwrap());
     let (many, steps) = (number("HISTORIES", 4), number("HISTORY_STEPS", 60) as usize);
     let first = number("HISTORY_SEED", u64::from(std::process::id()) << 16);
+    // crash hits every server there is
+    let at_once = if std::env::var("HISTORY_CRASH").is_ok() { 1 } else { 2 };
     std::thread::scope(|scope| {
-        for half in 0..2 {
+        for lane in 0..at_once {
             scope.spawn(move || {
-                (first..first + many).filter(|n| n % 2 == half).for_each(|n| history(n, steps))
+                (first..first + many).filter(|n| n % at_once == lane).for_each(|n| history(n, steps))
             });
         }
     });
