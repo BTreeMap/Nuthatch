@@ -100,10 +100,13 @@ pub fn is_text(v: &RawValue) -> bool {
     v.get().starts_with('"')
 }
 
+/// Whole body at once: from bytes, parser checks each member by itself.
+fn utf8(raw: &[u8]) -> Answer<&str> {
+    str::from_utf8(raw).map_err(|_| UNREADABLE)
+}
+
 impl Sent {
-    pub fn read(raw: &[u8]) -> Answer<Sent> {
-        // checked once: from bytes, parser checks each member by itself
-        let text = str::from_utf8(raw).map_err(|_| UNREADABLE)?;
+    fn read(text: &str) -> Answer<Sent> {
         let Members(mut members) = serde_json::from_str(text).map_err(|_| UNREADABLE)?;
         // to apps, null and absent are the same
         members.retain(|(_, value)| value.get() != "null");
@@ -111,7 +114,7 @@ impl Sent {
         if !members.iter().any(|(name, _)| *name == "type") {
             return Err(UNREADABLE);
         }
-        let mut sent = Sent { head: Head::default(), members: Vec::with_capacity(raw.len()), base: None };
+        let mut sent = Sent { head: Head::default(), members: Vec::with_capacity(text.len()), base: None };
         for (name, value) in members {
             match name {
                 "folderId" => sent.head.folder = string(value).and_then(parse_uuid).ok_or(UNREADABLE)?,
@@ -272,7 +275,7 @@ pub fn told(app: &mut App, c: &Claims, topic: Topic, id: u128, rev: u64) {
 }
 
 pub fn create(app: &mut App, c: &Claims, raw: &[u8]) -> Answer<u128> {
-    let mut sent = Sent::read(raw)?;
+    let mut sent = Sent::read(utf8(raw)?)?;
     let id = App::named(c, 0, raw);
     sent.head.created = app.now;
     let rev = app.act(c, Op::Put { id, base: None, blob: sent.blob() })?;
@@ -281,7 +284,7 @@ pub fn create(app: &mut App, c: &Claims, raw: &[u8]) -> Answer<u128> {
 }
 
 pub fn update(app: &mut App, c: &Claims, id: u128, raw: &[u8]) -> Answer {
-    let mut sent = Sent::read(raw)?;
+    let mut sent = Sent::read(utf8(raw)?)?;
     let old = Head::of(&find(app, c, id, CIPHER)?.blob).ok_or(NOT_FOUND)?;
     sent.head = Head { folder: sent.head.folder, favorite: sent.head.favorite, ..old };
     // edit that does not say what it started from cannot be checked
@@ -443,7 +446,7 @@ struct Link {
 
 /// All is read before anything is stored.
 pub fn import(app: &mut App, c: &Claims, raw: &[u8]) -> Answer {
-    let sent: Import = serde_json::from_slice(raw).map_err(|_| UNREADABLE)?;
+    let sent: Import = serde_json::from_str(utf8(raw)?).map_err(|_| UNREADABLE)?;
     let request = App::named(c, 0, raw);
     let mut ids = (0_u64..).map(|n| App::named(c, request, &n.to_be_bytes()));
     let folders = sent
@@ -452,8 +455,7 @@ pub fn import(app: &mut App, c: &Claims, raw: &[u8]) -> Answer {
         .zip(&mut ids)
         .map(|(f, id)| Ok((id, folder_blob(f)?)))
         .collect::<Answer<Vec<_>>>()?;
-    let mut ciphers =
-        sent.ciphers.iter().map(|c| Sent::read(c.get().as_bytes())).collect::<Answer<Vec<_>>>()?;
+    let mut ciphers = sent.ciphers.iter().map(|c| Sent::read(c.get())).collect::<Answer<Vec<_>>>()?;
     for cipher in &mut ciphers {
         cipher.head.created = app.now;
         cipher.head.folder = 0;
