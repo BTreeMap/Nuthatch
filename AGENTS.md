@@ -2,7 +2,7 @@
 
 Nuthatch = self-hosted Bitwarden server. Passkey only, personal vaults only. Rust core verified in Verus. Goal: rules that guard vault proved on code that runs.
 
-State: server, page (account, read-only vault) work. Tests run official Chromium extension and Linux desktop app, and own code of both phone apps as far as it talks to server. Tried by hand: Android. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too, and leave account key and passkey's key in `wrapped` as they are). Not tried: iOS on a phone, Firefox, Safari, desktop on macOS and Windows.
+State: server, page (account, read-only vault) work. Tests run official Chromium extension, Linux desktop app and Android app, and own code of both phone apps as far as it talks to server. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too, and leave account key and passkey's key in `wrapped` as they are). Not tried: iOS on a phone, Firefox, Safari, desktop on macOS and Windows.
 
 ## How to use this file
 
@@ -126,7 +126,7 @@ Only run of real app is evidence:
 - Why these two: new monthly version comes every 3 to 5 weeks, stores have it within days. Bitwarden's own promise = apps and servers up to two monthly versions apart, both ways (contributing.bitwarden.com, "Version compatibility"). New app on old server is what breaks: Vaultwarden had to update for apps of 2026.7, 2026.8 and 2026.12.
 - Code only for older apps goes once oldest is past them.
 - Newest fails, oldest passes = Bitwarden's release did it, and people have it within days. Fix first, then own change.
-- `e2e` = person's main paths in official extension and desktop app, behind TLS proxy. New path = new step there. Run before claiming app works. Apps reach this machine only: Bitwarden's live flags change their screens. Flake may be server's: reproduce with 3 runs at once.
+- `e2e` = person's main paths in official extension, desktop app and Android app (emulator), behind TLS proxy. New path = new step there. Run before claiming app works. Apps reach this machine only: Bitwarden's live flags change their screens. Flake may be server's: reproduce with 3 runs at once.
 - `phones/` = own code of both phone apps, unchanged, on small stand-ins for what iOS and Android give it. Runs without a phone, so test can lose any request and end app at any moment. Proves nothing about what is a stand-in there: screens, keychain, encryption, delivery of push.
 - Next release of phone app may need more: compiler, or program that stops with a name, says what stand-in lacks. Add that, nothing else.
 - Policy or flag needs run in each app it goes to.
@@ -270,6 +270,7 @@ phones/ios/build.sh newest              # Swift. phones/android/build.sh: Java, 
 PHONE=$PWD/phones/ios/.build/debug/phone cargo test --test lives -- --ignored   # or phones/android/build/install/phone/bin/phone
 npm ci --prefix e2e
 e2e/apps.sh newest extension desktop && node --test --test-concurrency=4 e2e/*.test.mjs
+e2e/apps.sh newest extension android && node --test e2e/android.mjs             # emulator as in checks.yml
 ```
 
 ## Layout
@@ -298,7 +299,7 @@ e2e/apps.sh newest extension desktop && node --test --test-concurrency=4 e2e/*.t
 | `frontend/src/lib/{accountKey,backup}.ts` | Nuthatch's own keys; form and password of a backup |
 | `frontend/src/ui`, `frontend/src/vault` | Account screens; vault, read-only |
 | `phones` | Programs around own code of phone apps. `pick.py` = which of its files, `system` = stand-ins |
-| `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser |
+| `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser, phone |
 | `frontend/icon/mark.svg` | Icon source. `frontend/icon/icons.sh` makes `frontend/public` from it |
 
 ## CI and releases

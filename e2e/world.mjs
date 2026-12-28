@@ -1,15 +1,16 @@
 // What every path starts from: a real server behind a proxy that ends TLS, real Chromium with the official extension,
-// the official desktop app, and other websites, all on this machine.
+// the official desktop and Android apps, and other websites, all on this machine.
 //
 //   e2e/apps.sh newest extension desktop && node --test e2e/*.test.mjs
+//   e2e/apps.sh newest extension android && node --test e2e/android.mjs
 //
 //   DATABASE_URL   PostgreSQL 18 whose user may create databases, as for cargo test
 //   NUTHATCH       server binary (default target/release/nuthatch)
 //   CHROME         browser binary (default google-chrome; must allow unpacked extensions)
 //
-// Needs openssl, psql and xvfb-run.
+// Needs openssl, psql and xvfb-run. Android needs adb and an emulator that runs, of a system that lets adb be root.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { X509Certificate, createHash } from "node:crypto";
 import { once } from "node:events";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -17,7 +18,9 @@ import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pipeline } from "node:stream";
 import tls from "node:tls";
+import { promisify } from "node:util";
 import { chromium } from "playwright-core";
 
 const HOST = "vault.example.org";
@@ -61,7 +64,7 @@ async function start() {
 
   // Passkeys need https. Chromium is told to accept this one key: no authority needed.
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", file("key.pem"), "-out",
-    file("cert.pem"), "-days", "2", "-subj", `/CN=${HOST}`], { stdio: "pipe" });
+    file("cert.pem"), "-days", "2", "-subj", `/CN=${HOST}`, "-addext", `subjectAltName=DNS:${HOST}`], { stdio: "pipe" });
   const cert = readFileSync(file("cert.pem"));
   const spki = new X509Certificate(cert).publicKey.export({ type: "spki", format: "der" });
   const pin = createHash("sha256").update(spki).digest("base64");
@@ -148,7 +151,8 @@ async function start() {
     inner.on("error", () => outer.destroy());
   }).listen(0, "127.0.0.1");
   await once(proxy, "listening");
-  const names = [HOST, ...Object.keys(sites)].map((n) => `MAP ${n}:443 127.0.0.1:${proxy.address().port}`);
+  const hosts = [HOST, ...Object.keys(sites)].map((name) => `${name}:443`);
+  const names = hosts.map((name) => `MAP ${name} 127.0.0.1:${proxy.address().port}`);
 
   const contexts = [];
   /** With extension installed. */
@@ -210,8 +214,36 @@ async function start() {
     };
   }
 
+  // What a phone can be told about its network is one proxy.
+  const tunnel = http.createServer().on("connect", (q, outer) => {
+    if (!hosts.includes(q.url)) return outer.destroy();
+    const inner = net.connect(proxy.address().port, "127.0.0.1", () => outer.write("HTTP/1.1 200 OK\r\n\r\n"));
+    pipeline(outer, inner, outer, () => {});
+  }).listen(0, "127.0.0.1");
+  await once(tunnel, "listening");
+
+  const phones = [];
+  /** With app newly installed, on its first screen. */
+  async function android() {
+    const phone = new Phone();
+    phones.push(phone);
+    await phone.ready();
+    // as if person had installed certificate
+    const [hash] = execFileSync("openssl", ["x509", "-subject_hash_old", "-in", file("cert.pem")]).toString().split("\n");
+    const certificates = "/data/misc/user/0/cacerts-added";
+    await phone.shell(`mkdir -p ${certificates}`);
+    await phone.adb("push", file("cert.pem"), `${certificates}/${hash}.0`);
+    await phone.shell(`chown -R system:system ${certificates}; chmod -R 755 ${certificates}; restorecon -R ${certificates}`);
+    // 10.0.2.2 = this machine. Keyboard on screen would cover buttons.
+    await phone.shell(`settings put global http_proxy 10.0.2.2:${tunnel.address().port}; settings put secure show_ime_with_hard_keyboard 0`);
+    await phone.adb("install", "-r", "e2e/apps/android.apk");
+    await phone.shell(`pm clear ${APP}`);
+    await phone.start();
+    return phone;
+  }
+
   return {
-    journal, refused, icons, contexts, file, database, boot, kill, browser, desktop,
+    journal, refused, icons, contexts, file, database, boot, kill, browser, desktop, android,
     lose: (begin) => (lost = begin),
     invite: (email) => execFileSync(binary, ["invite", email], { env }).toString().trim(),
     /** Refusals that must have come: taken off list. */
@@ -220,7 +252,7 @@ async function start() {
       assert.notEqual(others.length, refused.length, `no ${line}, only ${refused}`);
       refused.splice(0, Infinity, ...others);
     },
-    /** Also after crash of app: with anything left open this program never ends, nor says what failed. */
+    /** Also after crash of app or phone: with anything left open this program never ends, nor says what failed. */
     stop: async () => {
       for (const { pid, ended } of apps) {
         try {
@@ -228,10 +260,12 @@ async function start() {
         } catch {}
         await ended;
       }
+      for (const phone of phones) await phone.stop().catch(() => {});
       for (const c of contexts) await c.close().catch(() => {});
       child.kill("SIGKILL");
       for (const name of databases) sql(`DROP DATABASE ${name} WITH (FORCE)`);
       proxy.close();
+      tunnel.close();
       others.close();
       rmSync(work, { recursive: true, force: true });
     },
@@ -263,7 +297,8 @@ function leaks(q, r) {
   r.end(q.url === `/range/${hash.slice(0, 5)}` ? `${hash.slice(5)}:9` : `${"0".repeat(35)}:1`);
 }
 
-const DOT = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+/** Picture of one dot. */
+export const DOT = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 
 export const PHISH = "https://shop.example.net";
 /** Bitwarden's list of phishing sites, one in it. */
@@ -484,6 +519,16 @@ class Browser {
     await this.page.getByRole("button", { name: new RegExp(`View item - ${name}\\b`) }).click();
   }
 
+  /** App leaves this screen by itself afterwards. */
+  async attach(name, file) {
+    await this.view(name);
+    await this.press("Edit");
+    await this.page.getByText("Attachments").first().click();
+    await this.page.locator("input[type=file]").setInputFiles(file);
+    await this.press("Upload");
+    await this.reads("Attachment saved");
+  }
+
   /** These items and no others. Favorites show twice. */
   async lists(names, screen = "/tabs/vault") {
     await this.open(screen);
@@ -494,5 +539,55 @@ class Browser {
       if (seen.join() === names.join()) return;
     }
     assert.deepEqual(seen, names);
+  }
+}
+
+const APP = "com.x8bit.bitwarden";
+
+/** Android app. `what` = `#name` that its makers gave a part for tests of their own, or what part says. */
+class Phone {
+  // never blocks: server's proxy is in this program
+  adb = async (...words) => (await promisify(execFile)("adb", words, { timeout: 120_000 })).stdout;
+  shell = (command) => this.adb("shell", command);
+
+  /** Its system has started and adb is root. Until then any call may fail. */
+  async ready() {
+    for (const end = Date.now() + 180_000; ; await new Promise((done) => setTimeout(done, 1000))) {
+      const says = await this.adb("root").then(() => this.shell("id -u; getprop sys.boot_completed")).catch((e) => e.message);
+      if (says === "0\n1\n") return;
+      assert.ok(Date.now() < end, `phone does not start: ${says}`);
+    }
+  }
+
+  start = () => this.shell(`am force-stop ${APP}; am start -W -n ${APP}/.MainActivity`);
+  stop = () => this.shell(`am force-stop ${APP}; settings put global http_proxy :0; settings put global auto_time 1`);
+
+  /** Two hours pass on its clock: token is old. */
+  later = () => this.shell(`settings put global auto_time 0; date @${Math.floor(Date.now() / 1000) + 7200}`);
+
+  /** Waits for it on screen that has come to rest. */
+  async see(what) {
+    for (const end = Date.now() + 20_000; ; ) {
+      const parts = [...(await this.adb("exec-out", "uiautomator dump /dev/tty")).matchAll(/<node [^>]+>/g)].map(([node]) => {
+        const [text, id, says] = ["text", "resource-id", "content-desc"].map((name) => node.match(` ${name}="([^"]*)"`)[1]);
+        const [x1, y1, x2, y2] = node.match(/ bounds="([^"]*)"/)[1].match(/\d+/g).map(Number);
+        return { words: [id && `#${id}`, text, says].filter(Boolean), x: (x1 + x2) / 2, y: (y1 + y2) / 2 };
+      }).filter(({ words }) => words.length);
+      const found = parts.find(({ words }) => words.some((word) => (what.test ? what.test(word) : what === word)));
+      if (found) return found;
+      assert.ok(Date.now() < end, `phone shows no ${what}, but ${parts.map(({ words }) => words.join(" ")).join(", ")}`);
+    }
+  }
+
+  async tap(...parts) {
+    for (const what of parts) {
+      const { x, y } = await this.see(what);
+      await this.shell(`input tap ${x} ${y}`);
+    }
+  }
+
+  async type(what, text) {
+    await this.tap(what);
+    await this.shell(`input text ${text}`);
   }
 }

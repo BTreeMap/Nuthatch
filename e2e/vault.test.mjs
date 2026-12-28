@@ -146,13 +146,7 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   // file comes back as it was, edit right after upload keeps it
   const scan = randomBytes(3_000_000);
   writeFileSync(w.file("scan.pdf"), scan);
-  await joe.view("Shop");
-  await joe.press("Edit");
-  await page.getByText("Attachments").first().click();
-  await page.locator("input[type=file]").setInputFiles(w.file("scan.pdf"));
-  await joe.press("Upload");
-  await joe.reads("Attachment saved");
-  // app leaves this screen by itself
+  await joe.attach("Shop", w.file("scan.pdf"));
   await joe.view("Shop");
   await joe.reads("2.86 MB");
   await joe.press("Edit");
