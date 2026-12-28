@@ -20,7 +20,7 @@ use crate::page;
 use crate::parts::{CHUNK, Done, Name, Ticket};
 use crate::reader::Who;
 use crate::store::Store;
-use crate::transfer::{Download, Step, Transfer, Upload};
+use crate::transfer::{Download, Step, Transfer, UNSAVED, Upload};
 use anyhow::{Context, Result};
 use conn::{Conn, EMPTY, READ};
 use copies::{Folding, Wanted};
@@ -404,35 +404,38 @@ impl Loop {
                     if need.is_some() {
                         break;
                     }
-                    let purpose = match sent {
+                    let (purpose, name) = match sent {
                         // not signed in: need not send it at all
                         Err(refusal) if refusal == SIGNED_OUT || refusal == UNKNOWN => {
                             Reply::new(&mut conn.output, Manner::LAST).error(refusal.0, refusal.1);
                             conn.last = true;
-                            Err(refusal)
+                            (Err(refusal), None)
                         }
-                        Ok((c, item, file)) => {
-                            let name = Name { owner: c.uid, file };
+                        // only answer was lost. Same file never comes with other contents: app seals each try anew
+                        Ok((to, true)) => (Ok(to), None),
+                        Ok((to, false)) => {
+                            let name = Name { owner: to.0.uid, file: to.2 };
                             if self.coming.insert(name) {
                                 // what an earlier try left would refuse this one
-                                if !self.checked.contains(&c.uid)
+                                if !self.checked.contains(&name.owner)
                                     && let Some(store) = &mut self.store
                                 {
                                     store.parts.erase(name);
                                 }
-                                Ok((c, item, name))
+                                (Ok(to), Some(name))
                             } else {
-                                Err(UNREADABLE)
+                                (Err(UNREADABLE), None)
                             }
                         }
-                        Err(refusal) => Err(refusal),
+                        Err(refusal) => (Err(refusal), None),
                     };
                     conn.wait_for(self.app.shown(), from, manner, self.time);
                     if !conn.last {
                         if expects {
                             conn.output.extend_from_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
                         }
-                        conn.transfer = Some(Box::new(Transfer::Up(Upload::new(purpose, manner, length))));
+                        conn.transfer =
+                            Some(Box::new(Transfer::Up(Upload::new(purpose, name, manner, length))));
                         conn.began = None;
                     }
                     used += head;
@@ -526,7 +529,12 @@ impl Loop {
         let Some(Transfer::Up(up)) = conn.transfer.as_deref() else { return false };
         self.app.begin();
         let result = match &up.purpose {
-            Ok((c, item, name)) => file::finish(&mut self.app, c, *item, name.file, up.size() as u64),
+            Ok((c, item, file)) if up.name.is_some() => {
+                file::finish(&mut self.app, c, *item, *file, up.size() as u64)
+            }
+            // first try may not be saved yet
+            Ok((c, item, file)) => file::is_here(&self.app, c, *item, *file)
+                .and_then(|is_here| if is_here { Ok(()) } else { Err(UNSAVED) }),
             Err(Refusal(status, message)) => Err(Refusal(*status, message)),
         };
         if let Some(need) = self.app.need().filter(|_| !conn.tired(self.time)) {

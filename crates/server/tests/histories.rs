@@ -421,7 +421,8 @@ impl Op {
                 let item = v.ciphers.get_mut(id).ok_or(404_u16)?;
                 match v.files.get_mut(file) {
                     Some(there @ None) => *there = Some(contents(*size, *first)),
-                    Some(Some(_)) => return Err(400),
+                    // only answer was lost
+                    Some(Some(_)) => return Ok(v),
                     None => return Err(404),
                 }
                 for one in item["attachments"].as_array_mut().into_iter().flatten() {
@@ -792,7 +793,7 @@ fn history(seed: u64, steps: usize) {
             let mut again = Vec::new();
             for (n, ((op, reply), app)) in asked.iter_mut().zip(&mut account.apps).enumerate() {
                 let deaf = matches!(reply, Reply::Unknown) || d.roll(4) == 0;
-                if deaf && !matches!(op, Op::Upload(..)) {
+                if deaf {
                     app.reconnect(&s);
                     *reply = Reply::Unknown;
                     again.push((n, (op.clone(), op.reply(app))));
@@ -807,7 +808,9 @@ fn history(seed: u64, steps: usize) {
             };
             let mut may = explain(&account.vault, &asked);
             for (n, one) in &again {
-                may = may.into_iter().flat_map(|v| after(v, *n, one, false)).collect();
+                // server may not know yet that first connection is gone
+                let twice = matches!(one.0, Op::Upload(..));
+                may = may.into_iter().flat_map(|v| after(v, *n, one, twice)).collect();
             }
             let Some(now) = may.iter().find_map(|v| {
                 let v = v.settled(&seen.sync)?;

@@ -147,6 +147,20 @@ fn an_app_can_go_on_with_what_it_was_told_before_the_upload() {
     assert_eq!(app.get(&path), gone["cipher"]);
 }
 
+/// Line drops between end of upload and its answer: Chrome then sends file again, and app takes a refusal for a failure and
+/// deletes what is here.
+#[test]
+fn an_upload_that_comes_twice_is_done_once() {
+    let (s, _, mut app) = start();
+    let item = item(&mut app, "a");
+    let data = noise(2 * CHUNK + 5);
+    let file = text(&announce(&mut app, &item, data.len())["attachmentId"]);
+    send(&mut app, &item, &file, &form(&data)).ok();
+    let (sync, parts) = (app.sync(), s.parts());
+    send(&mut app, &item, &file, &form(&data)).ok();
+    assert_eq!((fetch(&mut app, &item, &file) == data, app.sync(), s.parts()), (true, sync, parts));
+}
+
 #[test]
 fn contents_go_with_what_they_belong_to() {
     let (s, _, mut app) = start();
@@ -314,7 +328,8 @@ fn an_upload_cut_off_leaves_nothing_and_can_be_repeated() {
     }
     send(&mut app, &item, &file, &body).ok();
     assert!(fetch(&mut app, &item, &file) == data);
-    assert_eq!(send(&mut app, &item, &file, &form(b"other")).status, 400);
+    // what is here stays
+    send(&mut app, &item, &file, &form(b"other")).ok();
     assert!(fetch(&mut app, &item, &file) == data);
 }
 

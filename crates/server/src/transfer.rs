@@ -15,16 +15,16 @@ pub enum Transfer {
     Down(Download),
 }
 
-const UNSAVED: Refusal = Refusal(500, "The server could not save this file. Try again.");
+pub const UNSAVED: Refusal = Refusal(500, "The server could not save this file. Try again.");
 const MISSING: Refusal = Refusal(404, "This file is missing on the server.");
 
-/// Refusal: read all the same, answered at end.
-pub type Purpose = Result<(Claims, u128, Name), Refusal>;
+/// Whose, in which item, which file. Refusal: read all the same, answered at end.
+pub type Purpose = Result<(Claims, u128, u128), Refusal>;
 
 /// Refused form is read to its end: only then does every app listen.
 pub struct Upload {
     pub purpose: Purpose,
-    /// kept when purpose is lost
+    /// where contents go, also once purpose is lost. None: they are here, or refused
     pub name: Option<Name>,
     pub manner: Manner,
     form: Form,
@@ -45,15 +45,14 @@ pub enum Step {
 }
 
 impl Upload {
-    pub fn new(purpose: Purpose, manner: Manner, length: usize) -> Upload {
-        let name = purpose.as_ref().ok().map(|(_, _, name)| *name);
+    pub fn new(purpose: Purpose, name: Option<Name>, manner: Manner, length: usize) -> Upload {
         let (form, chunk) = (Form::default(), Vec::new());
         Upload { purpose, name, manner, form, left: length, chunk, size: 0, writing: false }
     }
 
     pub fn step(&mut self, input: &mut Vec<u8>) -> Step {
         let mut n = input.len().min(self.left);
-        if self.purpose.is_ok() {
+        if self.target().is_some() {
             let room = CHUNK - self.chunk.len();
             match self.form.read(&input[..n], n == self.left, &mut self.chunk, room) {
                 Ok(used) => n = used,
@@ -62,22 +61,26 @@ impl Upload {
         }
         input.drain(..n);
         self.left -= n;
-        match &self.purpose {
+        match self.target() {
             _ if self.writing => Step::Wait,
-            Ok((_, _, name)) if self.full() || self.left == 0 && !self.chunk.is_empty() => {
+            Some(name) if self.full() || self.left == 0 && !self.chunk.is_empty() => {
                 let first = (self.size / PART) as u32;
                 self.size += self.chunk.len();
                 self.writing = true;
-                Step::Save(*name, first)
+                Step::Save(name, first)
             }
             _ if self.left == 0 => Step::Over,
             _ => Step::Wait,
         }
     }
 
-    /// What is refused needs no room.
+    fn target(&self) -> Option<Name> {
+        self.name.filter(|_| self.purpose.is_ok())
+    }
+
+    /// What is not saved needs no room.
     pub fn full(&self) -> bool {
-        self.purpose.is_ok() && self.chunk.len() == CHUNK
+        self.target().is_some() && self.chunk.len() == CHUNK
     }
 
     pub fn saved(&mut self, ok: bool) {
@@ -149,7 +152,7 @@ mod tests {
         let head = b"--b\r\nContent-Disposition: form-data; name=\"data\"; filename=\"f\"\r\n\r\n";
         let body = [&head[..], &vec![7; 4 * CHUNK], b"\r\n--b--\r\n"].concat();
         let manner = Manner { origin: None, close: false };
-        let mut up = Upload::new(Ok((claims, 1, Name { owner: 1, file: 1 })), manner, body.len());
+        let mut up = Upload::new(Ok((claims, 1, 1)), Some(Name { owner: 1, file: 1 }), manner, body.len());
         let (now, later) = body.split_at(head.len() + 3 * CHUNK);
         let mut input = now.to_vec();
         assert!(matches!(up.step(&mut input), Step::Save(_, 0)));
