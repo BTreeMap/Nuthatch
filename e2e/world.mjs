@@ -11,14 +11,17 @@
 // Needs openssl, psql and xvfb-run. Android needs adb and an emulator that runs, of a system that lets adb be root.
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { X509Certificate, createHash } from "node:crypto";
+import { X509Certificate, createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { pipeline } from "node:stream";
+import { text } from "node:stream/consumers";
 import tls from "node:tls";
 import { promisify } from "node:util";
 import { chromium } from "playwright-core";
@@ -33,6 +36,17 @@ const STORE_ID = "nngceckbapebfimnlniiiahkandclblb";
 
 const binary = resolve(process.env.NUTHATCH ?? "target/release/nuthatch");
 const failed = resolve("e2e/failed");
+
+/** App's own exports lack these. */
+const EXTRA = ["httpAuthenticationEnabled", "passwordRevisionDate"];
+/** Export in any order, without empty members. */
+export function held(value) {
+  if (Array.isArray(value)) return value.map(held).sort((a, b) => String(a?.id).localeCompare(String(b?.id)));
+  if (/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value)) return Date.parse(value); // app always writes ms, SDK not
+  if (!value || typeof value !== "object") return value;
+  const members = Object.entries(value).filter(([name, each]) => !EXTRA.includes(name) && each !== null && each !== "" && !(Array.isArray(each) && each.length === 0));
+  return Object.fromEntries(members.sort().map(([name, each]) => [name, held(each)]));
+}
 
 /** On failure prints every request, keeps pictures of open tabs. */
 export async function path(t, work) {
@@ -200,6 +214,33 @@ async function start() {
     return new Browser(page, await page.context().newCDPSession(page), journal);
   }
 
+  /** App's own code and SDK, without a phone: `phones/ios`. Takes what person wants, returns what person sees of it. */
+  async function iphone() {
+    const phone = spawn("phones/ios/.build/debug/phone", { stdio: ["pipe", "pipe", "inherit"] });
+    phones.push({ stop: async () => phone.kill() });
+    const lines = createInterface({ input: phone.stdout })[Symbol.asyncIterator]();
+    const tell = (what) => phone.stdin.write(`${JSON.stringify(what)}\n`);
+    tell({ do: "new", device: randomUUID() });
+    return async (what, more) => {
+      const now = Date.now() / 1000;
+      tell({ do: "clock", wall: now, forward: now });
+      tell({ do: what, n: 1, ...more });
+      for (;;) {
+        const { value } = await lines.next();
+        assert.ok(value, `iPhone's program ended at "${what}"`);
+        const { at, kept, ask, head, body, done, what: sees, failed, why } = JSON.parse(value);
+        if (done) return sees;
+        assert.ok(!failed, `iPhone, ${what}: ${why}`);
+        if (kept) tell({ do: "go", at });
+        if (!ask) continue;
+        const [method, path] = ask.split(" ");
+        const q = https.request({ port: proxy.address().port, servername: HOST, ca: cert, method, path, headers: { ...head, host: HOST } }).end(body);
+        const [r] = await once(q, "response");
+        tell({ do: "go", at, status: r.statusCode, body: await text(r) });
+      }
+    };
+  }
+
   const apps = [];
   /** Returns function that finds its page: new one after each restart. */
   async function desktop() {
@@ -262,7 +303,7 @@ async function start() {
   }
 
   return {
-    journal, refused, odd, icons, contexts, file, database, boot, kill, browser, desktop, android,
+    journal, refused, odd, icons, contexts, file, database, boot, kill, browser, desktop, android, iphone,
     /** `joe` has the saved vault from now on. Returns its export. */
     saved: async (joe) => {
       const read = (name) => JSON.parse(readFileSync(join(SAVED, name)));

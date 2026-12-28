@@ -7,10 +7,7 @@ import Networking
 import UserNotifications
 
 protocol AppContextHelper {}
-protocol ClientService {}
 protocol Fido2UserVerifiableCipherView {}
-protocol TreeNodeModel {}
-protocol CipherDecorativeIconDataView {}
 enum VaultListGroup: Equatable, Hashable { case archive, bankAccount, card, collection(id: String, name: String, organizationId: String), driversLicense, folder(id: String, name: String), identity, login, noFolder, passport, secureNote, sshKey, totp, trash }
 class ServerCommunicationConfigClientSingleton {}
 struct SSOCookieVendorRequestHandler: RequestHandler {
@@ -48,8 +45,6 @@ protocol SendService {
 protocol UserSessionStateService { func getVaultTimeout() async throws -> SessionTimeoutValue; func setVaultTimeout(_ value: SessionTimeoutValue) async throws }
 protocol VaultTimeoutService { func isLocked(userId: String) async -> Bool }
 struct PasswordHistoryData { var password: String?; var lastUsedDate: Date? }
-struct UserKeyData { var wrappedKey: String }
-struct CollectionData { var model: CollectionDetailsResponseModel? }
 // Core Data keeps an item as the JSON that the app makes of it
 struct CipherData { var model: CipherDetailsResponseModel? }
 struct FolderData { var id: String?; var model: FolderResponseModel? }
@@ -80,6 +75,7 @@ protocol KeychainRepository {
     func setRefreshToken(_ value: String, userId: String) async throws
 }
 protocol StateService {
+    func doesActiveAccountHavePremium() async -> Bool
     func isAuthenticated() async throws -> Bool
     func getAccount(userId: String?) async throws -> Account
     func setLoginRequest(_ value: LoginRequestNotification?) async
@@ -99,6 +95,12 @@ protocol StateService {
     func setUsesKeyConnector(_ uses: Bool, userId: String) async throws
     func setV2UpgradeToken(_ token: V2UpgradeToken?, userId: String) async
     func updateProfile(from profile: ProfileResponseModel, userId: String) async
+}
+/// Class of app with that name, without what feeds screens.
+final class DefaultVaultRepository {
+    let clientService: ClientService, cipherService: CipherService, stateService: StateService
+    init(_ client: ClientService, _ ciphers: CipherService, _ state: StateService) { (clientService, cipherService, stateService) = (client, ciphers, state) }
+    // app's: addCipher, updateCipher, shouldUnarchiveCipherOnUpdate
 }
 struct OrganizationData { var model: ProfileOrganizationResponseModel? }
 protocol AuthRepository { func logout(userId: String?, userInitiated: Bool) async throws }

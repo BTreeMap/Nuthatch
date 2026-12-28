@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createDecipheriv, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
-import { DOT, LEAKED, path } from "./world.mjs";
+import { DOT, LEAKED, held, path } from "./world.mjs";
 
 /** Password-protected export: https://bitwarden.com/help/encrypted-export */
 function unlock(file, password) {
@@ -14,17 +14,6 @@ function unlock(file, password) {
   assert.ok(createHmac("sha256", mac).update(iv).update(sealed).digest().equals(tag), "wrong password");
   const aes = createDecipheriv("aes-256-cbc", enc, iv);
   return JSON.parse(Buffer.concat([aes.update(sealed), aes.final()]));
-}
-
-/** App's own exports lack these. */
-const EXTRA = ["httpAuthenticationEnabled", "passwordRevisionDate"];
-/** In any order, without empty members. */
-function held(value) {
-  if (Array.isArray(value)) return value.map(held).sort((a, b) => String(a?.id).localeCompare(String(b?.id)));
-  if (/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value)) return Date.parse(value); // app always writes ms, SDK not
-  if (!value || typeof value !== "object") return value;
-  const members = Object.entries(value).filter(([name, each]) => !EXTRA.includes(name) && each !== null && each !== "" && !(Array.isArray(each) && each.length === 0));
-  return Object.fromEntries(members.sort().map(([name, each]) => [name, held(each)]));
 }
 
 test("a vault of December 2026", (t) => path(t, async (w) => {

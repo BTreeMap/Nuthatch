@@ -2,7 +2,7 @@
 
 Nuthatch = self-hosted Bitwarden server. Passkey only, personal vaults only. Rust core verified in Verus. Goal: rules that guard vault proved on code that runs.
 
-State: server, page (account, read-only vault) work. Tests run official Chromium extension, Linux desktop app and Android app, and own code of both phone apps as far as it talks to server. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too, and leave account key and passkey's key in `wrapped` as they are). Not tried: iOS on a phone, Firefox, Safari, desktop on macOS and Windows.
+State: server, page (account, read-only vault) work. Tests run official Chromium extension, Linux desktop app and Android app, and own code of both phone apps: iPhone's with its SDK, Android's as far as it talks to server. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too, and leave account key and passkey's key in `wrapped` as they are). Not tried: iOS on a phone, Firefox, Safari, desktop on macOS and Windows.
 
 ## How to use this file
 
@@ -128,8 +128,8 @@ Only run of real app is evidence:
 - `VERSION` in `api.rs` = Bitwarden server that we behave like. Its next monthly version is out (`scripts/app-tag.sh newest server "v*"`) = compare both tags in `src/Api`, `src/Identity`, `src/Notifications`, do here what personal vaults need, raise it. Tests do not show this: apps hardly look at version, and new rule of their server breaks nothing here.
 - `OLDEST_APP` next to it = oldest app that can sign in, one number for all apps: version is all they say about what they can do. First release of oldest monthly version we test, or Bitwarden's own limit if later (`src/Core/KeyManagement/Constants.cs`). Goes up with `VERSION`. Person reads "Update the app" only in answer to `connect/token`, and in extension to `assertion-options`: other refusals show as "An error has occurred".
 - Newest fails, oldest passes = Bitwarden's release did it, and people have it within days. Fix first, then own change.
-- `e2e` = person's main paths in official extension, desktop app and Android app (emulator), behind TLS proxy. New path = new step there. Run before claiming app works. Apps reach this machine only: Bitwarden's live flags change their screens. Flake may be server's: reproduce with 3 runs at once.
-- `phones/` = own code of both phone apps, unchanged, on small stand-ins for what iOS and Android give it. Runs without a phone, so test can lose any request and end app at any moment. Proves nothing about what is a stand-in there: screens, keychain, encryption, delivery of push.
+- `e2e` = person's main paths in official extension, desktop app and Android app (emulator), and in iPhone app's own code, behind TLS proxy. New path = new step there. Run before claiming app works. Apps reach this machine only: Bitwarden's live flags change their screens. Flake may be server's: reproduce with 3 runs at once.
+- `phones/` = own code of both phone apps, unchanged, on small stand-ins for what iOS and Android give it. Runs without a phone, so test can lose any request and end app at any moment. iPhone's has its real SDK, built for Linux from commit that app was built with, so what it saves is what app saves. Proves nothing about what is a stand-in there: screens, keychain, delivery of push, and Android's encryption, which e2e has.
 - Next release of phone app may need more: compiler, or program that stops with a name, says what stand-in lacks. Add that, nothing else.
 - Policy or flag needs run in each app it goes to.
 
@@ -270,11 +270,12 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 scripts/check.sh                        # proofs; verus and cargo-verus on PATH, version in checks.yml
 cargo bench --target x86_64-unknown-linux-musl
-phones/ios/build.sh newest              # Swift. phones/android/build.sh: Java, any GITHUB_TOKEN
+phones/ios/build.sh newest              # Swift. First time builds its SDK too: 10 minutes. phones/android/build.sh: Java, any GITHUB_TOKEN
 PHONE=$PWD/phones/ios/.build/debug/phone cargo test --test lives -- --ignored   # or phones/android/build/install/phone/bin/phone
 npm ci --prefix e2e
 e2e/apps.sh newest extension desktop && node --test --test-concurrency=4 e2e/*.test.mjs
 e2e/apps.sh newest extension android && node --test e2e/android.mjs             # emulator as in checks.yml
+e2e/apps.sh newest extension && node --test e2e/iphone.mjs                      # after phones/ios/build.sh
 ```
 
 ## Layout
@@ -302,7 +303,7 @@ e2e/apps.sh newest extension android && node --test e2e/android.mjs             
 | `frontend/src/{session,keys,passkey,api,sdk}.ts` | Who is signed in and what their keys do; SDK calls; WebAuthn; requests; loading SDK |
 | `frontend/src/lib/{accountKey,backup}.ts` | Nuthatch's own keys; form and password of a backup |
 | `frontend/src/ui`, `frontend/src/vault` | Account screens; vault, read-only |
-| `phones` | Programs around own code of phone apps. `pick.py` = which of its files, `system` = stand-ins |
+| `phones` | Programs around own code of phone apps. `pick.py` = what they take from it, `system` = stand-ins |
 | `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser, phone; `vaults` = saved accounts |
 | `frontend/icon/mark.svg` | Icon source. `frontend/icon/icons.sh` makes `frontend/public` from it |
 

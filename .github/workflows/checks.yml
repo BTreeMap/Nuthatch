@@ -89,7 +89,7 @@ jobs:
     permissions:
       contents: read
       packages: read # Android's SDK is one
-    cache-mode: read
+    cache-mode: write
     strategy:
       fail-fast: false
       matrix:
@@ -106,6 +106,7 @@ jobs:
       postgres: *postgres
     env:
       DATABASE_URL: *url
+      IPHONE: ${{ matrix.system == 'iPhone' && matrix.release || '' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -116,6 +117,18 @@ jobs:
       - name: Build frontend
         run: npm ci && npm run build
         working-directory: frontend
+      - &iphone-release
+        name: Look up the iPhone app's release
+        if: env.IPHONE
+        id: iphone
+        run: echo "tag=$(scripts/app-tag.sh "$IPHONE" ios "v*-bwpm")" >> "$GITHUB_OUTPUT"
+      # Takes minutes to build, and changes with the app only.
+      - name: Cache the iPhone app's SDK
+        if: env.IPHONE
+        uses: actions/cache@v6
+        with:
+          path: phones/ios/lib
+          key: iphone-sdk-${{ steps.iphone.outputs.tag }}-${{ hashFiles('phones/ios/build.sh') }}
       - name: Build phone
         run: ${{ matrix.folder }}/build.sh ${{ matrix.release }}
         env:
@@ -138,9 +151,10 @@ jobs:
     name: End-to-end tests (${{ matrix.name }})
     needs: image
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
+    cache-mode: read
     strategy:
       fail-fast: false
       matrix:
@@ -157,10 +171,19 @@ jobs:
           - name: newest Android app
             apps: newest extension android
             tests: android.mjs
+          - name: oldest iPhone app's code
+            apps: oldest extension
+            tests: iphone.mjs
+            iphone: oldest
+          - name: newest iPhone app's code
+            apps: newest extension
+            tests: iphone.mjs
+            iphone: newest
     services:
       postgres: *postgres
     env:
       DATABASE_URL: *url
+      IPHONE: ${{ matrix.iphone }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -180,6 +203,16 @@ jobs:
           nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics \
             > "$RUNNER_TEMP/android.log" 2>&1 &
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - *iphone-release
+      - name: Restore the iPhone app's SDK
+        if: env.IPHONE
+        uses: actions/cache/restore@v6
+        with:
+          path: phones/ios/lib
+          key: iphone-sdk-${{ steps.iphone.outputs.tag }}-${{ hashFiles('phones/ios/build.sh') }}
+      - name: Build the iPhone app's code
+        if: env.IPHONE
+        run: phones/ios/build.sh "$IPHONE"
       - name: Install Chromium and the apps
         run: |
           npm ci --prefix e2e
