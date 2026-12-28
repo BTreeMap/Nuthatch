@@ -20,17 +20,15 @@ export const account = await keys.makeAccount(sdk, user.id);
 const client = await keys.unlock(sdk, user, account.vaultKey, account.keys.accountKeys);
 const prf = crypto.getRandomValues(new Uint8Array(32));
 const { wrappedAccountKey } = await accountKey.create(prf, new Uint8Array(16));
-export const opener = new Opener(sdk, account.vaultKey, client, accountKey.open(prf, wrappedAccountKey));
+export const opener = new Opener(sdk, client, accountKey.open(prf, wrappedAccountKey));
 
-// Sealed whole, as apps do now, and as server sends it.
-export async function whole(content: object): Promise<Sealed> {
+// As an app seals it, and server sends it.
+export async function sealed(content: object): Promise<Sealed> {
     const now = new Date().toISOString();
     const view = { id: crypto.randomUUID(), collectionIds: [], name: "Shop", type: 1, favorite: false, reprompt: 0, organizationUseTotp: true, edit: true, viewPassword: true, creationDate: now, revisionDate: now, ...content };
     const { cipher } = await client.vault().ciphers().encrypt(view as unknown as CipherView);
-    return JSON.parse(JSON.stringify({ object: "cipherDetails", name: null, login: null, notes: null, fields: null, deletedDate: null, attachments: null, ...cipher }));
+    return JSON.parse(JSON.stringify({ object: "cipherDetails", deletedDate: null, attachments: null, ...cipher }));
 }
 
-// Sealed by member, as older apps did.
-export const itemKey = PureCrypto.make_aes256_cbc_hmac_key() as string;
-export const seal = (text: string, key = unb64(itemKey)) => PureCrypto.symmetric_encrypt_string(text, key);
-export const byMember = (content: object): Sealed => ({ id: "i", type: 1, favorite: false, key: PureCrypto.wrap_symmetric_key(unb64(itemKey), unb64(account.vaultKey)), name: seal("Shop"), data: null, ...content });
+export const keyOf = (item: Sealed) => PureCrypto.unwrap_symmetric_key(item.key as string, unb64(account.vaultKey));
+export const newKey = () => unb64(PureCrypto.make_aes256_cbc_hmac_key() as string);

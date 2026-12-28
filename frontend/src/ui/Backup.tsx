@@ -67,7 +67,7 @@ export function Backup() {
                     </span>
                 </div>
                 {made && made.attachments > 0 && <Note kind="warn">Attachments are not included</Note>}
-                {made && made.lacking.length > 0 && <Note kind="warn">Not saved in full: {made.lacking.join(", ")}.</Note>}
+                {made && made.unreadable > 0 && <Note kind="warn">Unreadable items are not included</Note>}
             </li>
             <li>
                 <Password opened={opened} onOpen={setOpened} />

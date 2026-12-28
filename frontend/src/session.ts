@@ -74,7 +74,7 @@ async function enter({ prf, id, answer }: passkey.Touched): Promise<void> {
     const option = token.UserDecryptionOptions.WebAuthnPrfOption;
     const account = accountKey.open(prf, option.WrappedAccountKey);
     const vaultKey = await keys.unwrap(s, option, prf);
-    const opener = held?.opener ?? new Opener(s, vaultKey, await keys.unlock(s, user, vaultKey, token.AccountKeys), account);
+    const opener = held?.opener ?? new Opener(s, await keys.unlock(s, user, vaultKey, token.AccountKeys), account);
     held = { user, vaultKey, account, opener, passkey: id, touched: Date.now() };
     api.begin(token, () => signOut("Your session has ended"));
     if (!state.user) become({ user });

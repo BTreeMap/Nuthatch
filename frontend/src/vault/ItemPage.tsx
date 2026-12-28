@@ -1,3 +1,4 @@
+import type { AttachmentView } from "@bitwarden/sdk-internal";
 import { Download, File, Fingerprint } from "lucide-react";
 import { CopyButton, day, Empty, IconButton, InPlace, Tile, Unread, Unroll, useAnswer } from "noiseless";
 import { nuthatch } from "../emblem.tsx";
@@ -6,7 +7,7 @@ import { useAction } from "../ui/useAction.ts";
 import type { Entry } from "./entries.ts";
 import { EntryTile } from "./EntryTile.tsx";
 import { FactRow } from "./FactRow.tsx";
-import { isEmpty, UNREADABLE, type Attachment } from "./item.ts";
+import { isEmpty } from "./item.ts";
 import { opened, saveFile, type Opened } from "./opened.ts";
 import { entry } from "./source.ts";
 
@@ -70,7 +71,7 @@ function Content({ entry, item }: { entry: Entry; item: Opened }) {
                         <div key={`p${i}`} className="fact">
                             <div className="grow">
                                 <dt className="soft small">Passkey</dt>
-                                <dd>{whose === UNREADABLE ? "Not readable" : whose}</dd>
+                                <dd>{whose}</dd>
                                 <dd className="soft small">Works only in a Bitwarden app</dd>
                             </div>
                             <Fingerprint size={20} aria-hidden />
@@ -102,9 +103,9 @@ function Content({ entry, item }: { entry: Entry; item: Opened }) {
     );
 }
 
-function FileRow({ entry, file }: { entry: Entry; file: Attachment }) {
+function FileRow({ entry, file }: { entry: Entry; file: AttachmentView }) {
     const { busy, error, run } = useAction();
-    const name = typeof file.fileName === "string" ? file.fileName : "Attachment";
+    const name = file.fileName ?? "Attachment";
     return (
         <li className="row">
             <Tile icon={File} />

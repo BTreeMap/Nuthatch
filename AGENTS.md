@@ -252,9 +252,9 @@ Here:
 - Break-glass vault = for when app is newer than server, or no app is at hand. Strict read-only: page that cannot write cannot damage vault. No code in `src/vault/` that creates, edits or deletes, ever.
 - `vault/item.ts` decides what item shows. Every text of item ends in one place, unknown members too (hidden, under own name). New item type works without change; `RULES` only gives better labels and order.
 - What cannot be opened says so. Never shorter list, never empty item. SDK calls item empty when it does not recognize sealed data: `Opener.open` refuses that.
-- Apps seal item as whole (`data`): SDK opens it. Older ones seal each member: page opens those itself, because SDK drops damaged member and reports success.
+- What SDK opens is shown. Page never judges how it was sealed: e2e does, and nobody loses a password over it.
 - One item at a time: SDK rejects whole list over one unknown type.
-- Backup = Bitwarden's password-protected export, made on page: `vault/export.ts` (contents), `lib/backup.ts` (form, password), `vault/backup.ts`. Apps import it. Nobody chooses password: people choose badly, and lose it. Page finds it again from file and passkey. SDK can export too, but drops bank accounts, licenses, passports and damaged items in silence: unused. Backup names what it lacks. No place for attachments in format: page says so.
+- Backup = Bitwarden's password-protected export, made on page: `vault/export.ts` (contents), `lib/backup.ts` (form, password), `vault/backup.ts`. Apps import it. Nobody chooses password: people choose badly, and lose it. Page finds it again from file and passkey. SDK can export too, but drops bank accounts, licenses, passports and damaged items in silence: unused. Page says when backup lacks an item. No place for attachments in format: page says so too.
 - Vault revision is read before items: page never hides a change.
 - Links in items: only `http` and `https` become links. Item text is data, never code.
 

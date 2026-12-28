@@ -1,4 +1,4 @@
-import { UNREADABLE, type Item, type Text } from "./item.ts";
+import type { Item } from "./item.ts";
 import type { Sealed } from "./open.ts";
 
 // No secret kept: item is opened again when someone looks.
@@ -6,7 +6,6 @@ export interface Entry {
     readonly id: string;
     readonly type: number;
     readonly name: string;
-    // Whole item, or its name.
     readonly unreadable: boolean;
     readonly sub: string;
     // Without `www`. Gives tile its tone.
@@ -37,7 +36,7 @@ const plain = (words: string) => words.normalize("NFKD").replace(/\p{M}/gu, "").
 
 export function entryOf(sealed: Sealed, item: Item | null): Entry {
     const { login, card, identity, bankAccount } = (item ?? {}) as Record<string, Record<string, unknown> | null | undefined>;
-    const addresses = ((login?.uris ?? []) as { uri?: Text }[]).map(({ uri }) => text(uri)).filter(Boolean);
+    const addresses = ((login?.uris ?? []) as { uri?: string }[]).map(({ uri }) => text(uri)).filter(Boolean);
     const site = addresses.map(siteOf).find(Boolean);
     const last = text(card?.number).slice(-4);
     const sub =
@@ -47,12 +46,12 @@ export function entryOf(sealed: Sealed, item: Item | null): Entry {
         [text(identity?.firstName), text(identity?.lastName)].filter(Boolean).join(" ") ||
         text(bankAccount?.bankName) ||
         (KINDS[sealed.type] ?? "Item");
-    const name = text(item?.name);
+    const name = item?.name ?? "";
     return {
         id: sealed.id,
         type: sealed.type,
-        name: name || (item && item.name !== UNREADABLE ? "No name" : "Not readable"),
-        unreadable: !item || item.name === UNREADABLE,
+        name: name || (item ? "No name" : "Not readable"),
+        unreadable: !item,
         sub,
         site,
         favorite: sealed.favorite,
