@@ -33,7 +33,7 @@ refused: Not found. Sync and try again.
   "push": {"pushTechnology":0,"vapidPublicKey":null}
   "server": {"name":"Nuthatch","url":"https://github.com/BTreeMap/Nuthatch"}
   "settings": {"disableUserRegistration":true,"suppressOnboardingInterstitials":true}
-  "version": "2026.10.1"
+  "version": "2026.11.4"
 }
 
 > nobody GET /api/alive
