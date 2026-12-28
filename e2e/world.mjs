@@ -187,10 +187,11 @@ async function start() {
     const home = file("desktop");
     mkdirSync(home);
     const { DBUS_SESSION_BUS_ADDRESS, PATH } = process.env;
-    apps.push(spawn("xvfb-run", ["-a", process.env.DESKTOP, "--no-sandbox", "--disable-gpu", "--no-proxy-server",
+    const app = spawn("xvfb-run", ["-a", process.env.DESKTOP, "--no-sandbox", "--disable-gpu", "--no-proxy-server",
       "--remote-debugging-port=0", `--ignore-certificate-errors-spki-list=${pin}`,
       `--host-resolver-rules=${names.join()}, MAP * ~NOTFOUND`,
-    ], { env: { DBUS_SESSION_BUS_ADDRESS, PATH, HOME: home, XDG_CONFIG_HOME: home, TMPDIR: home }, stdio: "ignore", detached: true }));
+    ], { env: { DBUS_SESSION_BUS_ADDRESS, PATH, HOME: home, XDG_CONFIG_HOME: home, TMPDIR: home }, stdio: "ignore", detached: true });
+    apps.push({ pid: app.pid, ended: once(app, "exit") });
     return async () => {
       for (const end = Date.now() + 30_000; ; await new Promise((done) => setTimeout(done, 200))) {
         try {
@@ -219,10 +220,13 @@ async function start() {
       assert.notEqual(others.length, refused.length, `no ${line}, only ${refused}`);
       refused.splice(0, Infinity, ...others);
     },
+    /** Also after crash of app: with anything left open this program never ends, nor says what failed. */
     stop: async () => {
-      for (const app of apps) {
-        process.kill(-app.pid, "SIGTERM"); // all it started, display too
-        await once(app, "exit");
+      for (const { pid, ended } of apps) {
+        try {
+          process.kill(-pid, "SIGTERM"); // all it started, display too
+        } catch {}
+        await ended;
       }
       for (const c of contexts) await c.close().catch(() => {});
       child.kill("SIGKILL");
