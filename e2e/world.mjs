@@ -40,6 +40,7 @@ export async function path(t, work) {
   try {
     await work(w);
     assert.deepEqual(w.refused, [], "no request was refused");
+    assert.deepEqual(w.odd, [], "every item is one encrypted blob");
   } catch (e) {
     console.error(w.journal.join("\n"));
     mkdirSync(failed, { recursive: true });
@@ -126,15 +127,28 @@ async function start() {
   /** answer to next request that begins so never arrives */
   let lost;
   const refused = [];
+  /** items that are not one encrypted blob */
+  const odd = [];
+  /** app's next save gets format of a later release */
+  let later = false;
   const t0 = Date.now();
   const proxy = tls.createServer({ key: readFileSync(file("key.pem")), cert }, (outer) => {
     const ours = outer.servername === HOST;
     const inner = net.connect(ours ? port : others.address().port, "127.0.0.1");
     if (ours) {
       let asked;
-      outer.on("data", (d) => (asked = d.toString("latin1").match(/^[A-Z]+ \S+(?= HTTP)/)?.[0] ?? asked));
+      let answer = Buffer.alloc(0);
+      outer.on("data", (d) => {
+        asked = d.toString("latin1").match(/^[A-Z]+ \S+(?= HTTP)/)?.[0] ?? asked;
+        const at = later ? d.indexOf(FORMAT) : -1;
+        if (at < 0) return;
+        d.write("2", at + FORMAT.length - 1);
+        later = false;
+      });
       inner.on("data", (d) => {
         const status = d.toString("latin1").match(/^HTTP\/1\.1 (\d+)/)?.[1];
+        answer = status ? d : Buffer.concat([answer, d]);
+        odd.push(...itemsIn(answer).filter((item) => !isBlob(item)).map((item) => `${asked}: ${JSON.stringify(item)}`));
         if (!status) return;
         if (lost && asked?.startsWith(lost)) {
           lost = undefined;
@@ -243,8 +257,9 @@ async function start() {
   }
 
   return {
-    journal, refused, icons, contexts, file, database, boot, kill, browser, desktop, android,
+    journal, refused, odd, icons, contexts, file, database, boot, kill, browser, desktop, android,
     lose: (begin) => (lost = begin),
+    later: () => (later = true),
     invite: (email) => execFileSync(binary, ["invite", email], { env }).toString().trim(),
     /** Refusals that must have come: taken off list. */
     expect: (line) => {
@@ -270,6 +285,32 @@ async function start() {
       rmSync(work, { recursive: true, force: true });
     },
   };
+}
+
+/** Items of an answer, once all of it is here. */
+function itemsIn(answer) {
+  const start = answer.indexOf("\r\n\r\n") + 4;
+  const head = answer.toString("latin1", 0, start);
+  const length = Number(head.match(/^content-length: +(\d+)/im)?.[1]);
+  if (!/^content-type: application\/json/im.test(head) || answer.length !== start + length) return [];
+  const items = [];
+  JSON.parse(answer.toString("utf8", start), (_, value) => (value?.object === "cipherDetails" && items.push(value), value));
+  return items;
+}
+
+/** In a request. */
+const FORMAT = String.raw`{\"format_version\":1`;
+/** Item as server has it. App sent only its type, key, reprompt and blob (`data`). */
+const MEMBERS =
+  "archivedDate,attachments,collectionIds,creationDate,data,deletedDate,edit,favorite,folderId,id,key,object," +
+  "organizationId,organizationUseTotp,permissions,reprompt,revisionDate,type,viewPassword";
+/** Another member or version = app has changed what it writes. */
+function isBlob(item) {
+  try {
+    return Object.keys(item).sort().join() === MEMBERS && JSON.parse(item.data).format_version === 1;
+  } catch {
+    return false;
+  }
 }
 
 /** Website with login form and passkeys. */
@@ -312,6 +353,15 @@ function phish(q, r) {
 }
 
 const exact = (name) => ({ name, exact: typeof name === "string" });
+
+/** Form of extension and desktop app. */
+export async function fillImport(page, text) {
+  await page.locator("bit-select").last().click();
+  await page.keyboard.type("Bitwarden (json)");
+  await page.keyboard.press("Enter");
+  await page.locator("textarea").last().fill(text);
+  await page.getByRole("button", { name: "Import", exact: true }).last().click();
+}
 
 /** One person: tab, passkey provider whose user always says yes, extension. */
 class Browser {
@@ -497,11 +547,7 @@ class Browser {
   /** `password`: of sealed file. */
   async import(text, password) {
     await this.open("/import");
-    await this.page.locator("bit-select").last().click();
-    await this.page.keyboard.type("Bitwarden (json)");
-    await this.page.keyboard.press("Enter");
-    await this.page.locator("textarea").last().fill(text);
-    await this.press("Import");
+    await fillImport(this.page, text);
     if (!password) return;
     await this.dialog().locator("input").fill(password);
     await this.answer(/Import/);

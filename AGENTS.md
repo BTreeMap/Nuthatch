@@ -177,6 +177,7 @@ Here:
 - `tests/answers/session.txt` = every route, whole answer, what other devices hear. New route or field = new lines there: `ANSWERS=write cargo test --test answers`, then read diff as app would.
 - Test never looks for free port by bind and close. Program that other thread starts holds copy of listener from fork to exec: connects succeed, then all reset. Server binds port 0 and prints it. Printed line = ready. Connect that succeeds = not proof.
 - `vault/item.ts` is total; `item.test.ts` checks it on 20,000 random shapes. e2e compares page's backup with app's own export, imports it, and opens one with a passkey alone after database is lost.
+- e2e's proxy reads every item in server's answers: one that is not a blob of version 1 fails its test (`isBlob`). Then an app writes something new: learn what, in its SDK, before changing anything here.
 - `src/vault/` can import nothing that writes: ESLint refuses.
 
 ## 7. Request does only needed work

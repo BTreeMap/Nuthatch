@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { test } from "node:test";
-import { ORIGIN, path } from "./world.mjs";
+import { ORIGIN, fillImport, path } from "./world.mjs";
 
 test("the desktop app", (t) => path(t, async (w) => {
   const joe = await w.browser();
@@ -17,7 +17,8 @@ test("the desktop app", (t) => path(t, async (w) => {
   const app = await w.desktop();
   let desk = await app();
   const press = (name) => desk.getByRole("button", { name }).first().click();
-  const signIn = async () => {
+  // app syncs again 3 s later, and would take back what person has changed by then
+  const signIn = () => joe.hears("/revision-date", async () => {
     await desk.locator("input[type=email]").fill("joe@example.org");
     await press("Continue");
     await press("Log in with device");
@@ -27,7 +28,7 @@ test("the desktop app", (t) => path(t, async (w) => {
     assert.ok((await ask.innerText()).includes(phrase.trim()), "both show the same phrase");
     await ask.getByRole("button", { name: "Approve" }).click();
     await desk.waitForURL(/#\/vault/);
-  };
+  });
   await desk.locator("environment-selector button").first().click();
   await desk.getByText(/self-hosted/i).first().click();
   await desk.getByLabel("Server URL").fill(ORIGIN);
@@ -41,9 +42,22 @@ test("the desktop app", (t) => path(t, async (w) => {
   await desk.locator(".cdk-overlay-container").getByText("Login", { exact: true }).click();
   await desk.getByLabel(/Item name/).fill("Bank");
   await desk.getByLabel("Username").first().fill("joe");
-  await desk.getByRole("button", { name: "Save", exact: true }).click();
+  const save = () => desk.getByRole("button", { name: "Save", exact: true }).click();
+  await save();
   await desk.getByText("Item added").waitFor();
-  await popup.lists(["Bank"]);
+  await press("Edit");
+  await desk.getByLabel("Username", { exact: true }).first().fill("joe@example.org");
+  await save();
+  await desk.getByText("Item saved").waitFor();
+  await press("More options");
+  await desk.getByRole("menuitem", { name: "Clone" }).click();
+  await desk.waitForFunction(() => [...document.querySelectorAll("input")].some((i) => i.value === "Bank - Clone"));
+  await save();
+  await desk.getByText("Bank - Clone", { exact: true }).first().waitFor();
+  await press("Import");
+  await fillImport(desk, JSON.stringify({ encrypted: false, folders: [], items: [{ type: 1, name: "Old mail", login: { username: "joe" } }] }));
+  await press(/^Ok$/i);
+  await popup.lists(["Bank", "Bank - Clone", "Old mail"]);
   await popup.add("Note", "Wifi");
   await popup.save("Item added");
   await desk.getByText("Wifi", { exact: true }).first().waitFor();

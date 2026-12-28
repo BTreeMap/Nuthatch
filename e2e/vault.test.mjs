@@ -233,4 +233,16 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   await app.reads("A total of 6 items were imported.");
   await joe.signInToPage();
   await joe.reads(/^Vault changed since/);
+
+  // app of a later release writes what nobody here can open: server keeps it, page says so
+  w.later();
+  await app.add("Note", "Tomorrow");
+  await app.page.getByRole("button", { name: "Save", exact: true }).last().click();
+  for (const end = Date.now() + 20_000; w.odd.length === 0; await page.waitForTimeout(100)) assert.ok(Date.now() < end, "nobody noticed");
+  await joe.signInToPage();
+  await joe.backUp();
+  await joe.reads("Unreadable items are not included");
+  await page.getByRole("link", { name: /^Vault/ }).click();
+  await joe.reads("Not readable");
+  w.odd.length = 0;
 }));

@@ -39,12 +39,17 @@ test("the Android app", (t) => path(t, async (w) => {
   await phone.type("#LoginUsernameEntry", "joe");
   await phone.tap("#SaveButton");
   await phone.see("Login saved");
-  await popup.lists(["Bank"]);
+  await phone.tap("#EditItemButton");
+  await phone.type("#LoginUsernameEntry", "2");
+  await joe.hears("200 PUT /api/ciphers/", () => phone.tap("#SaveButton"));
+  await phone.tap("#HeaderBarOptionsButton", "Clone");
+  await joe.hears("200 POST /api/ciphers", () => phone.tap("#SaveButton"));
+  await popup.lists(["Bank", "Bank - Clone"]);
   writeFileSync(w.file("map.png"), DOT);
   await popup.add("Note", "Wifi");
   await popup.save("Item added");
   await popup.attach("Wifi", w.file("map.png"));
-  await phone.tap("#CloseButton", "#HeaderBarOptionsButton", "Sync", "#SecureNoteFilter", "Wifi", "map.png");
+  await phone.tap("#CloseButton", "#CloseButton", "#HeaderBarOptionsButton", "Sync", "#SecureNoteFilter", "Wifi", "map.png");
   await phone.see("Preview");
 
   // vault opens without server
