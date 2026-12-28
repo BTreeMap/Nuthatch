@@ -74,8 +74,9 @@ fun say(vararg what: Pair<String, Any>) {
 var wall = 0L
 var forward = 0L
 
-/** Requests on their way: each waits here for its answer. */
+/** Requests on their way: each waits here for its answer. Header [CALLER] = thread that made it. */
 object Wire {
+    const val CALLER = "Caller"
     private val open = ConcurrentHashMap<Int, HttpExchange>()
     private val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
     val address = "http://127.0.0.1:${server.address.port}"
@@ -83,17 +84,17 @@ object Wire {
     init {
         server.createContext("/") {
             val at = next()
-            val head = it.requestHeaders.mapValues { (_, values) -> JsonPrimitive(values.first()) }
+            val head = (it.requestHeaders - CALLER).mapValues { (_, values) -> JsonPrimitive(values.first()) }
             say("ask" to "${it.requestMethod} ${it.requestURI}", "at" to at, "head" to JsonObject(head), "body" to it.requestBody.readBytes().decodeToString())
             open[at] = it
-            app.turns.asked(1)
+            app.turns.asked(at, it.requestHeaders.getFirst(CALLER).toLong())
         }
         server.start()
     }
 
     fun answer(at: Int, status: Int?, body: String) {
         val it = open.remove(at)!!
-        app.turns.asked(-1)
+        app.turns.answered(at)
         if (status != null) {
             val bytes = body.toByteArray()
             it.sendResponseHeaders(status, if (bytes.isEmpty()) -1 else bytes.size.toLong())
@@ -162,7 +163,10 @@ class App(private val settings: SharedPreferences, private val folder: File) {
             field[retrofits] = (field[retrofits] as OkHttpClient).newBuilder()
                 .dispatcher(calls)
                 .dns { name -> throw IOException("nothing here asks $name") }
-                .addInterceptor { if (ended) throw IOException("ended") else it.proceed(it.request()) }
+                .addInterceptor {
+                    if (ended) throw IOException("ended")
+                    it.proceed(it.request().newBuilder().header(Wire.CALLER, "${Thread.currentThread().threadId()}").build())
+                }
                 .build()
         }
         graph.get<EnvironmentRepository>().environment = Environment.SelfHosted(EnvironmentUrlDataJson(Wire.address))
