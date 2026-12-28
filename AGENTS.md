@@ -30,7 +30,7 @@ State: server, page (account, read-only vault) work. Tests run official Chromium
 Server stores bytes it cannot open:
 - Vault items, wrapped keys, passkey key sets = opaque bytes. Server never decrypts them; reads only JSON member names of item to separate its own from app's.
 - No recovery code, no escrow, no operator bypass: each would be second key. Page asks for second passkey right after first.
-- V2 account encryption only.
+- Account encryption version 2 only. Item = one encrypted blob, opened by SDK. No other version or item format exists here. Daily app run proves it.
 
 Keys stay in page, and go when it goes:
 - PRF output never leaves browser. `passkey.ts` builds JSON sent to server field by field. Vault key and account key never leave `session.ts`: screens get functions, not key.
