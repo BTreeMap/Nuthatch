@@ -444,7 +444,7 @@ fn sign_in(app: &mut App, g: &Grant, out: &mut Vec<u8>) -> Answer {
     out.raw(r#","Kdf":0,"KdfIterations":600000,"KdfMemory":null,"KdfParallelism":null"#);
     out.raw(r#","ForcePasswordReset":false,"ResetMasterPassword":false,"MasterPasswordPolicy":null"#);
     // Android opens vault with approved key only when it finds one here too
-    let android = matches!(&*g.device_type, "0" | "16");
+    let android = g.device_type == "0";
     if let Some(key) = approved.filter(|_| android) {
         out.raw(r#","Key":"#).text(&String::from_utf8_lossy(&key));
     }
@@ -878,7 +878,6 @@ fn device_type(n: u8) -> &'static str {
         11 => "Opera",
         12 => "Edge",
         14 => "Unknown Browser",
-        16 => "Android",
         17 => "Safari",
         19 => "Vivaldi Extension",
         20 => "Safari Extension",
