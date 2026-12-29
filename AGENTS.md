@@ -237,7 +237,8 @@ Here:
 - `unsafe` forbidden in `server`, `http` and `postgres` crates.
 - `crates/http`, `crates/postgres` know nothing of Nuthatch: no route, no SQL, no key. `http` = bytes in caller's buffers, no I/O. `postgres` = one socket, no thread; `Session` waits, `Nonblocking` never does. Which headers, statements and settings this server wants = `http.rs`, `store.rs`, `db.rs`, `reader.rs`, `parts.rs`.
 - Bitwarden's `sdk-internal` only on page, exact version from npm, never patched: bundler minifies its script, WebAssembly served as published. Server crates never depend on it.
-- Copies that change together: Rust version in `rust-toolchain.toml`, `Cargo.toml` `rust-version`, `Dockerfile`, and `VERUS_VERSION` in `checks.yml`. Rust version = the one Verus is built with (`version.json` in its release): `cargo verus` refuses crate with higher `rust-version`. Icon: `frontend/icon/mark.svg` is source, `emblem.tsx` repeats its paths.
+- Copies that change together: Rust version in `rust-toolchain.toml`, `Dockerfile`; `VERUS_VERSION`, `VERUS_SHA256` in `checks.yml` and `vstd`, `verus_builtin`, `verus_builtin_macros` in `crates/core`. Icon: `frontend/icon/mark.svg` is source, `emblem.tsx` repeats its paths.
+- `rust-version` in `Cargo.toml` = Rust that Verus is built with (`version.json` in its release): `cargo verus` refuses crate that asks for a newer one, and clippy refuses functions that this one lacks. Server itself is built with the Rust of `rust-toolchain.toml`.
 - CI downloads that are not official actions: pinned by version and SHA-256. Bitwarden's apps are not: section 5.
 - Licence = MIT: source, binary, image, `Cargo.toml`. README caveat about SDK stays one line.
 
@@ -270,6 +271,7 @@ Here:
 - One item at a time: SDK rejects whole list over one unknown type.
 - Backup = Bitwarden's password-protected export, made on page: `vault/export.ts` (contents), `lib/backup.ts` (form, password), `vault/backup.ts`. Apps import it. Nobody chooses password: people choose badly, and lose it. Page finds it again from file and passkey. SDK can export too, but drops bank accounts, licenses, passports and damaged items in silence: unused. Page says when backup lacks an item. No place for attachments in format: page says so too.
 - Vault revision is read before items: page never hides a change.
+- Refresh fails while old answer is shown: Devices and Passkeys say so over their headings, since person acts on what they show. Vault keeps quiet: read-only, read since this sign-in, next visit asks again. No heading only to say so.
 - Links in items: only `http` and `https` become links. Item text is data, never code.
 
 ## Commands

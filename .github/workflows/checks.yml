@@ -255,8 +255,8 @@ jobs:
     permissions:
       contents: read
     env:
-      VERUS_VERSION: 0.2026.12.06.d8ac11a
-      VERUS_SHA256: 48b15010f46aa5a8f9bf3452dd8729643db2b99bd536dc74367310e15a156d0e
+      VERUS_VERSION: 0.2026.12.27.fb52791
+      VERUS_SHA256: 5ba9497f2f90cf652b3aced4b5cb259cac6345b69f47c4c704c6a8702e78ac75
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -266,6 +266,7 @@ jobs:
           curl -fsSL -o verus.zip "https://github.com/verus-lang/verus/releases/download/release%2F${VERUS_VERSION}/verus-${VERUS_VERSION}-x86-linux.zip"
           echo "$VERUS_SHA256  verus.zip" | sha256sum -c
           unzip -q verus.zip
+          rustup toolchain install --profile minimal "$(grep -o '[0-9.]*-x86_64-unknown-linux-gnu' verus-x86-linux/version.json)"
           echo "$PWD/verus-x86-linux" >> "$GITHUB_PATH"
       - name: Check proofs
         run: scripts/check.sh
