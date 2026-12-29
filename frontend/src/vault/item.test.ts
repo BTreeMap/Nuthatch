@@ -7,7 +7,7 @@ const facts = (more: object) => show(item(more)).facts.map(({ label, text, kind 
 
 test("a login shows its members in a useful order, notes last", () => {
     const login = { totp: "JBSW", password: "p", username: "joe", uris: [{ uri: "https://a.example", uriChecksum: "c", match: 1 }, { uri: "https://b.example" }] };
-    assert.deepEqual(facts({ notes: "n", login, fields: [{ name: "PIN", value: "42", type: 1 }, { name: "On", value: "true", type: 2 }, { name: "Same", type: 3, linkedId: 100 }] }), [
+    assert.deepEqual(facts({ notes: "n", login, fields: [{ name: "PIN", value: "42", type: 1 }, { name: "On", value: "true", type: 2 }, { name: "Same", type: 3, linkedId: 100 }, { name: "Later", value: "", type: 0 }, { value: "x", type: 0 }] }), [
         ["Username", "joe", "text"],
         ["Password", "p", "secret"],
         ["One-time code", "JBSW", "code"],
@@ -16,6 +16,8 @@ test("a login shows its members in a useful order, notes last", () => {
         ["PIN", "42", "secret"],
         ["On", "Yes", "text"],
         ["Same", "Linked to another field", "text"],
+        ["Later", "", "text"],
+        ["Field", "x", "text"],
         ["Notes", "n", "text"],
     ]);
 });
