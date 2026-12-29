@@ -3,7 +3,7 @@
   "folders": [
     {
       "name": "Paperwork",
-      "id": "57cc996f-d4b5-45f6-be7e-c950d1c2f0b4"
+      "id": "22ac2526-2869-4ffc-62b6-b518ab876895"
     }
   ],
   "items": [
@@ -11,9 +11,9 @@
       "type": 6,
       "favorite": false,
       "reprompt": 0,
-      "id": "9303d5f8-283b-cb3e-f3ac-9c2c493b6715",
+      "id": "bc4f90e6-a168-0eb2-69ed-2bb8285075cc",
       "collectionIds": null,
-      "folderId": "57cc996f-d4b5-45f6-be7e-c950d1c2f0b4",
+      "folderId": "22ac2526-2869-4ffc-62b6-b518ab876895",
       "name": "My bank",
       "fields": [],
       "bankAccount": {
@@ -29,14 +29,14 @@
         "bankContactPhone": "555-0101"
       },
       "passwordHistory": [],
-      "creationDate": "2026-12-28T03:12:28.745Z",
-      "revisionDate": "2026-12-28T03:12:28.749Z"
+      "creationDate": "2026-12-29T22:06:19.385Z",
+      "revisionDate": "2026-12-29T22:06:19.386Z"
     },
     {
       "type": 3,
       "favorite": false,
       "reprompt": 0,
-      "id": "a742bc88-4a21-8d44-165f-562b3f3956c7",
+      "id": "e081542b-4d8b-a427-5953-6189d702c568",
       "collectionIds": null,
       "name": "My card",
       "fields": [],
@@ -49,14 +49,14 @@
         "code": "737"
       },
       "passwordHistory": [],
-      "creationDate": "2026-12-28T03:12:28.745Z",
-      "revisionDate": "2026-12-28T03:12:28.752Z"
+      "creationDate": "2026-12-29T22:06:19.385Z",
+      "revisionDate": "2026-12-29T22:06:19.387Z"
     },
     {
       "type": 4,
       "favorite": false,
       "reprompt": 0,
-      "id": "5bdf275b-0295-7147-90e7-df17bd7dd523",
+      "id": "fbd36f44-5229-bcdd-1aba-228283a9a80b",
       "collectionIds": null,
       "name": "My identity",
       "fields": [],
@@ -81,14 +81,14 @@
         "licenseNumber": "D0000"
       },
       "passwordHistory": [],
-      "creationDate": "2026-12-28T03:12:28.745Z",
-      "revisionDate": "2026-12-28T03:12:28.748Z"
+      "creationDate": "2026-12-29T22:06:19.385Z",
+      "revisionDate": "2026-12-29T22:06:19.388Z"
     },
     {
       "type": 5,
       "favorite": false,
       "reprompt": 0,
-      "id": "5fe097a1-d303-408b-cbcd-6f0aba7c9b93",
+      "id": "d130246d-aef2-d76b-70d2-b790c17f038e",
       "collectionIds": null,
       "name": "My key",
       "fields": [],
@@ -98,16 +98,16 @@
         "keyFingerprint": "SHA256:test"
       },
       "passwordHistory": [],
-      "creationDate": "2026-12-28T03:12:28.745Z",
-      "revisionDate": "2026-12-28T03:12:28.750Z"
+      "creationDate": "2026-12-29T22:06:19.385Z",
+      "revisionDate": "2026-12-29T22:06:19.389Z"
     },
     {
       "type": 7,
       "favorite": false,
       "reprompt": 0,
-      "id": "4c91aa2b-0489-36c0-7f27-f389651f050e",
+      "id": "61634554-ea86-575b-689d-57f30be54e29",
       "collectionIds": null,
-      "folderId": "57cc996f-d4b5-45f6-be7e-c950d1c2f0b4",
+      "folderId": "22ac2526-2869-4ffc-62b6-b518ab876895",
       "name": "My license",
       "fields": [],
       "driversLicense": {
@@ -124,14 +124,14 @@
         "licenseClass": "G"
       },
       "passwordHistory": [],
-      "creationDate": "2026-12-28T03:12:28.745Z",
-      "revisionDate": "2026-12-28T03:12:28.746Z"
+      "creationDate": "2026-12-29T22:06:19.385Z",
+      "revisionDate": "2026-12-29T22:06:19.390Z"
     },
     {
       "type": 1,
       "favorite": true,
       "reprompt": 1,
-      "id": "56ceeb86-359e-5442-43ff-b751bdbcd5eb",
+      "id": "5c64498a-eaaa-b185-f2a0-2c7842bd5c41",
       "collectionIds": null,
       "name": "My mail",
       "notes": "你好, two\nlines",
@@ -185,16 +185,16 @@
           "lastUsedDate": "2026-12-01T10:00:00.123Z"
         }
       ],
-      "creationDate": "2026-12-28T03:12:28.745Z",
-      "revisionDate": "2026-12-28T03:12:28.747Z"
+      "creationDate": "2026-12-29T22:06:19.385Z",
+      "revisionDate": "2026-12-29T22:06:19.391Z"
     },
     {
       "type": 8,
       "favorite": false,
       "reprompt": 0,
-      "id": "d78f794c-b1c9-6b9c-f6d4-3bbe88dc6be9",
+      "id": "9ec083dc-84de-b353-9dc1-66f3e096a455",
       "collectionIds": null,
-      "folderId": "57cc996f-d4b5-45f6-be7e-c950d1c2f0b4",
+      "folderId": "22ac2526-2869-4ffc-62b6-b518ab876895",
       "name": "My passport",
       "fields": [],
       "passport": {
@@ -213,14 +213,14 @@
         "expirationDate": "2034-05-06"
       },
       "passwordHistory": [],
-      "creationDate": "2026-12-28T03:12:28.745Z",
-      "revisionDate": "2026-12-28T03:12:30.998Z"
+      "creationDate": "2026-12-29T22:06:19.385Z",
+      "revisionDate": "2026-12-29T22:06:21.926Z"
     },
     {
       "type": 2,
       "favorite": false,
       "reprompt": 0,
-      "id": "37271385-926c-4131-3a6f-eef4f4a31ffa",
+      "id": "a2b82f97-4680-1822-cd09-a8ecbdc8f16f",
       "collectionIds": null,
       "name": "My wifi",
       "notes": "guest, guest",
@@ -229,8 +229,8 @@
         "type": 0
       },
       "passwordHistory": [],
-      "creationDate": "2026-12-28T03:12:28.745Z",
-      "revisionDate": "2026-12-28T03:12:28.753Z"
+      "creationDate": "2026-12-29T22:06:19.385Z",
+      "revisionDate": "2026-12-29T22:06:19.393Z"
     }
   ]
 }

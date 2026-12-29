@@ -182,7 +182,7 @@ fn the_page_gets_back_the_keys_it_made_for_each_passkey() {
     let options = page.call("POST", "/api/webauthn/options", Value::Null).ok().json();
     let second = Passkey::new(first.user.clone());
     let mut new = new_passkey(&second, &options["options"]);
-    (new["wrappedAccountKey"], new["wrappedPasskeyKey"]) = (json!("1.YWNjb3VudCAy"), json!("1.cGFzc2tleSAy"));
+    (new["wrappedAccountKey"], new["wrappedSlotKey"]) = (json!("1.YWNjb3VudCAy"), json!("1.c2xvdCAy"));
     page.call("POST", "/api/webauthn", new.clone()).ok();
 
     let id =
@@ -190,7 +190,7 @@ fn the_page_gets_back_the_keys_it_made_for_each_passkey() {
     let list = page.get("/api/webauthn")["data"].clone();
     for (key, made) in [(&first, wrapped()), (&second, new)] {
         let listed = list.as_array().unwrap().iter().find(|p| p["credentialId"] == id(key)).unwrap();
-        assert_eq!(listed["wrappedPasskeyKey"], made["wrappedPasskeyKey"]);
+        assert_eq!(listed["wrappedSlotKey"], made["wrappedSlotKey"]);
         assert_eq!(account_key(App::page(&s, key)), made["wrappedAccountKey"]);
         assert_eq!(account_key(App::login(&s, key, 1)), Value::Null, "apps have no use for it");
     }

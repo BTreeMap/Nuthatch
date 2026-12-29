@@ -52,7 +52,7 @@ struct Wrapped<T> {
     /// page's own (`accountKey.ts`): this passkey opens it
     wrapped_account_key: T,
     /// account key opens it
-    wrapped_passkey_key: T,
+    wrapped_slot_key: T,
 }
 
 /// `Ask::info` in core.
@@ -188,7 +188,7 @@ pub fn passkeys(app: &App, c: &Claims, out: &mut Vec<u8>) -> Answer {
             .raw(r#","name":"#)
             .text(&i.name);
         out.raw(r#","creationDate":"#).date(i.created).raw(r#","credentialId":"#).text(&i.id);
-        out.raw(r#","wrappedPasskeyKey":"#).text(&w.wrapped_passkey_key).raw("}");
+        out.raw(r#","wrappedSlotKey":"#).text(&w.wrapped_slot_key).raw("}");
     });
     out.raw("}");
     Ok(())
