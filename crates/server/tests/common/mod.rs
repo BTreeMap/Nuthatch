@@ -2,8 +2,12 @@
 #![allow(dead_code, reason = "each test file uses a part")]
 
 use aws_lc_rs::digest::{SHA256, digest};
+use aws_lc_rs::encoding::{AsDer, PublicKeyX509Der};
 use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+use aws_lc_rs::rsa;
+use aws_lc_rs::signature::{
+    ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, Ed25519KeyPair, KeyPair, RSA_PKCS1_SHA256,
+};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 pub use nuthatch_postgres::{Row, Session, Target};
@@ -11,9 +15,10 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::process::{Child, ChildStderr, Command, Stdio};
-use std::sync::Arc;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const ORIGIN: &str = "https://vault.example.org";
@@ -72,15 +77,21 @@ pub fn copy(from: &mut Session, to: &Server, which: &str) {
 
 pub struct Process {
     child: Child,
-    said: BufReader<ChildStderr>,
+    /// locked by nobody: tests share server between threads
+    said: Mutex<Receiver<String>>,
 }
 
 impl Process {
     /// Empty: it has ended.
+    #[track_caller]
     pub fn line(&mut self) -> String {
-        let mut line = String::new();
-        self.said.read_line(&mut line).unwrap();
-        line
+        match self.said.get_mut().unwrap().recv_timeout(LATE) {
+            Err(RecvTimeoutError::Timeout) => {
+                self.child.kill().unwrap();
+                panic!("the server says nothing");
+            }
+            line => line.unwrap_or_default(),
+        }
     }
 }
 
@@ -103,6 +114,15 @@ pub fn disconnect(s: &Server, which: &str) -> usize {
          AND application_name = 'nuthatch' AND pid <> pg_backend_pid() AND {which}"
     ))
     .len()
+}
+
+/// Nothing that this account changes is saved.
+pub fn refuse(s: &Server, owner: &str) {
+    s.sql("CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''the disk is full''; END'");
+    s.sql(&format!(
+        "CREATE TRIGGER refuse BEFORE INSERT ON nuthatch_log FOR EACH ROW WHEN (NEW.owner = '{owner}') \
+         EXECUTE FUNCTION refuse()"
+    ));
 }
 
 /// By process in PostgreSQL.
@@ -223,11 +243,14 @@ impl Server {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let said = BufReader::new(child.stderr.take().unwrap());
-        Process { child, said }
+        let lines = BufReader::new(child.stderr.take().unwrap()).lines();
+        let (tell, said) = channel();
+        std::thread::spawn(move || lines.map_while(Result::ok).try_for_each(|line| tell.send(line + "\n")));
+        Process { child, said: Mutex::new(said) }
     }
 
     /// Process is server once it says where it listens. Err: its last words.
+    #[track_caller]
     pub fn adopt(&mut self, mut process: Process) -> Result<(), String> {
         let mut said = String::new();
         loop {
@@ -272,6 +295,7 @@ impl Server {
         self.process.as_ref().unwrap().child.id()
     }
 
+    #[track_caller]
     pub fn line(&mut self) -> String {
         self.process.as_mut().unwrap().line()
     }
@@ -317,7 +341,7 @@ impl Server {
         if let Some(Process { mut child, said }) = self.process.take() {
             child.kill().unwrap();
             child.wait().unwrap();
-            said.lines().for_each(|line| self.accept(&line.unwrap()));
+            said.into_inner().unwrap().iter().for_each(|line| self.accept(&line));
         }
     }
 
@@ -591,6 +615,16 @@ impl Http {
         why != ErrorKind::WouldBlock
     }
 
+    /// Server hangs up, and says nothing more.
+    pub fn ends(&mut self) -> bool {
+        let why = loop {
+            if let Err(e) = self.fill() {
+                break e.kind();
+            }
+        };
+        self.buf.is_empty() && why == ErrorKind::UnexpectedEof
+    }
+
     /// No answer yet.
     pub fn waits(&mut self) -> bool {
         !self.is_over() && self.buf.is_empty()
@@ -659,8 +693,41 @@ impl Http {
     }
 }
 
+enum Pair {
+    Es256(EcdsaKeyPair),
+    Ed25519(Ed25519KeyPair),
+    Rs256(rsa::KeyPair),
+}
+
+impl Pair {
+    /// `SubjectPublicKeyInfo`, as browsers give it
+    fn public(&self) -> PublicKeyX509Der<'static> {
+        match self {
+            Pair::Es256(pair) => pair.public_key().as_der(),
+            Pair::Ed25519(pair) => pair.public_key().as_der(),
+            Pair::Rs256(pair) => pair.public_key().as_der(),
+        }
+        .unwrap()
+    }
+
+    fn sign(&self, message: &[u8]) -> Vec<u8> {
+        let random = SystemRandom::new();
+        match self {
+            Pair::Es256(pair) => pair.sign(&random, message).unwrap().as_ref().to_vec(),
+            Pair::Ed25519(pair) => pair.sign(message).as_ref().to_vec(),
+            Pair::Rs256(pair) => {
+                let mut signature = vec![0; pair.public_modulus_len()];
+                pair.sign(&RSA_PKCS1_SHA256, &random, message, &mut signature).unwrap();
+                signature
+            }
+        }
+    }
+}
+
 pub struct Passkey {
-    key: EcdsaKeyPair,
+    pair: Pair,
+    /// what browser calls its kind
+    pub alg: i64,
     pub id: Vec<u8>,
     pub user: Vec<u8>,
     pub flags: u8,
@@ -668,9 +735,18 @@ pub struct Passkey {
 
 impl Passkey {
     pub fn new(user: Vec<u8>) -> Passkey {
-        let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_ASN1_SIGNING).unwrap();
-        let id = digest(&SHA256, key.public_key().as_ref()).as_ref()[..20].to_vec();
-        Passkey { key, id, user, flags: 5 }
+        Passkey::of(-7, user)
+    }
+
+    pub fn of(alg: i64, user: Vec<u8>) -> Passkey {
+        let pair = match alg {
+            -7 => Pair::Es256(EcdsaKeyPair::generate(&ECDSA_P256_SHA256_ASN1_SIGNING).unwrap()),
+            -8 => Pair::Ed25519(Ed25519KeyPair::generate().unwrap()),
+            -257 => Pair::Rs256(rsa::KeyPair::generate(rsa::KeySize::Rsa2048).unwrap()),
+            _ => panic!("no test key of kind {alg}"),
+        };
+        let id = digest(&SHA256, pair.public().as_ref()).as_ref()[..20].to_vec();
+        Passkey { pair, alg, id, user, flags: 5 }
     }
 
     fn auth(&self, rp: &str, flags: u8) -> Vec<u8> {
@@ -689,15 +765,11 @@ impl Passkey {
         auth.extend([0; 16]);
         auth.extend((self.id.len() as u16).to_be_bytes());
         auth.extend(&self.id);
-        let spki = aws_lc_rs::encoding::AsDer::<aws_lc_rs::encoding::PublicKeyX509Der>::as_der(
-            self.key.public_key(),
-        )
-        .unwrap();
         json!({
             "authenticatorData": B64.encode(auth),
             "clientDataJSON": B64.encode(Self::client("webauthn.create", options["challenge"].as_str().unwrap(), origin)),
-            "publicKey": B64.encode(spki.as_ref()),
-            "publicKeyAlgorithm": -7,
+            "publicKey": B64.encode(self.pair.public().as_ref()),
+            "publicKeyAlgorithm": self.alg,
         })
     }
 
@@ -707,7 +779,6 @@ impl Passkey {
         let auth = self.auth(options["rpId"].as_str().unwrap(), self.flags);
         let client = Self::client("webauthn.get", options["challenge"].as_str().unwrap(), origin);
         let signed = [&auth, digest(&SHA256, &client).as_ref()].concat();
-        let signature = self.key.sign(&SystemRandom::new(), &signed).unwrap();
         json!({
             "id": B64.encode(&self.id),
             "rawId": B64.encode(&self.id),
@@ -716,7 +787,7 @@ impl Passkey {
             "response": {
                 "authenticatorData": B64.encode(auth),
                 "clientDataJSON": B64.encode(client),
-                "signature": B64.encode(signature.as_ref()),
+                "signature": B64.encode(self.pair.sign(&signed)),
                 "userHandle": B64.encode(&self.user),
             },
         })

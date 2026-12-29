@@ -378,3 +378,29 @@ impl Relay {
         Ok(granted.access_token)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_request_to_sign_in_gets_too_old() {
+        let account = [(); 4].map(|()| String::new());
+        let [id, key, relay, identity] = account;
+        let mut relay = Relay::new(Account { id, key, relay, identity });
+        for (topic, id) in [(Topic::Vault, 0), (Topic::Asked, 1), (Topic::Asked, 2)] {
+            relay.take(Job::Tell(News { uid: 1, topic, id, by: None, at: 0 }));
+        }
+        for (about, task) in &mut relay.tasks {
+            task.turn.due += PAUSE;
+            if *about != About::SignIn(2) {
+                task.came -= STALE;
+            }
+        }
+        // has its turn, and nothing to do
+        relay.tasks.insert(About::Vault(2), Task { came: Instant::now(), job: None, turn: Turn::now() });
+        relay.step();
+        assert!(relay.tasks.contains_key(&About::Vault(1)) && relay.tasks.contains_key(&About::SignIn(2)));
+        assert_eq!(relay.tasks.len(), 2);
+    }
+}

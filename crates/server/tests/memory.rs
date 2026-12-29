@@ -230,7 +230,8 @@ fn a_full_vault_still_works() {
     let mut s = Server::new();
     s.env.push(("NUTHATCH_MEMORY", megabytes.to_string()));
     s.boot();
-    let mut app = App::login(&s, &join(&s, "a@example.org"), 1);
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
     // nearly a quarter of vault: item counts as 12,300 bytes with what is around it
     let items = (megabytes / 8).min(256) * (1 << 20) / 4 / 12_900;
     let quarter = || import(items, 10_000);
@@ -260,8 +261,20 @@ fn a_full_vault_still_works() {
     let mut less = cipher("a");
     less["lastKnownRevisionDate"] = app.get(&format!("/api/ciphers/{last}"))["revisionDate"].clone();
     app.call("PUT", &format!("/api/ciphers/{last}"), less).ok();
-    before.push(app.call("POST", "/api/ciphers", large()).ok().json()["id"].as_str().unwrap().to_owned());
+    let made = app.call("POST", "/api/ciphers", large()).ok().json();
+    let last = made["id"].as_str().unwrap().to_owned();
     full(app.call("POST", "/api/ciphers", large()));
+    // and so is one byte more in place of all others
+    let mut more = cipher(&"x".repeat(700_001));
+    more["lastKnownRevisionDate"] = made["revisionDate"].clone();
+    app.call("PUT", &format!("/api/ciphers/{last}"), more).ok();
+    before.push(last);
+    // passkeys count too
+    let mut page = App::page(&s, &key);
+    let options = page.call("POST", "/api/webauthn/options", Value::Null).ok().json();
+    let mut second = new_passkey(&Passkey::new(key.user.clone()), &options["options"]);
+    second["encryptedPrivateKey"] = json!(format!("2.{}|a|b", "x".repeat(700_000)));
+    full(page.call("POST", "/api/webauthn", second));
 
     let first = |s: &Server| s.sql("SELECT min(version) FROM nuthatch_log")[0][0].clone();
     let old = first(&s);
@@ -275,6 +288,48 @@ fn a_full_vault_still_works() {
     let most = resident(s.pid(), "VmHWM:") >> 20;
     println!("most ever {most} MB");
     assert!(most <= megabytes, "{most} MB");
+}
+
+/// Else a fast app leaves more rows than there will ever be room for, and nobody opens that vault again.
+#[test]
+fn changes_wait_while_a_large_log_is_folded() {
+    let mut s = Server::new();
+    let relay = Relay::to(&s.database);
+    s.env.extend([
+        ("DATABASE_URL", relay.url.clone()),
+        ("NUTHATCH_MEMORY", "192".to_owned()),
+        // rows of whoever comes back would wait too
+        ("NUTHATCH_TEST_FORGETFUL", "0".to_owned()),
+    ]);
+    s.boot();
+    let [key, other] = ["a@example.org", "b@example.org"].map(|email| join(&s, email));
+    let (mut fast, mut other) = (App::login(&s, &key, 1), App::login(&s, &other, 1));
+    relay.hold();
+    // 24 MB for each vault, and half of that for rows that are not folded
+    let mut saved = 0;
+    loop {
+        fast.send("POST", "/api/ciphers", &cipher(&format!("{saved}{}", "x".repeat(1 << 20))).to_string());
+        // a hundred later ones are saved before it: it has to wait
+        let waits = (0..100).all(|i| {
+            other.call("POST", "/api/ciphers", cipher(&format!("{saved} {i}"))).ok();
+            fast.http.waits()
+        });
+        if waits {
+            break;
+        }
+        fast.http.read().unwrap().ok();
+        saved += 1;
+    }
+    assert!((10..=13).contains(&saved), "{saved} MB");
+    let start = Instant::now();
+    relay.let_go();
+    fast.http.read().unwrap().ok();
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}: only once it was tired of waiting",
+        start.elapsed()
+    );
+    assert_eq!(fast.sync()["ciphers"].as_array().unwrap().len(), saved + 1);
 }
 
 #[test]

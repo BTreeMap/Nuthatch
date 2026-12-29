@@ -166,4 +166,20 @@ mod tests {
         input.extend_from_slice(later);
         assert!(matches!(up.step(&mut input), Step::Over));
     }
+
+    #[test]
+    fn a_download_asks_for_each_chunk_once() {
+        let name = Name { owner: 1, file: 1 };
+        let mut down = Download::new(name, CHUNK as u64 + 5, Manner { origin: None, close: false });
+        let mut out = Vec::new();
+        let part = |size| Bytes::from(vec![7; size]);
+        assert_eq!(down.next(0), Some(0));
+        assert_eq!(down.next(0), None, "it is on its way");
+        assert_eq!(down.give(Some(vec![part(PART); CHUNK / PART]), &mut out), Ok(false));
+        assert_eq!(down.next(CHUNK), None, "app has a whole one to take");
+        assert_eq!(down.next(CHUNK - 1), Some((CHUNK / PART) as u32));
+        assert_eq!(down.next(0), None, "it is on its way");
+        assert_eq!(down.give(Some(vec![part(5)]), &mut out), Ok(true));
+        assert!(out.ends_with(&[7; CHUNK + 5]));
+    }
 }

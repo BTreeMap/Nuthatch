@@ -4,6 +4,8 @@ mod common;
 
 use common::*;
 use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -69,6 +71,26 @@ fn everything_answered_survives_a_kill_while_writing() {
         assert!(answered.len() >= 100, "only {} answers", answered.len());
         assert!(answered.iter().all(|name| kept.contains(name)));
     }
+}
+
+#[test]
+fn the_start_waits_for_postgresql_but_not_for_another_password() {
+    let mut s = Server::new();
+    let postgres = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("postgres://postgres:wrong@{}/{}", postgres.local_addr().unwrap(), s.database);
+    s.env = vec![("DATABASE_URL", url)];
+    let mut server = s.spawn();
+    // it is still starting
+    for _ in 0..3 {
+        drop(postgres.accept().unwrap());
+    }
+    assert!(server.line().contains("waiting for"));
+    let mut stream = postgres.accept().unwrap().0;
+    let _ = stream.read(&mut [0; 1000]).unwrap();
+    let why = b"SFATAL\0C28P01\0Mpassword authentication failed\0\0";
+    stream.write_all(&[b"E", &(why.len() as u32 + 4).to_be_bytes()[..], why].concat()).unwrap();
+    let said = s.adopt(server).unwrap_err();
+    assert!(said.contains("cannot use") && said.contains("28P01"), "{said}");
 }
 
 #[test]
