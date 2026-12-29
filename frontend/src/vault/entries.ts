@@ -57,7 +57,7 @@ export function entryOf(sealed: Sealed, item: Item | null): Entry {
         favorite: sealed.favorite,
         archived: Boolean(sealed.archivedDate),
         hasPassword: Boolean(login?.password),
-        words: plain([name, text(login?.username), ...addresses, text(identity?.email), sub].join(" ")),
+        words: plain([name, ...addresses, text(identity?.email), sub].join(" ")),
         sealed,
     };
 }
