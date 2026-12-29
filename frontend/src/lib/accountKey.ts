@@ -11,14 +11,14 @@ const parent = (secret: Bytes) => subtle.importKey("raw", secret, "HKDF", false,
 // Leads neither back nor to child of another name.
 export const child = async (key: CryptoKey, name: string, data?: Bytes, length = 64): Promise<Bytes> => new Uint8Array(await subtle.deriveBits(hkdf(name, data), key, length * 8));
 
-// Child too. Takes no nonce, so none can repeat.
+// Child too, to wrap with. Takes no nonce, so none can repeat.
 const wrapping = (key: CryptoKey, name: string, data?: Bytes) => subtle.deriveKey(hkdf(name, data), key, { name: "AES-KW", length: 256 }, false, ["wrapKey", "unwrapKey"]);
 
 // Browser wraps only keys, so secret goes as one.
 const AS_KEY = { name: "HMAC", hash: "SHA-512" };
 
-async function wrap(key: CryptoKey, name: string, secret: Bytes, data?: Bytes): Promise<string> {
-    const wrapped = await subtle.wrapKey("raw", await subtle.importKey("raw", secret, AS_KEY, true, ["sign"]), await wrapping(key, name, data), "AES-KW");
+async function wrap(key: CryptoKey, secret: Bytes): Promise<string> {
+    const wrapped = await subtle.wrapKey("raw", await subtle.importKey("raw", secret, AS_KEY, true, ["sign"]), key, "AES-KW");
     return `1.${b64(wrapped)}`;
 }
 
@@ -28,26 +28,29 @@ function bytesOf(wrapped: string): Bytes {
 }
 
 // Fails with wrong key and with changed text. Script cannot read what comes out.
-const unwrap = async (key: CryptoKey, name: string, wrapped: string, data?: Bytes) => subtle.unwrapKey("raw", bytesOf(wrapped), await wrapping(key, name, data), "AES-KW", "HKDF", false, ["deriveBits", "deriveKey"]);
+const unwrap = async (key: CryptoKey, wrapped: string) => subtle.unwrapKey("raw", bytesOf(wrapped), key, "AES-KW", "HKDF", false, ["deriveBits", "deriveKey"]);
 
-async function reveal(key: CryptoKey, name: string, wrapped: string): Promise<Bytes> {
-    const secret = await subtle.unwrapKey("raw", bytesOf(wrapped), await wrapping(key, name), "AES-KW", AS_KEY, true, ["sign"]);
+async function reveal(key: CryptoKey, wrapped: string): Promise<Bytes> {
+    const secret = await subtle.unwrapKey("raw", bytesOf(wrapped), key, "AES-KW", AS_KEY, true, ["sign"]);
     return new Uint8Array(await subtle.exportKey("raw", secret));
 }
 
-const passkeyKey = async (prf: Bytes) => child(await parent(prf), "nuthatch passkey v1");
+// Passkey gives two keys. This one opens account key.
+const unlockKey = async (prf: Bytes) => wrapping(await parent(prf), "nuthatch unlock v1");
 
-// Server keeps both with passkey: each key opens the other.
+// This one opens slots. Account key opens it, so it must never lead to account key or to `unlockKey`.
+const slotKey = async (prf: Bytes) => child(await parent(prf), "nuthatch slots v1");
+
+// Server keeps both with passkey.
 export interface Wrapped {
     readonly wrappedAccountKey: string;
-    readonly wrappedPasskeyKey: string;
+    readonly wrappedSlotKey: string;
 }
 
 async function wrapBoth(account: Bytes, prf: Bytes, id: Bytes): Promise<Wrapped> {
-    const passkey = await passkeyKey(prf);
     return {
-        wrappedAccountKey: await wrap(await parent(passkey), "account v1", account),
-        wrappedPasskeyKey: await wrap(await parent(account), "passkey v1", passkey, id),
+        wrappedAccountKey: await wrap(await unlockKey(prf), account),
+        wrappedSlotKey: await wrap(await wrapping(await parent(account), "slots v1", id), await slotKey(prf)),
     };
 }
 
@@ -62,42 +65,41 @@ export type Use = "backup v1";
 
 export interface Passkey {
     readonly credentialId: string;
-    readonly wrappedPasskeyKey: string;
+    readonly wrappedSlotKey: string;
 }
 
 // Of who is signed in. Opened for each use, not kept open.
 export class AccountKey {
-    private readonly passkey: Promise<CryptoKey>;
+    private readonly unlock: Promise<CryptoKey>;
     private readonly wrapped: string;
 
-    constructor(passkey: Promise<CryptoKey>, wrapped: string) {
-        this.passkey = passkey;
+    constructor(unlock: Promise<CryptoKey>, wrapped: string) {
+        this.unlock = unlock;
         this.wrapped = wrapped;
     }
 
-    private open = async () => unwrap(await this.passkey, "account v1", this.wrapped);
+    private open = async () => unwrap(await this.unlock, this.wrapped);
 
-    key = async (use: Use) => parent(await child(await this.open(), use));
+    // Of one thing, such as a file: `random` is new for each, so its key opens no other.
+    key = async (use: Use, random: Bytes) => parent(await child(await this.open(), use, random));
 
     // That key for each passkey, by its ID. Passkey alone opens it (`openSlot`).
-    async slots(use: Use, passkeys: readonly Passkey[]): Promise<Record<string, string>> {
+    async slots(use: Use, random: Bytes, passkeys: readonly Passkey[]): Promise<Record<string, string>> {
         const account = await this.open();
-        const key = await child(account, use);
+        const key = await child(account, use, random);
         const slots: Record<string, string> = {};
-        for (const { credentialId, wrappedPasskeyKey } of passkeys) {
+        for (const { credentialId, wrappedSlotKey } of passkeys) {
             const id = unb64(credentialId);
-            const passkey = await unwrap(account, "passkey v1", wrappedPasskeyKey, id);
-            slots[b64url(id)] = await wrap(passkey, use, key);
+            const passkey = await unwrap(await wrapping(account, "slots v1", id), wrappedSlotKey);
+            slots[b64url(id)] = await wrap(await wrapping(passkey, use), key);
         }
         return slots;
     }
 
-    wrapFor = async (prf: Bytes, id: Bytes) => wrapBoth(await reveal(await this.passkey, "account v1", this.wrapped), prf, id);
+    wrapFor = async (prf: Bytes, id: Bytes) => wrapBoth(await reveal(await this.unlock, this.wrapped), prf, id);
 }
 
-const passkeyOf = async (prf: Bytes) => parent(await passkeyKey(prf));
-
 // At once: sign-in does not wait for it.
-export const open = (prf: Bytes, wrapped: string) => new AccountKey(passkeyOf(prf), wrapped);
+export const open = (prf: Bytes, wrapped: string) => new AccountKey(unlockKey(prf), wrapped);
 
-export const openSlot = async (prf: Bytes, use: Use, slot: string) => unwrap(await passkeyOf(prf), use, slot);
+export const openSlot = async (prf: Bytes, use: Use, slot: string) => unwrap(await wrapping(await parent(await slotKey(prf)), use), slot);

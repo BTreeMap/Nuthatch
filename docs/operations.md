@@ -97,36 +97,39 @@ In the second case, start an empty server with the same `NUTHATCH_ORIGIN`, whose
 
 ### Keys of a backup
 
-The password of a file is derived from the account key. The browser makes this key when the account is created, and it never changes. It does not depend on Bitwarden's keys, so a change of the vault key does not affect old files.
+The password of a file is derived from the file's own key, and this key from the account key. The browser makes the account key when the account is created, and it never changes. It does not depend on Bitwarden's keys, so a change of the vault key does not affect old files.
 
 ```text
 child(key, name, data) = HKDF-SHA-512(key, info: name || 0x00 || data), without salt, 64 bytes
 wrap(key, secret)      = "1." || base64(AES key wrap of secret, with the first 32 bytes of key)
 
-passkey key  = child(PRF output, "nuthatch passkey v1")
 account key  = child(64 random bytes || PRF output of the first passkey, "nuthatch account v1")
-backup key   = child(account key, "backup v1")
+unlock key   = child(PRF output, "nuthatch unlock v1")
+slot key     = child(PRF output, "nuthatch slots v1")
 
 The server stores two wrapped keys with each passkey:
-  wrap(child(passkey key, "account v1"), account key)
-  wrap(child(account key, "passkey v1", credential ID), passkey key)
+  wrap(unlock key, account key)
+  wrap(child(account key, "slots v1", credential ID), slot key)
 
 A file has a member "nuthatch" next to those of Bitwarden's format:
   "random"     32 random bytes, in base64
-  "backup v1"  for each passkey, by its credential ID in base64url:
-               wrap(child(passkey key, "backup v1"), backup key)
+  "backup v1"  a slot for each passkey, by its credential ID in base64url:
+               wrap(child(slot key, "backup v1"), file key)
 
-salt      = first 16 bytes of child(backup key, "salt", random || SHA-512(content))
-password  = child(backup key, "password", salt), where each byte modulo 32 selects
+file key  = child(account key, "backup v1", random)
+salt      = first 16 bytes of child(file key, "salt", random || SHA-512(content))
+password  = child(file key, "password", salt), where each byte modulo 32 selects
             one character of 23456789abcdefghijkmnpqrstuvwxyz
 ```
 
 HKDF is defined in RFC 5869 and AES key wrap in RFC 3394. The PRF output is the 32 bytes that WebAuthn's PRF extension returns for the input SHA-256("passwordless-login"), the same input that the Bitwarden apps use. The content is the export before encryption, in UTF-8. The member `salt` of the file is the salt in base64.
 
 - The server cannot open either wrapped key, because each requires the PRF output of a passkey.
-- A file and one of its passkeys give the backup key. It opens every backup of the account, and leads neither to the account key nor to the vault on the server.
-- A removed passkey no longer signs in, but together with an older file it still opens later backups.
+- The account key opens the slot keys, and a slot key opens neither the account key nor an unlock key. No key is wrapped with a key that it opens.
+- A slot holds the key of its file only, which leads neither to another file nor to the account key.
+- A removed passkey no longer signs in. It still opens the files that have a slot for it, and no later file. Together with a copy of the database that still has its wrapped keys, such as one from before the removal, it opens every file and the vault in that copy.
 - Someone who was given the password of a file can encrypt other contents with it. The page compares the salt with the contents and refuses such a file. An app does not notice.
+- Someone who has a passkey with a slot in a file, even a removed one, can replace the contents, and the page accepts the file.
 - A file shows the number of passkeys and their credential IDs.
 
 ## Upgrades

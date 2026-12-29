@@ -1,15 +1,15 @@
 {
   "credential": {
-    "credentialId": "Zg1qMDswDIPFmBE1q5FVHLffeSxbiEjwLorQECIzCvg=",
+    "credentialId": "3T9P0qD/Vu0Ne2CTCN/yadYNw4JX4HnviC2Dlm8CHM4=",
     "isResidentCredential": true,
     "rpId": "vault.example.org",
-    "privateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg9kRKosavrIIaqcuKSvR3j08ujE9wL3sj/iMsr3/iyoShRANCAAT07HcanhlMDaQ0O3AUZTzyip5JdyiLiffs9yRnmNyJwGY+pBkRdqUz1/hrazwYh0ytEX+H6kijRVt5NWenbi5o",
-    "userHandle": "G0SSf4p0QkOQWn5dgfALKg==",
+    "privateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgqp/SgEaRXnjlF3b1LAhrz1p1rR+iLZYyUt06DfmRsfGhRANCAARZqRjWqsqWXJ3BxIWUj2tg3DD4NUOZPtkD+L8HA7llm39vvZs84OPWWAbwucAVhuFbAUxlg3yDke6IwtPz8gbq",
+    "userHandle": "soDu5EliYaKezF3mnmVL0w==",
     "signCount": 4,
     "backupEligibility": false,
     "backupState": false,
     "userName": "joe@example.org",
     "userDisplayName": "joe@example.org"
   },
-  "prf": "eIK9JlqX+5c1NiT5Tpsp+gsUN9IPI1J6n82i3mRyAm4="
+  "prf": "1aEOA0qN6TcpsMaqB2lUn4/Xjv+FWMhUc0/cgeWIcMc="
 }

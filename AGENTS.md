@@ -2,7 +2,7 @@
 
 Nuthatch = self-hosted Bitwarden server. Passkey only, personal vaults only. Rust core verified in Verus. Goal: rules that guard vault proved on code that runs.
 
-State: server, page (account, read-only vault) work. Tests run official Chromium extension, Linux desktop app and Android app, and own code of both phone apps: iPhone's with its SDK, Android's as far as it talks to server. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too, and leave account key and passkey's key in `wrapped` as they are). Not tried: iOS on a phone, Firefox, Safari, desktop on macOS and Windows.
+State: server, page (account, read-only vault) work. Tests run official Chromium extension, Linux desktop app and Android app, and own code of both phone apps: iPhone's with its SDK, Android's as far as it talks to server. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too, and leave account key and slot key in `wrapped` as they are). Not tried: iOS on a phone, Firefox, Safari, desktop on macOS and Windows.
 
 ## How to use this file
 
@@ -34,8 +34,9 @@ Server stores bytes it cannot open:
 
 Keys stay in page, and go when it goes:
 - PRF output never leaves browser. `passkey.ts` builds JSON sent to server field by field. Vault key and account key never leave `session.ts`: screens get functions, not key.
-- Account key (`lib/accountKey.ts`) = Nuthatch's own, for what has to open without Bitwarden's keys or without server. Not Bitwarden's `AccountKeys`. Made with account, never changes. Server keeps two wrapped keys with each passkey: account key under passkey's, passkey's under account key. So every passkey reaches it, and it makes something for a passkey that is not there. Passkey without both is refused.
-- New use of account key = new name in `Use`. File for user holds that use's key only, wrapped for each passkey. Account key, even wrapped, goes to server alone.
+- Account key (`lib/accountKey.ts`) = Nuthatch's own, for what has to open without Bitwarden's keys or without server. Not Bitwarden's `AccountKeys`. Made with account, never changes. Passkey has two keys: unlock key opens account key, slot key opens slots in files. Server keeps two wrapped keys with each passkey: account key under unlock key, slot key under account key. So every passkey reaches account key, and account key makes slot for a passkey that is not there. Passkey without both is refused.
+- No key protects itself: slot key never leads back to account key or unlock key.
+- New use of account key = new name in `Use`. File for user holds its own key only, wrapped for each passkey: whoever opens one file opens no other. Account key, even wrapped, goes to server alone.
 - SDK makes account keys only through call that posts them. Page answers that call itself (`makeAccount`); only wrapped keys go on to `/api/join`.
 - Keys go when tab closes, signs out, reloads (`pagehide`), or session ends, by clock (`api.ts`). Server is not told: it keeps nothing of page.
 - Vault leaves page only as sealed file (backup), or item by item on click. Backup, and password of one, need passkey touch under two minutes old: whole vault leaves at once.

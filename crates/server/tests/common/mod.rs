@@ -802,7 +802,7 @@ pub fn form(fields: &[(&str, &str)]) -> Vec<u8> {
 pub fn wrapped() -> Value {
     json!({
         "encryptedUserKey": "4.dXNlcg==", "encryptedPublicKey": "2.cHVi|a|b", "encryptedPrivateKey": "2.cHJp|a|b",
-        "wrappedAccountKey": "1.YWNjb3VudA==", "wrappedPasskeyKey": "1.cGFzc2tleQ==",
+        "wrappedAccountKey": "1.YWNjb3VudA==", "wrappedSlotKey": "1.c2xvdA==",
     })
 }
 
