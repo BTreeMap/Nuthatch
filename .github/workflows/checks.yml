@@ -255,8 +255,8 @@ jobs:
     permissions:
       contents: read
     env:
-      VERUS_VERSION: 0.2026.12.06.d8ac11a
-      VERUS_SHA256: 48b15010f46aa5a8f9bf3452dd8729643db2b99bd536dc74367310e15a156d0e
+      VERUS_VERSION: 0.2026.12.27.fb52791
+      VERUS_SHA256: 5ba9497f2f90cf652b3aced4b5cb259cac6345b69f47c4c704c6a8702e78ac75
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
