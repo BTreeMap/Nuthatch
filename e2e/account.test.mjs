@@ -10,7 +10,9 @@ test("an account and its passkeys", (t) => path(t, async (w) => {
   const create = async (link) => {
     await page.goto("about:blank");
     await page.goto(link);
+    await joe.button("Create passkey").waitFor();
     assert.equal(await page.locator("input").count(), 0, "there is nothing to type");
+    assert.equal(await page.getByText("Use the passkey again").count(), 0);
     await joe.press("Create passkey");
   };
 
@@ -55,6 +57,8 @@ test("an account and its passkeys", (t) => path(t, async (w) => {
   await passkeys.nth(1).waitFor();
   assert.match((await passkeys.allInnerTexts()).join(), /Linux passkey.*Security key/s);
 
+  await note("No devices yet");
+
   // either one opens vault
   await joe.chooseServer();
   await joe.signIn();
@@ -63,6 +67,11 @@ test("an account and its passkeys", (t) => path(t, async (w) => {
   await joe.leave("Log out", /^(Log out|Yes)$/);
   await joe.signIn();
   await joe.lists(["Wifi"]);
+
+  // browser may keep a page that person leaves, and show it again: without keys
+  await joe.signInToPage();
+  await page.evaluate(() => dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+  await joe.button("Sign in").waitFor();
 
   // dropped request is sent again
   await page.route("**/api/devices", (r) => r.abort(), { times: 1 });
@@ -73,6 +82,7 @@ test("an account and its passkeys", (t) => path(t, async (w) => {
   await passkeys.nth(1).waitFor({ state: "detached" });
   assert.equal(await passkeys.getByRole("button").count(), 0, "the last passkey stays");
   assert.equal(await joe.rows("Devices").count(), 1, "the page is no device");
+  assert.equal(await page.getByText("No devices yet").count(), 0);
   await joe.lists(["Wifi"]);
   await page.goto(ORIGIN);
   await joe.press("Sign in");
