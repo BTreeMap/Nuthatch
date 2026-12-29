@@ -2,7 +2,7 @@
 
 Nuthatch = self-hosted Bitwarden server. Passkey only, personal vaults only. Rust core verified in Verus. Goal: rules that guard vault proved on code that runs.
 
-State: server, page (account, read-only vault) work. Tests run official Chromium extension, Linux desktop app and Android app, and own code of both phone apps: iPhone's with its SDK, Android's as far as it talks to server. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too, and leave account key and slot key in `wrapped` as they are). Not tried: iOS on a phone, Firefox, Safari, desktop on macOS and Windows.
+State: server, page (account, read-only vault) work. Tests run official Chromium extension, Linux desktop app and Android app, and own code of both phone apps: iPhone's with its SDK, Android's as far as it talks to server. Not built: vault key rotation on page (core has it, proved; must send new key and name of every attachment entry too, and leave account key and slot key in `wrapped` as they are). Not tried: iOS on a phone, Safari itself, extension in Firefox, desktop on macOS and Windows.
 
 ## How to use this file
 
@@ -189,6 +189,7 @@ Here:
 - Every e2e test has same judge (`e2e/judge.mjs`), whatever its steps look at. It holds what apps asked for and were told (`model.mjs`, written from requests, never from server's code) against what server has after each change and after a restart, and that against what each app keeps, though nobody pressed Sync. Refused request = failure too, and account page that still waits for something at the end. Test makes trouble = it names line with `expect`.
 - App writes a request that model does not know = it says so. Learn what app means by it, then add it.
 - Judge reads every item in server's answers: one that is not a blob of version 1 fails its test (`isBlob`). Then an app writes something new: learn what, in its SDK, before changing anything here.
+- `e2e/page.test.mjs` = page with no app at hand, in Chromium, Firefox and WebKit (`ENGINE=`). Only Chromium lets a test hold passkeys, so `passkeys.mjs` (same file in Eider) stands in for a password manager there: prompts of other browsers themselves are not tried.
 - `e2e/shop.mjs` = website that checks password, one-time code and passkey's signature itself. What app fills in is right when shop lets person in.
 - `e2e/fuzz.mjs` = all apps of one account at once, clicked at random, awkward text in every field; then again while answers get lost and server is killed. App that is signed out though nobody wanted it = failure too: its copy is gone. Same seed on every change, new one every day. Reaches little = fails: screens changed, fix `drivers.mjs`. Seed repeats choices, not timing: on failure, journal in log tells what happened.
 - `e2e/vaults` = accounts as server and apps stored them, with passkey and app's own export. Page and every app open all of it. `e2e/save.mjs` makes newest one again until first real vault exists. After that none changes, ever: new format = new folder.
@@ -288,6 +289,7 @@ phones/ios/build.sh newest              # Swift. First time builds its SDK too: 
 PHONE=$PWD/phones/ios/.build/debug/phone cargo test --test lives -- --ignored   # or phones/android/build/install/phone/bin/phone
 npm ci --prefix e2e
 e2e/apps.sh newest extension desktop && node --test --test-concurrency=4 e2e/*.test.mjs
+ENGINE=webkit node --test e2e/page.test.mjs                                     # or firefox. Needs no app
 FUZZ_SEED=7 node --test e2e/fuzz.mjs                                            # random use
 e2e/apps.sh newest extension android && node --test e2e/android.mjs             # emulator as in checks.yml
 e2e/apps.sh newest extension && node --test e2e/iphone.mjs                      # after phones/ios/build.sh
@@ -319,7 +321,7 @@ e2e/apps.sh newest extension && node --test e2e/iphone.mjs                      
 | `frontend/src/lib/{accountKey,backup}.ts` | Nuthatch's own keys; form and password of a backup |
 | `frontend/src/ui`, `frontend/src/vault` | Account screens; vault, read-only |
 | `phones` | Programs around own code of phone apps. `pick.py` = what they take from it, `system` = stand-ins |
-| `e2e` | Official apps; `world.mjs` = server, proxy, browser, phone; `judge.mjs`, `model.mjs` = what holds in every test; `shop.mjs` = website; `fuzz.mjs`, `drivers.mjs` = random use; `vaults` = saved accounts |
+| `e2e` | Official apps; `world.mjs` = server, proxy, browser, phone; `judge.mjs`, `model.mjs` = what holds in every test; `shop.mjs` = website; `passkeys.mjs` = a password manager's passkeys; `fuzz.mjs`, `drivers.mjs` = random use; `vaults` = saved accounts |
 | `frontend/icon/mark.svg` | Icon source. `frontend/icon/icons.sh` makes `frontend/public` from it |
 
 ## CI and releases

@@ -61,7 +61,7 @@ Every change is tested with both versions of the extension for Chromium browsers
 
 Open your server's URL and sign in with your passkey. **Vault** has your passwords, notes, one-time codes and attachments, to search, copy and download. Your browser opens the items. The key is gone when you close the tab, reload it or sign out, and 15 minutes after you last used your passkey.
 
-This page is tested with Chromium on every change.
+This page is tested with Chromium, Firefox and WebKit, the engine of Safari, on every change.
 
 ## Backups
 
