@@ -80,6 +80,9 @@ export class AccountKey {
 
     private open = async () => unwrap(await this.unlock, this.wrapped);
 
+    // 32 bytes, new each time. `content` they are for is in them, in case browser's random source is broken.
+    draw = async (content: Bytes) => child(await this.open(), "random v1", new Uint8Array([...crypto.getRandomValues(new Uint8Array(32)), ...content]), 32);
+
     // Of one thing, such as a file: `random` is new for each, so its key opens no other.
     key = async (use: Use, random: Bytes) => parent(await child(await this.open(), use, random));
 

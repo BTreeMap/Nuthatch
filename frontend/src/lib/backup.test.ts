@@ -120,10 +120,13 @@ test("no password is given for contents that the account did not write, even if 
     for (const contents of [forged, change(file, { random: JSON.parse(other.file).nuthatch.random })]) assert.deepEqual([await signedIn(contents, mine), await alone(contents, mine)], [null, null]);
 });
 
-test("other contents get another password even if the random source is stuck", async (t) => {
-    const mine = await newAccount();
+test("a removed passkey opens no later backup even if the random source is stuck", async (t) => {
+    const removed = await newAccount();
+    const kept = await addPasskey(removed);
     t.mock.method(crypto, "getRandomValues", (b: Uint8Array) => b.fill(0));
-    assert.notEqual((await seal(mine, CONTENT)).password, (await seal(mine, `${CONTENT} `)).password);
+    const [old, later] = [await seal(kept, CONTENT, [removed, kept]), await seal(kept, `${CONTENT} `, [kept])];
+    assert.equal(await alone(change(later.file, { "backup v1": JSON.parse(old.file).nuthatch["backup v1"] }), removed), null);
+    assert.notEqual(old.password, later.password);
 });
 
 test("a file without slots is no backup", () => {

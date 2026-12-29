@@ -22,11 +22,10 @@ const SYMBOLS = "23456789abcdefghijkmnpqrstuvwxyz";
 
 const passwordFor = async (key: CryptoKey, salt: string): Promise<string> => Array.from(await child(key, "password", unb64(salt)), (b) => SYMBOLS[b & 31]).join("");
 
-// Content too: with broken random source other content still gets other salt, so other password. And salt proves who wrote it.
-async function saltFor(key: CryptoKey, random: Bytes, content: string): Promise<string> {
-    const hash = new Uint8Array(await crypto.subtle.digest("SHA-512", utf8.encode(content)));
-    return b64(await child(key, "salt", new Uint8Array([...random, ...hash]), 16));
-}
+const hashOf = async (content: string): Promise<Bytes> => new Uint8Array(await crypto.subtle.digest("SHA-512", utf8.encode(content)));
+
+// Proves who wrote content, and that `random` is this file's.
+const saltFor = async (key: CryptoKey, random: Bytes, hash: Bytes) => b64(await child(key, "salt", new Uint8Array([...random, ...hash]), 16));
 
 // As in Bitwarden's SDK.
 async function contentKey(password: string, salt: string, iterations: number): Promise<Bytes> {
@@ -36,9 +35,10 @@ async function contentKey(password: string, salt: string, iterations: number): P
 }
 
 export async function seal({ symmetric_encrypt_string: encrypt }: Pure, account: AccountKey, passkeys: readonly Passkey[], content: string): Promise<{ file: string; password: string }> {
-    const random = crypto.getRandomValues(new Uint8Array(32));
+    const hash = await hashOf(content);
+    const random = await account.draw(hash);
     const key = await account.key(USE, random);
-    const salt = await saltFor(key, random, content);
+    const salt = await saltFor(key, random, hash);
     const password = await passwordFor(key, salt);
     const secret = await contentKey(password, salt, ITERATIONS);
     const file = {
@@ -72,7 +72,7 @@ async function passwordBy({ symmetric_decrypt_string: decrypt }: Pure, { salt, k
         const key = await open();
         const password = await passwordFor(key, salt);
         const content = decrypt(data, await contentKey(password, salt, kdfIterations));
-        return salt === (await saltFor(key, unb64(nuthatch.random), content)) ? password : null;
+        return salt === (await saltFor(key, unb64(nuthatch.random), await hashOf(content))) ? password : null;
     } catch {
         return null;
     }

@@ -112,7 +112,8 @@ The server stores two wrapped keys with each passkey:
   wrap(child(account key, "slots v1", credential ID), slot key)
 
 A file has a member "nuthatch" next to those of Bitwarden's format:
-  "random"     32 random bytes, in base64
+  "random"     first 32 bytes of child(account key, "random v1",
+               32 random bytes || SHA-512(content)), in base64
   "backup v1"  a slot for each passkey, by its credential ID in base64url:
                wrap(child(slot key, "backup v1"), file key)
 
@@ -127,6 +128,7 @@ HKDF is defined in RFC 5869 and AES key wrap in RFC 3394. The PRF output is the 
 - The server cannot open either wrapped key, because each requires the PRF output of a passkey.
 - The account key opens the slot keys, and a slot key opens neither the account key nor an unlock key. No key is wrapped with a key that it opens.
 - A slot holds the key of its file only, which leads neither to another file nor to the account key.
+- Files with different contents have different keys, even if the browser's random source is broken.
 - A removed passkey no longer signs in. It still opens the files that have a slot for it, and no later file. Together with a copy of the database that still has its wrapped keys, such as one from before the removal, it opens every file and the vault in that copy.
 - Someone who was given the password of a file can encrypt other contents with it. The page compares the salt with the contents and refuses such a file. An app does not notice.
 - Someone who has a passkey with a slot in a file, even a removed one, can replace the contents, and the page accepts the file.
