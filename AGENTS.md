@@ -128,7 +128,7 @@ Only run of real app is evidence:
 - `VERSION` in `api.rs` = Bitwarden server that we behave like. Its next monthly version is out (`scripts/app-tag.sh newest server "v*"`) = compare both tags in `src/Api`, `src/Identity`, `src/Notifications`, do here what personal vaults need, raise it. Tests do not show this: apps hardly look at version, and new rule of their server breaks nothing here.
 - `OLDEST_APP` next to it = oldest app that can sign in, one number for all apps: version is all they say about what they can do. First release of oldest monthly version we test, or Bitwarden's own limit if later (`src/Core/KeyManagement/Constants.cs`). Goes up with `VERSION`. Person reads "Update the app" only in answer to `connect/token`, and in extension to `assertion-options`: other refusals show as "An error has occurred".
 - Newest fails, oldest passes = Bitwarden's release did it, and people have it within days. Fix first, then own change.
-- `e2e` = person's main paths in official extension, desktop app and Android app (emulator), and in iPhone app's own code, behind TLS proxy. New path = new step there. Run before claiming app works. Apps reach this machine only: Bitwarden's live flags change their screens. Flake may be server's: reproduce with 3 runs at once.
+- `e2e` = what people do with official extension, desktop app and Android app (emulator), and with iPhone app's own code, behind TLS proxy. New path = new step there. Run before claiming app works. Apps reach this machine only: Bitwarden's live flags change their screens. Flake may be server's: reproduce with 3 runs at once.
 - `phones/` = own code of both phone apps, unchanged, on small stand-ins for what iOS and Android give it. Runs without a phone, so test can lose any request and end app at any moment. iPhone's has its real SDK, built for Linux from commit that app was built with, so what it saves is what app saves. Proves nothing about what is a stand-in there: screens, keychain, delivery of push, and Android's encryption, which e2e has.
 - Next release of phone app may need more: compiler, or program that stops with a name, says what stand-in lacks. Add that, nothing else.
 - Policy or flag needs run in each app it goes to.
@@ -153,8 +153,10 @@ What apps do, found by running them:
 - Import names folder by id when user chose one to import into, or file is Bitwarden's own: folder that is there is used, any other is made anew.
 - App skips news with own name on it. So refused edit = its copy is old and stays old: server tells that device alone, without name, and it fetches item.
 - Extension closes its socket when nobody touches computer for 5 minutes; connects and syncs at once when person is back. Socket lost otherwise = it tries again once, after 2 to 5 minutes. That try fails = no other (2026.11.2: `scheduleReconnect` in `signalr-connection.service.ts` takes failed try for one still waiting) until person was away or browser starts again. Meanwhile it shows old copies, and edits of those are refused: not server's fault.
+- Extension's first sync lost, because server went just then = its window stays empty until next one, 2 to 5 minutes later: first screen waits for what a sync brings.
 - Chrome holds back extension's requests to an address that answered 500 or 503 more than twice: under a second at first, 15 minutes at most (`ERR_TEMPORARILY_THROTTLED`; `extension_throttle_entry.cc` in Chromium). Nothing reaches server then, app shows a network error.
 - App asks for revision of account and compares it with own clock at last sync. Clock ahead = it misses what others did while it was away, until person presses Sync now. Phones note end of a sync, not time of its answer: change in between is missed too, until next one.
+- Two changes that meet inside an app: one is lost there, until it syncs over a later change or person presses Sync now. Extension's window and background each read, change and write whole list of items (`state-base.ts`). News that comes while app works through a sync gets that older answer again, and counts as synced (`default-sync.service.ts`). Seen with extension and desktop app when several devices change a vault many times a second. Bitwarden's server has it too.
 - Attachments: 100 MB each (phone apps' limit, and Cloudflare's), 5 GB per account (Bitwarden Premium's). Apps cannot be told a lower number, so server refuses at announcement.
 
 Client is someone else's software, value may be pasted from anywhere: honest one is never refused, never cut.
@@ -180,7 +182,13 @@ Here:
 - `tests/answers/session.txt` = every route, whole answer, what other devices hear. New route or field = new lines there: `ANSWERS=write cargo test --test answers`, then read diff as app would.
 - Test never looks for free port by bind and close. Program that other thread starts holds copy of listener from fork to exec: connects succeed, then all reset. Server binds port 0 and prints it. Printed line = ready. Connect that succeeds = not proof.
 - `vault/item.ts` is total; `item.test.ts` checks it on 20,000 random shapes. e2e compares page's backup with app's own export, imports it, and opens one with a passkey alone after database is lost.
-- e2e's proxy reads every item in server's answers: one that is not a blob of version 1 fails its test (`isBlob`). Then an app writes something new: learn what, in its SDK, before changing anything here.
+- Check that cannot fail looks like any other. Playwright's `waitForFunction` takes any promise for yes: async = `until` (`e2e/world.mjs`). `count()` is 0 before screen is drawn: first wait for what stands next to it.
+- Larger change to tests = see them fail again: plant faults in server (`cargo mutants --list --json --diff` makes them) and page, change what tests expect. Fault that nobody notices = missing check, or code without need.
+- App that made a change is no witness of it: it shows its own copy. In e2e, look on another device, on a website, in a file.
+- Every e2e test has same judge (`e2e/judge.mjs`), whatever its steps look at. It holds what apps asked for and were told (`model.mjs`, written from requests, never from server's code) against what server has after each change and after a restart, and that against what each app keeps, though nobody pressed Sync. Refused request = failure too, and account page that still waits for something at the end. Test makes trouble = it names line with `expect`.
+- App writes a request that model does not know = it says so. Learn what app means by it, then add it.
+- Judge reads every item in server's answers: one that is not a blob of version 1 fails its test (`isBlob`). Then an app writes something new: learn what, in its SDK, before changing anything here.
+- `e2e/shop.mjs` = website that checks password, one-time code and passkey's signature itself. What app fills in is right when shop lets person in.
 - `e2e/vaults` = accounts as server and apps stored them, with passkey and app's own export. Page and every app open all of it. `e2e/save.mjs` makes newest one again until first real vault exists. After that none changes, ever: new format = new folder.
 - `src/vault/` can import nothing that writes: ESLint refuses.
 
@@ -306,7 +314,7 @@ e2e/apps.sh newest extension && node --test e2e/iphone.mjs                      
 | `frontend/src/lib/{accountKey,backup}.ts` | Nuthatch's own keys; form and password of a backup |
 | `frontend/src/ui`, `frontend/src/vault` | Account screens; vault, read-only |
 | `phones` | Programs around own code of phone apps. `pick.py` = what they take from it, `system` = stand-ins |
-| `e2e` | Official apps; `world.mjs` = server, proxy, websites, browser, phone; `vaults` = saved accounts |
+| `e2e` | Official apps; `world.mjs` = server, proxy, browser, phone; `judge.mjs`, `model.mjs` = what holds in every test; `shop.mjs` = website; `vaults` = saved accounts |
 | `frontend/icon/mark.svg` | Icon source. `frontend/icon/icons.sh` makes `frontend/public` from it |
 
 ## CI and releases

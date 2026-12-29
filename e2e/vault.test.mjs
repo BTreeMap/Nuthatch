@@ -1,20 +1,9 @@
 // Items of every kind, folders, archive, trash, search, health, import, export.
 import assert from "node:assert/strict";
-import { createDecipheriv, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
-import { DOT, LEAKED, held, path } from "./world.mjs";
-
-/** Password-protected export: https://bitwarden.com/help/encrypted-export */
-function unlock(file, password) {
-  const { salt, kdfIterations, data } = JSON.parse(file);
-  const secret = pbkdf2Sync(password, salt, kdfIterations, 32, "sha256");
-  const [enc, mac] = ["enc", "mac"].map((info) => createHmac("sha256", secret).update(`${info}\x01`).digest());
-  const [iv, sealed, tag] = data.replace(/^2\./, "").split("|").map((part) => Buffer.from(part, "base64"));
-  assert.ok(createHmac("sha256", mac).update(iv).update(sealed).digest().equals(tag), "wrong password");
-  const aes = createDecipheriv("aes-256-cbc", enc, iv);
-  return JSON.parse(Buffer.concat([aes.update(sealed), aes.final()]));
-}
+import { DOT, LEAKED, fillIn, held, path, unlock } from "./world.mjs";
 
 test("a vault of December 2026", (t) => path(t, async (w) => {
   const joe = await w.browser();
@@ -49,13 +38,17 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   await joe.reads("Unlock with biometrics");
   assert.equal(await page.getByText(/Unlock with PIN|Unlock your vault in seconds/).count(), 0);
 
+  // hears of all that follows, and must have it each time apps are compared
+  const tablet = await w.browser();
+  await joe.letsIn(tablet, "joe@example.org");
+
   await joe.add("Login", "Shop");
   await joe.fill("Username", "joe");
   await page.locator("input[formcontrolname=password]").fill(LEAKED);
   await page.locator("input[formcontrolname=totp]").fill("JBSWY3DPEHPK3PXP");
   await page.locator("input[formcontrolname=uri]").first().fill("https://shop.example.com/login");
   await joe.press(/Add field/);
-  await page.getByLabel(/Field label/).fill("PIN");
+  await fillIn(page.getByLabel(/Field label/), "PIN");
   await joe.answer("Add");
   await page.locator("input[formcontrolname=value]").last().fill("4242");
   await joe.save("Item added");
@@ -71,6 +64,7 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   await joe.add("SSH key", "Server key");
   await joe.save("Item added");
   await joe.lists(["Me", "Server key", "Shop", "Visa", "Wifi"]);
+  await w.agree();
 
   // premium: one-time codes
   await joe.view("Shop");
@@ -91,17 +85,17 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   await page.getByRole("option", { name: "Work" }).click();
   await joe.save("Item saved");
   await joe.reads("Work");
-  await joe.open("/folders");
-  await joe.row("Work").getByRole("button").last().click();
-  await page.getByLabel(/Folder name/).fill("Home");
-  await joe.save("Folder saved");
+  await joe.renameFolder("Work", "Home");
   await joe.view("Shop");
   await joe.reads("Home");
-  await joe.open("/folders");
-  await joe.row("Home").getByRole("button").last().click();
-  await joe.answer(/Delete/);
-  await joe.answer("Yes");
-  await joe.reads("Folder deleted");
+  await w.agree();
+  await joe.deleteFolder("Home");
+  await w.agree();
+  // item that was in it can still be edited
+  await tablet.view("Shop");
+  await tablet.press("Edit");
+  await tablet.page.locator("textarea").first().fill("by the river");
+  await tablet.save("Item saved");
 
   await joe.choose("Wifi", "Favorite");
   await joe.reads("Item added to favorites");
@@ -113,11 +107,13 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   await joe.answer("Archive");
   await joe.reads("Item archived");
   await joe.lists(["Server key", "Shop", "Visa", "Visa - Clone", "Wifi"]);
+  await w.agree();
   await joe.choose("Me", "Unarchive", "/archive");
   await joe.reads(/unarchived/);
   await joe.choose("Visa - Clone", "Delete");
   await joe.answer("Yes");
   await joe.reads("Item sent to trash");
+  await w.agree();
   await joe.choose("Visa - Clone", "Restore", "/trash");
   await joe.reads("Item restored");
   await joe.choose("Visa - Clone", "Delete");
@@ -127,6 +123,7 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   await joe.answer("Yes");
   await joe.reads("Item permanently deleted");
   await joe.lists(["Me", "Server key", "Shop", "Visa", "Wifi"]);
+  await w.agree();
 
   await page.getByRole("searchbox").fill("wif");
   await joe.reads("Search results");
@@ -162,6 +159,20 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   const saved = page.waitForEvent("download");
   await joe.press(/Download scan.pdf/);
   assert.ok(readFileSync(await (await saved).path()).equals(scan), "the file is not the one that was attached");
+  // second file comes and goes, first one stays
+  writeFileSync(w.file("plan.txt"), "a plan");
+  await joe.attach("Shop", w.file("plan.txt"));
+  await w.agree();
+  await tablet.view("Shop");
+  const plan = tablet.page.waitForEvent("download");
+  await tablet.press(/Download plan.txt/);
+  assert.equal(readFileSync(await (await plan).path(), "utf8"), "a plan");
+  await tablet.press("Edit");
+  await tablet.page.getByText("Attachments").first().click();
+  await tablet.press("Delete attachment plan.txt");
+  await tablet.answer("Yes");
+  await tablet.reads(/deleted/i);
+  await w.agree();
 
   const app = await joe.window();
   const out = await app.export(joe);
@@ -227,7 +238,7 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   await holds("Notes", "guest, 你好");
 
   // app takes backup back, page says vault has changed since
-  await app.import(readFileSync(backup, "utf8"), password);
+  await app.import(readFileSync(backup, "utf8"), { password });
   await app.reads("A total of 6 items were imported.");
   await joe.signInToPage();
   await joe.reads(/^Vault changed since/);
@@ -235,12 +246,11 @@ test("a vault in daily use", (t) => path(t, async (w) => {
   // app of a later release writes what nobody here can open: server keeps it, page says so
   w.later();
   await app.add("Note", "Tomorrow");
-  await app.page.getByRole("button", { name: "Save", exact: true }).last().click();
-  for (const end = Date.now() + 20_000; w.odd.length === 0; await page.waitForTimeout(100)) assert.ok(Date.now() < end, "nobody noticed");
+  await joe.hears("200 POST /api/ciphers", () => app.page.getByRole("button", { name: "Save", exact: true }).last().click());
   await joe.signInToPage();
   await joe.backUp();
   await joe.reads("Unreadable items are not included");
   await page.getByRole("link", { name: /^Vault/ }).click();
   await joe.reads("Not readable");
-  w.odd.length = 0;
+  w.expect("not one blob");
 }));

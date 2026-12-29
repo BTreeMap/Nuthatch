@@ -1,68 +1,26 @@
-// Vault at work on other websites.
+// Vault at work on other websites. The shop decides whether what it is given is right.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PHISH, SHOP, path } from "./world.mjs";
+import { Visitor } from "./shop.mjs";
+import { PHISH, path } from "./world.mjs";
 
 test("signing in to websites", (t) => path(t, async (w) => {
+  const email = "joe@example.org";
   const joe = await w.browser();
   await joe.provider();
-  await joe.join(w.invite("joe@example.org"));
+  await joe.join(w.invite(email));
   await joe.chooseServer();
   await joe.signIn();
 
-  const site = await joe.window();
-  const { page } = site;
-  const logIn = async (email, password) => {
-    await page.goto(`${SHOP}/login`);
-    await suggestions();
-    await page.keyboard.type(email, { delay: 10 });
-    await page.click("#password");
-    await page.keyboard.type(password, { delay: 10 });
-    // extension reads field 100 ms after last key, sooner than hand reaches button
-    await page.waitForTimeout(250);
-    await page.getByRole("button", { name: "Log in" }).click();
-    await page.waitForURL(`${SHOP}/welcome`);
-  };
-  /** Cursor goes to form until extension, which starts with page, offers something. */
-  const suggestions = async () => {
-    for (const end = Date.now() + 15_000; Date.now() < end; ) {
-      await page.locator("#password").focus();
-      await page.click("#email");
-      for (let i = 0; i < 20; i++) {
-        if (page.frames().some((f) => f.url().includes("menu-list"))) return;
-        await page.waitForTimeout(50);
-      }
-    }
-    assert.fail("the extension offers nothing in the form");
-  };
-
-  /**
-   * By hand, then agrees to bar on top of page. Extension forgets half a login after 1.5 s,
-   * and busy machine types with such pauses: tries again.
-   */
-  const logInAndAgree = async (email, password, name, says) => {
-    const find = () => page.frames().find((f) => f.url().includes("notification/bar"));
-    for (const end = Date.now() + 45_000; !find(); ) {
-      assert.ok(Date.now() < end, "the extension offers nothing after a login");
-      // late bar covers form of next try
-      await logIn(email, password).catch((e) => assert.ok(find(), e));
-      for (let i = 0; i < 100 && !find(); i++) await page.waitForTimeout(100);
-    }
-    const bar = find();
-    // it shows before it listens
-    const done = bar.getByText(says).first();
-    for (const end = Date.now() + 15_000; !(await done.isVisible()); await page.waitForTimeout(300)) {
-      assert.ok(Date.now() < end, `the bar does not say ${says}`);
-      await bar.getByRole("button", { name }).first().click({ timeout: 1000 }).catch(() => {});
-    }
-    // bar left open comes back on next page
-    await bar.getByRole("button", { name: "Close" }).first().click();
-  };
-
   // new login is offered for saving, changed password for updating
-  await logInAndAgree("joe@example.org", "first password 1", /^Save/, /saved/i);
+  const site = new Visitor(await joe.window());
+  const { page } = site;
+  const shop = { password: "first password 1" };
+  w.shop.set(email, shop);
+  await site.agrees(() => site.logIn(email, "first password 1"), /^Save/, /saved/i);
   await joe.lists(["shop.example.com"]);
-  await logInAndAgree("joe@example.org", "second password 2", /^Update/, /updated/i);
+  shop.password = "second password 2";
+  await site.agrees(() => site.logIn(email, "second password 2"), /^Update/, /updated/i);
   await joe.view("shop.example.com");
   await joe.reads(/Password history/);
 
@@ -84,30 +42,28 @@ test("signing in to websites", (t) => path(t, async (w) => {
   }
   await page.getByText("shop.example.net", { exact: true }).waitFor();
 
-  await page.goto(`${SHOP}/login`);
-  const { x, y, height } = await page.locator("#email").boundingBox();
-  // list shows before it listens, and only in empty form
-  const filled = async () => (await page.inputValue("#password")) === "second password 2";
-  for (const end = Date.now() + 20_000; !(await filled()); ) {
-    assert.ok(Date.now() < end, "the saved login does not fill the form");
-    await suggestions();
-    await page.waitForTimeout(500);
-    await page.mouse.click(x + 60, y + height + 30);
-    for (let i = 0; i < 30 && !(await filled()); i++) await page.waitForTimeout(100);
-  }
-  assert.equal(await page.inputValue("#email"), "joe@example.org");
-
   // vault holds passkeys for other websites
-  await page.goto(`${SHOP}/welcome`);
-  const windows = joe.page.context();
-  const pick = async (call) => {
-    const asked = windows.waitForEvent("page");
-    const answer = page.evaluate(call);
-    // closes under click
-    const prompt = await asked;
-    await prompt.getByRole("button", { name: /Passkey Item/ }).click().catch((e) => assert.ok(prompt.isClosed(), e));
-    return answer;
-  };
-  const made = await pick("register()");
-  assert.equal(await pick("signIn()"), made);
+  assert.equal(await site.passkey("register()"), "registered");
+
+  // all of it works on another device
+  const tablet = await w.browser();
+  await joe.letsIn(tablet, email);
+  const there = new Visitor(await tablet.window());
+  await there.logInWithVault();
+  await there.says(`Welcome, ${email}`);
+  assert.equal(await there.passkey("signIn()"), "signed in");
+
+  // shop starts to ask for codes
+  shop.secret = "JBSWY3DPEHPK3PXP";
+  await joe.view("shop.example.com");
+  await joe.press("Edit");
+  await joe.page.locator("input[formcontrolname=totp]").fill(shop.secret);
+  await joe.save("Item saved");
+  await there.logInWithVault();
+  await there.says("One-time code");
+  await tablet.view("shop.example.com");
+  await tablet.page.waitForFunction(() => /^\d{3} ?\d{3}$/.test(document.querySelector("#totp, input[id*=totp]")?.value ?? ""));
+  const code = await tablet.page.locator("#totp, input[id*=totp]").first().inputValue();
+  await there.write({ code }, "Verify");
+  await there.says(`Welcome, ${email}`);
 }));

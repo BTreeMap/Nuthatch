@@ -27,7 +27,7 @@ for (const [name, copy] of [["a backup from before the sign-in", true], ["an emp
     await joe.lists(["Wifi"]);
     await joe.sleeps();
     await joe.hears("503 POST /identity/connect/token", () => joe.lists(["Wifi"]));
-    w.expect("503");
+    w.expect("503", { andMore: true });
   }));
 }
 
@@ -47,7 +47,7 @@ test("a server with another secret", (t) => path(t, async (w) => {
   await joe.hears("503 POST /api/folders", () => joe.press("Save"));
   await joe.add("Note", "Door code");
   await joe.save(/does not recognize this session/);
-  w.expect("503");
+  w.expect("503", { andMore: true });
   await joe.sleeps();
   await joe.hears("200 POST /identity/connect/token", () => joe.lists(["Wifi"]));
   await joe.add("Note", "Door code");
@@ -91,6 +91,7 @@ test("backups open with a newer passkey, and with a passkey alone once the serve
   await page.clock.setSystemTime(Date.now() + 5 * 60_000);
   let backup;
   await joe.hears(TOUCH, async () => (backup = await joe.backUp()));
+  assert.equal(await page.getByText(/^Passkey added since/).count(), 0);
   assert.notEqual(await shown(), password, "each backup has its own password");
   await phone.remove();
   await key.present(true);
@@ -110,7 +111,7 @@ test("backups open with a newer passkey, and with a passkey alone once the serve
   await again.join(w.invite("joe@example.org"));
   await again.chooseServer();
   await again.signIn();
-  await again.import(readFileSync(backup, "utf8"), found);
+  await again.import(readFileSync(backup, "utf8"), { password: found });
   await again.reads("A total of 1 items were imported.");
   await again.lists(["Wifi"]);
 }));

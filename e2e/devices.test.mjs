@@ -1,5 +1,7 @@
 // One vault on several devices, two people on one server.
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { path } from "./world.mjs";
 
@@ -14,12 +16,8 @@ test("several devices and people", (t) => path(t, async (w) => {
 
   const laptop = await w.browser();
   await laptop.chooseServer();
-  await laptop.page.locator("input[type=email]").fill("joe@example.org");
-  await laptop.press("Continue");
-  await laptop.press(/log in with device/i);
-  // five words, a few with hyphen of their own
-  const phrase = async () => (await laptop.page.getByText(/^\s*\w+(-\w+){4,}\s*$/).first().innerText()).trim();
-  const refused = await phrase();
+  await laptop.asksToEnter("joe@example.org");
+  const refused = await laptop.phrase();
   await joe.signInToPage();
   const ask = joe.waiting();
   await ask.filter({ hasText: refused }).getByRole("button", { name: "Deny" }).click();
@@ -28,8 +26,8 @@ test("several devices and people", (t) => path(t, async (w) => {
   // refused once, asks again: both screens show same words
   await laptop.press(/resend/i);
   await laptop.page.waitForFunction((old) => !document.body.innerText.includes(old), refused);
-  await ask.filter({ hasText: await phrase() }).getByRole("button", { name: "Approve" }).click();
-  await laptop.page.waitForURL(/#\/tabs\/vault/);
+  const approved = ask.filter({ hasText: await laptop.phrase() }).getByRole("button", { name: "Approve" });
+  await laptop.settles(() => approved.click());
   await laptop.reads("Wifi");
   // without reload
   await joe.rows("Devices").nth(1).waitFor();
@@ -41,15 +39,24 @@ test("several devices and people", (t) => path(t, async (w) => {
   await joe.reads("Door code");
 
   // connection drops before answer: Chrome sends again by itself, and that is not a second item, nor an edit too late
-  w.lose("POST /api/ciphers");
+  w.lose(/^POST \/api\/ciphers/);
   await laptop.add("Note", "Bike");
   await laptop.save("Item added");
   await laptop.view("Bike");
   await laptop.press("Edit");
   await laptop.page.getByLabel(/Item name/).fill("Bike lock");
-  w.lose("PUT /api/ciphers/");
+  w.lose(/^PUT \/api\/ciphers/);
   await laptop.save("Item saved");
   assert.equal(w.journal.filter((line) => line.includes("200 PUT /api/ciphers/")).length, 2, "it was sent twice");
+  // app takes a refusal of what it sends again for a failure, and deletes file
+  const receipt = randomBytes(300_000);
+  writeFileSync(w.file("receipt.pdf"), receipt);
+  w.lose(/^POST .*\/attachment\/(?!v2)/);
+  await laptop.attach("Bike lock", w.file("receipt.pdf"));
+  await joe.view("Bike lock");
+  const saved = joe.page.waitForEvent("download");
+  await joe.press(/Download receipt.pdf/);
+  assert.ok(readFileSync(await (await saved).path()).equals(receipt), "the file is not the one that was attached");
   await joe.lists(["Bike lock", "Door code", "Wifi"]);
 
   // two edits of one version: second is refused, not lost silently
@@ -76,11 +83,8 @@ test("several devices and people", (t) => path(t, async (w) => {
   await laptop.button("Log in with passkey").waitFor();
 
   // asleep while it is signed out: loses vault when it is back
-  await laptop.page.locator("input[type=email]").fill("joe@example.org");
-  await laptop.press("Continue");
-  await laptop.press(/log in with device/i);
-  await joe.waiting().getByRole("button", { name: "Approve" }).click();
-  await laptop.page.waitForURL(/#\/tabs\/vault/);
+  await laptop.asksToEnter("joe@example.org");
+  await laptop.settles(() => joe.waiting().getByRole("button", { name: "Approve" }).click());
   await laptop.reads("Wifi at home");
   await joe.rows("Devices").nth(1).waitFor();
   await laptop.sleeps();

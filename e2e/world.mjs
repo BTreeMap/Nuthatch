@@ -11,7 +11,8 @@
 // Needs openssl, psql and xvfb-run. Android needs adb and an emulator that runs, of a system that lets adb be root.
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { X509Certificate, createHash, randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { X509Certificate, createDecipheriv, createHash, createHmac, pbkdf2Sync, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -22,13 +23,16 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pipeline } from "node:stream";
 import { text } from "node:stream/consumers";
+import { setTimeout as delay } from "node:timers/promises";
 import tls from "node:tls";
 import { promisify } from "node:util";
 import { chromium } from "playwright-core";
+import { Judge } from "./judge.mjs";
+import { Vault } from "./model.mjs";
+import { Shop } from "./shop.mjs";
 
 const HOST = "vault.example.org";
 export const ORIGIN = `https://${HOST}`;
-export const SHOP = "https://shop.example.com";
 // Store's public key: unpacked copy gets official id, which passkey signs.
 const STORE_KEY =
   "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmqKbvreshyXRuN2gikeR1idqR6KL0Di89JZcMyD4bjJRZVmQO7aznSGSALIHzSAUGYocUYBNDOP5QAhImxXyQ1qG8+goXs93v9GzrNJETdVuCEhqBggC4/DFabryJZDiKvZ2Jl0DM7MsWdoybZPwrj70V3aJ/nVNOMkf868scNTMliwitCqqjT5baTANsG0DkZWQExD4lSXzSZHH9MEO8q0iZ7RRlNuGRBAkZgNV8FwZRsPKm/rwQ9dy3VpgLcmLp5GiMt+kAEncqKAkuRYnhVXXBsKqIyYTMjHSLkLnpfFySyOPLBdS617i/PGNiP/MT6Xy6z//v5NozUgaAZ4gJQIDAQAB";
@@ -48,20 +52,30 @@ export function held(value) {
   return Object.fromEntries(members.sort().map(([name, each]) => [name, held(each)]));
 }
 
+/** Password-protected export: https://bitwarden.com/help/encrypted-export */
+export function unlock(file, password) {
+  const { salt, kdfIterations, data } = JSON.parse(file);
+  const secret = pbkdf2Sync(password, salt, kdfIterations, 32, "sha256");
+  const [enc, mac] = ["enc", "mac"].map((info) => createHmac("sha256", secret).update(`${info}\x01`).digest());
+  const [iv, sealed, tag] = data.replace(/^2\./, "").split("|").map((part) => Buffer.from(part, "base64"));
+  assert.ok(createHmac("sha256", mac).update(iv).update(sealed).digest().equals(tag), "wrong password");
+  const aes = createDecipheriv("aes-256-cbc", enc, iv);
+  return JSON.parse(Buffer.concat([aes.update(sealed), aes.final()]));
+}
+
 /** On failure prints every request, keeps pictures of open tabs. */
-export async function path(t, work) {
+export async function path(t, work, minutes = 10) {
   const w = await start();
+  const hangs = delay(minutes * 60_000, undefined, { ref: false }).then(() => assert.fail(`${minutes} minutes are over`));
   try {
-    await work(w);
-    assert.deepEqual(w.refused, [], "no request was refused");
-    assert.deepEqual(w.odd, [], "every item is one encrypted blob");
+    await Promise.race([work(w).then(w.rest).then(() => w.judge.judge()), hangs]);
   } catch (e) {
     console.error(w.journal.join("\n"));
     mkdirSync(failed, { recursive: true });
     const name = t.name.replace(/\W+/g, "-");
     for (const [i, page] of w.contexts.flatMap((c) => c.pages()).entries()) {
       console.error(`tab ${i + 1}: ${page.url()}`);
-      await page.screenshot({ path: join(failed, `${name}-${i + 1}.png`) }).catch(() => {});
+      await page.screenshot({ path: join(failed, `${name}-${i + 1}.png`), timeout: 5000 }).catch(() => {});
     }
     throw e;
   } finally {
@@ -106,28 +120,41 @@ async function start() {
   /** `changes`: to its settings, from now on. */
   const boot = async (changes) => {
     Object.assign(env, changes);
+    if (changes?.DATABASE_URL) judge.forget();
     child = spawn(binary, ["serve"], { env, stdio: ["ignore", "inherit", "pipe"] });
-    let said = "";
     port = await new Promise((done, fail) => {
-      child.stderr.on("data", (d) => {
-        process.stderr.write(d);
-        said += d;
-        const at = said.match(/^nuthatch .* on 127\.0\.0\.1:(\d+),/m);
+      let said = "";
+      createInterface({ input: child.stderr }).on("line", (line) => {
+        console.error(line);
+        said += `${line}\n`;
+        const at = line.match(/^nuthatch .* serving .* on 127\.0\.0\.1:(\d+),/);
         if (at) done(Number(at[1]));
+        else judge.odd.push(`server says: ${line}`);
       });
       child.once("close", () => fail(new Error(`the server ended: ${said}`)));
     });
   };
   const kill = async () => {
     child.kill("SIGKILL");
-    await once(child, "exit");
+    if (child.exitCode === null && child.signalCode === null) await once(child, "exit");
   };
+  const judge = new Judge({
+    get: async (what, token) => {
+      const r = await fetch(`http://127.0.0.1:${port}/api/${what}`, { headers: { authorization: `Bearer ${token}` } });
+      return r.ok ? r.json() : undefined;
+    },
+    copies: () => copies(),
+    restart: async () => {
+      await kill();
+      await boot();
+    },
+  });
   await boot();
 
   // Only these names resolve: nothing depends on internet.
-  const icons = [];
+  const icons = [], shop = new Shop();
   const sites = {
-    "shop.example.com": shop, "shop.example.net": shop, "api.pwnedpasswords.com": leaks, "assets.bitwarden.com": phish,
+    "shop.example.com": shop.answer, "shop.example.net": shop.answer, "api.pwnedpasswords.com": leaks, "assets.bitwarden.com": phish,
     "icons.bitwarden.net": (q, r) => {
       icons.push({ url: q.url, headers: q.headers });
       r.setHeader("content-type", "image/png");
@@ -137,43 +164,33 @@ async function start() {
   const others = http.createServer((q, r) => sites[q.headers.host](q, r)).listen(0, "127.0.0.1");
   await once(others, "listening");
 
-  /** every answer of server */
-  const journal = [];
-  /** answer to next request that begins so never arrives */
+  /** answer to next request of this kind never arrives */
   let lost;
-  const refused = [];
-  /** items that are not one encrypted blob */
-  const odd = [];
   /** app's next save gets format of a later release */
   let later = false;
-  const t0 = Date.now();
   const proxy = tls.createServer({ key: readFileSync(file("key.pem")), cert }, (outer) => {
     const ours = outer.servername === HOST;
     const inner = net.connect(ours ? port : others.address().port, "127.0.0.1");
     if (ours) {
-      let asked;
-      let answer = Buffer.alloc(0);
+      const asked = [];
+      const requests = messages((head) => asked[asked.push(judge.asks(head)) - 1], (request, body) => (request.body = body));
+      const answers = messages((head) => ({ ...asked.shift(), status: Number(head.split(" ")[1]) }), (request, body) => judge.hears(request, body));
       outer.on("data", (d) => {
-        asked = d.toString("latin1").match(/^[A-Z]+ \S+(?= HTTP)/)?.[0] ?? asked;
         const at = later ? d.indexOf(FORMAT) : -1;
-        if (at < 0) return;
-        d.write("2", at + FORMAT.length - 1);
-        later = false;
+        if (at >= 0) {
+          d.write("2", at + FORMAT.length - 1);
+          later = false;
+        }
+        requests(d);
       });
       inner.on("data", (d) => {
-        const status = d.toString("latin1").match(/^HTTP\/1\.1 (\d+)/)?.[1];
-        answer = status ? d : Buffer.concat([answer, d]);
-        odd.push(...itemsIn(answer).filter((item) => !isBlob(item)).map((item) => `${asked}: ${JSON.stringify(item)}`));
-        if (!status) return;
-        if (lost && asked?.startsWith(lost)) {
+        if (lost && asked[0] && lost.test(`${asked[0].method} ${asked[0].path}`)) {
           lost = undefined;
           outer.destroy();
         }
-        const line = `${status} ${asked?.replace(/(token=|code=|files\/).*/i, "$1...")}`;
-        journal.push(`${((Date.now() - t0) / 1000).toFixed(1)}s ${line}`);
-        // app guesses where website changes passwords
-        if (status >= 400 && !asked?.includes(" /icons/change-password-uri")) refused.push(line);
+        answers(d);
       });
+      inner.on("close", () => asked.splice(0).forEach((request) => judge.hears(request)));
     }
     outer.pipe(inner).pipe(outer);
     outer.on("error", () => inner.destroy());
@@ -183,10 +200,38 @@ async function start() {
   const hosts = [HOST, ...Object.keys(sites)].map((name) => `${name}:443`);
   const names = hosts.map((name) => `MAP ${name} 127.0.0.1:${proxy.address().port}`);
 
-  const contexts = [];
-  /** With extension installed. */
-  async function browser() {
-    const context = await chromium.launchPersistentContext(mkdtempSync(file("profile-")), {
+  /** [app, whose, vault] of every app that is signed in, from where it keeps them. */
+  const copies = async () => {
+    const all = [];
+    const keep = (name, store, isInUse) => {
+      const read = (kept) => (kept?.__json__ ? JSON.parse(kept.value) : kept) ?? undefined;
+      for (const [key, items] of Object.entries(store)) {
+        const who = key.match(/^user_(.*)_ciphers_ciphers$/)?.[1];
+        if (!who || !items || !isInUse(who, read)) continue;
+        all.push([name, who, new Vault(Object.values(read(items)), Object.values(read(store[`user_${who}_folder_folders`]) ?? {}))]);
+      }
+    };
+    for (const [i, context] of browsers.entries()) {
+      const tab = await context.newPage();
+      await tab.goto(`chrome-extension://${STORE_ID}/manifest.json`);
+      const store = await tab.evaluate(async () => ({ ...(await chrome.storage.local.get()), ...(await chrome.storage.session.get()) }));
+      await tab.close();
+      // items stay when browser ends a session, and second person's account hears nothing until it is chosen
+      const isInUse = (who, read) => store[`user_${who}_token_accessToken`] && read(store.global_account_activeAccountId) === who;
+      keep(`extension ${i + 1}`, store, isInUse);
+    }
+    for (const phone of phones.filter((one) => one instanceof Phone)) {
+      for (const [who, items, folders] of await phone.keeps(mkdtempSync(file("phone-")))) all.push(["Android app", who, new Vault(items, folders)]);
+    }
+    for (const { home } of apps) keep("desktop app", JSON.parse(readFileSync(join(home, "Bitwarden", "data.json"))), () => true);
+    return all;
+  };
+
+  const contexts = [], browsers = [];
+  /** With extension installed. `closed`: same browser starts again, which person has closed. */
+  async function browser(closed) {
+    const profile = closed?.profile ?? mkdtempSync(file("profile-"));
+    const context = await chromium.launchPersistentContext(profile, {
       executablePath: process.env.CHROME ?? execFileSync("which", ["google-chrome"]).toString().trim(),
       headless: false,
       // rows out of sight are not on page
@@ -204,14 +249,23 @@ async function start() {
       ],
     });
     contexts.push(context);
+    browsers.push(context);
+    context.on("close", () => browsers.splice(browsers.indexOf(context), 1));
+    context.on("weberror", (e) => e.page()?.url().startsWith(ORIGIN) && judge.odd.push(`page: ${e.error()}`));
     context.setDefaultTimeout(20_000);
-    // Extension opens welcome tab in front, and Chrome gives no passkey to page behind another.
-    const [page, welcome = await context.waitForEvent("page")] = context.pages();
-    await welcome.close();
-    // locking reloads extension, unpacked one survives that only in developer mode
-    await page.goto("chrome://extensions");
-    await page.evaluate(() => chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }));
-    return new Browser(page, await page.context().newCDPSession(page), journal);
+    const [page] = context.pages();
+    if (closed) {
+      // it takes seconds to start: window opened sooner stays empty, and next one too
+      await page.goto(`chrome-extension://${STORE_ID}/manifest.json`);
+      await until(page, async () => (await chrome.storage.session.get())["session-key"]);
+    } else {
+      // Extension opens welcome tab in front, and Chrome gives no passkey to page behind another.
+      await (context.pages()[1] ?? (await context.waitForEvent("page"))).close();
+      // locking reloads extension, unpacked one survives that only in developer mode
+      await page.goto("chrome://extensions");
+      await page.evaluate(() => chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }));
+    }
+    return Object.assign(new Browser(page, await page.context().newCDPSession(page), judge.journal), { profile });
   }
 
   /** App's own code and SDK, without a phone: `phones/ios`. Takes what person wants, returns what person sees of it. */
@@ -251,7 +305,7 @@ async function start() {
       "--remote-debugging-port=0", `--ignore-certificate-errors-spki-list=${pin}`,
       `--host-resolver-rules=${names.join()}, MAP * ~NOTFOUND`,
     ], { env: { DBUS_SESSION_BUS_ADDRESS, PATH, HOME: home, XDG_CONFIG_HOME: home, TMPDIR: home }, stdio: "ignore", detached: true });
-    apps.push({ pid: app.pid, ended: once(app, "exit") });
+    apps.push({ home, pid: app.pid, ended: once(app, "exit") });
     return async () => {
       for (const end = Date.now() + 30_000; ; await new Promise((done) => setTimeout(done, 200))) {
         try {
@@ -269,6 +323,12 @@ async function start() {
       }
     };
   }
+
+  /** Ends once no account page waits for anything. */
+  const rest = async () => {
+    const pages = contexts.flatMap((context) => context.pages()).filter((page) => page.url().startsWith(ORIGIN));
+    for (const page of pages) await page.locator("[aria-busy=true]").first().waitFor({ state: "detached", timeout: 60_000 });
+  };
 
   // What a phone can be told about its network is one proxy.
   const tunnel = http.createServer().on("connect", (q, outer) => {
@@ -303,25 +363,19 @@ async function start() {
   }
 
   return {
-    journal, refused, odd, icons, contexts, file, database, boot, kill, browser, desktop, android, iphone,
+    judge, agree: () => judge.agree(), rest, journal: judge.journal, shop: shop.accounts, icons, contexts, file, database, boot, kill, browser, desktop, android, iphone,
     /** `joe` has the saved vault from now on. Returns its export. */
     saved: async (joe) => {
-      const read = (name) => JSON.parse(readFileSync(join(SAVED, name)));
-      await joe.provider({ saved: read("passkey.json") });
+      await joe.provider({ saved: passkey });
       await kill();
       await boot({ DATABASE_URL: database(join(SAVED, "server.sql")) });
-      return read("export.json");
+      return JSON.parse(readFileSync(join(SAVED, "export.json")));
     },
     url: () => env.DATABASE_URL,
-    lose: (begin) => (lost = begin),
+    lose: (kind) => (lost = kind),
     later: () => (later = true),
     invite: (email) => execFileSync(binary, ["invite", email], { env }).toString().trim(),
-    /** Refusals that must have come: taken off list. */
-    expect: (line) => {
-      const others = refused.filter((r) => !r.startsWith(line));
-      assert.notEqual(others.length, refused.length, `no ${line}, only ${refused}`);
-      refused.splice(0, Infinity, ...others);
-    },
+    expect: (...line) => judge.expect(...line),
     /** Also after crash of app or phone: with anything left open this program never ends, nor says what failed. */
     stop: async () => {
       for (const { pid, ended } of apps) {
@@ -342,49 +396,37 @@ async function start() {
   };
 }
 
-/** Items of an answer, once all of it is here. */
-function itemsIn(answer) {
-  const start = answer.indexOf("\r\n\r\n") + 4;
-  const head = answer.toString("latin1", 0, start);
-  const length = Number(head.match(/^content-length: +(\d+)/im)?.[1]);
-  if (!/^content-type: application\/json/im.test(head) || answer.length !== start + length) return [];
-  const items = [];
-  JSON.parse(answer.toString("utf8", start), (_, value) => (value?.object === "cipherDetails" && items.push(value), value));
-  return items;
+/** Takes bytes of one direction. `begins` hears head of each message, `ends` what it made of that, and body. */
+function messages(begins, ends) {
+  let parts = [], have = 0, message, need, isSocket = false;
+  return (d) => {
+    if (isSocket) return;
+    parts.push(d);
+    have += d.length;
+    while (have) {
+      if (!message) {
+        const all = Buffer.concat(parts);
+        const end = all.indexOf("\r\n\r\n");
+        if (end < 0) return;
+        const head = all.toString("latin1", 0, end);
+        message = begins(head);
+        isSocket = /^upgrade: *websocket/im.test(head);
+        need = /^HTTP\S+ (1..|204|304)/.test(head) ? 0 : Number(head.match(/^content-length: *(\d+)/im)?.[1] ?? 0);
+        parts = [all.subarray(end + 4)];
+        have = parts[0].length;
+      }
+      if (have < need) return;
+      const all = Buffer.concat(parts);
+      ends(message, all.subarray(0, need));
+      message = undefined;
+      parts = [all.subarray(need)];
+      have = all.length - need;
+    }
+  };
 }
 
 /** In a request. */
 const FORMAT = String.raw`{\"format_version\":1`;
-/** Item as server has it. App sent only its type, key, reprompt and blob (`data`). */
-const MEMBERS =
-  "archivedDate,attachments,collectionIds,creationDate,data,deletedDate,edit,favorite,folderId,id,key,object," +
-  "organizationId,organizationUseTotp,permissions,reprompt,revisionDate,type,viewPassword";
-/** Another member or version = app has changed what it writes. */
-function isBlob(item) {
-  try {
-    return Object.keys(item).sort().join() === MEMBERS && JSON.parse(item.data).format_version === 1;
-  } catch {
-    return false;
-  }
-}
-
-/** Website with login form and passkeys. */
-function shop(q, r) {
-  r.setHeader("content-type", "text/html");
-  r.end(q.url === "/login"
-    ? `<!doctype html><title>Shop</title><style>input, button { display: block; width: 300px; margin: 24px; padding: 12px }</style>
-       <h1>Log in</h1><form action="/welcome" method="post">
-       <input id="email" name="email" type="email" placeholder="Email">
-       <input id="password" name="password" type="password" placeholder="Password"><button>Log in</button></form>`
-    : `<!doctype html><title>Shop</title><h1>Welcome</h1><script>
-       const challenge = new Uint8Array(32);
-       const register = async () => (await navigator.credentials.create({ publicKey: {
-         rp: { name: "Shop" }, user: { id: new Uint8Array([1]), name: "joe", displayName: "Joe" }, challenge,
-         pubKeyCredParams: [{ type: "public-key", alg: -7 }], authenticatorSelection: { residentKey: "required" } } })).id;
-       const signIn = async () => (await navigator.credentials.get({ publicKey: { challenge } })).id;
-       </script>`);
-}
-
 export const LEAKED = "password123";
 /** List of leaked passwords, one in it. */
 function leaks(q, r) {
@@ -395,6 +437,7 @@ function leaks(q, r) {
 
 /** Vault with one item of every type, one file, as apps wrote it in December 2026. Made by `save.mjs`. */
 export const SAVED = "e2e/vaults/2026-12";
+export const passkey = JSON.parse(readFileSync(join(SAVED, "passkey.json")));
 
 /** Picture of one dot. */
 export const DOT = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
@@ -410,13 +453,55 @@ function phish(q, r) {
     : list);
 }
 
+/** Until `work` says so in page. It may be async: `waitForFunction` takes any promise for a yes. */
+export async function until(page, work) {
+  for (const end = Date.now() + 20_000; !(await page.evaluate(work)); await delay(100)) assert.ok(Date.now() < end, `never came: ${work}`);
+}
+
+/** Into a field of a dialog. Waits until that stands still: sooner, app loses what was typed. */
+export async function fillIn(field, text) {
+  await field.click();
+  await field.fill(text);
+}
+
 const exact = (name) => ({ name, exact: typeof name === "string" });
 
-/** Form of extension and desktop app. */
-export async function fillImport(page, text) {
-  await page.locator("bit-select").last().click();
-  await page.keyboard.type("Bitwarden (json)");
-  await page.keyboard.press("Enter");
+/** Screens of extension and desktop app on which nobody is signed in. */
+export const OUTSIDE = /#\/(login|lock|welcome|intro-carousel|sso|2fa|new-device)/;
+
+/** Where extension and desktop app keep their id. */
+export const DEVICE = "global_applicationId_appId";
+
+// Screens that extension and desktop app share
+
+/** On login screen. Always anew: for a moment, while app loads, it says "self-hosted" whatever is chosen. */
+export async function chooseServer(page) {
+  await page.locator("environment-selector button").first().click();
+  await page.locator(".cdk-overlay-container").getByText(/self-hosted/i).click();
+  await page.getByLabel("Server URL").fill(ORIGIN);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("Environment URLs saved").waitFor();
+}
+
+/** From login screen. Person has to approve on another device. */
+export async function askToEnter(page, email) {
+  await page.locator("input[type=email]").fill(email);
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByRole("button", { name: /log in with device/i }).click();
+}
+
+/** Five words. A few have a hyphen of their own. */
+const PHRASE = /^\s*\w+(-\w+){4,}\s*$/;
+export const phraseOn = async (page) => (await page.getByText(PHRASE).first().innerText()).trim();
+
+export async function fillImport(page, text, { format = "Bitwarden (json)", folder } = {}) {
+  const choose = async (field, name) => {
+    await field.click();
+    await page.keyboard.type(name);
+    await page.keyboard.press("Enter");
+  };
+  if (folder) await choose(page.locator("bit-select").nth(1), folder);
+  await choose(page.locator("bit-select").last(), format);
   await page.locator("textarea").last().fill(text);
   await page.getByRole("button", { name: "Import", exact: true }).last().click();
 }
@@ -572,28 +657,69 @@ class Browser {
       // screen may change under click
       await login.click({ timeout: 2000 }).catch(() => {});
     }
-    await region.click();
-    await this.page.getByText(/self-hosted/i).first().click();
-    await this.page.getByLabel("Server URL").fill(ORIGIN);
-    await this.press("Save");
-    await this.reads("self-hosted");
+    await chooseServer(this.page);
   }
 
-  /** Ends once server has answered something so. */
+  /** Ends once server has answered something so. `answer`: or how to find out afterwards. */
   async hears(answer, work) {
     const before = this.journal.length;
     await work();
-    for (const end = Date.now() + 20_000; !this.journal.slice(before).some((line) => line.includes(answer)); ) {
-      assert.ok(Date.now() < end, `no ${answer}`);
+    const line = typeof answer === "string" ? answer : await answer();
+    for (const end = Date.now() + 20_000; !this.journal.slice(before).some((each) => each.includes(line)); ) {
+      assert.ok(Date.now() < end, `no ${line}`);
       await this.page.waitForTimeout(100);
     }
   }
 
-  /** Extension asks for news 3 s later: person has changed nothing before that. */
-  signIn = () => this.hears("/revision-date", async () => {
-    await this.press("Log in with passkey");
+  /** Its id, from a screen of its own. */
+  device = () => this.page.evaluate(async (key) => JSON.parse((await chrome.storage.local.get())[key].value), DEVICE);
+
+  /**
+   * `work` lets this extension in. It asks for news 3 s later, and what changes just then is missing there until its next sync:
+   * so nobody changes anything before that.
+   */
+  settles = (work) => this.hears(async () => `/revision-date (${(await this.device()).slice(0, 4)})`, async () => {
+    await work();
     await this.page.waitForURL(/#\/tabs\/vault/);
   });
+
+  signIn = () => this.settles(() => this.press("Log in with passkey"));
+
+  asksToEnter = (email) => askToEnter(this.page, email);
+  phrase = () => phraseOn(this.page);
+
+  /** Extension that is signed in lets in another one, new to this server. */
+  async letsIn(other, email) {
+    await other.chooseServer();
+    await other.asksToEnter(email);
+    const phrase = await other.phrase();
+    await this.open("/tabs/vault");
+    await this.dialog().getByText(phrase, { exact: true }).waitFor();
+    await other.settles(() => this.answer("Confirm access"));
+  }
+
+  /** From wherever person got: signed in, signed out, or about to add another account. */
+  async enterAgain(email) {
+    await this.open("");
+    await this.page.waitForURL(/#\/\w/);
+    // signed in, it opens where person was last
+    if (!OUTSIDE.test(this.page.url())) return;
+    await this.open("/account-switcher");
+    const account = this.button(new RegExp(email));
+    await account.or(this.button("Add account")).or(this.page.locator("environment-selector button")).or(this.button("Log in")).first().waitFor();
+    if (await account.isVisible()) await account.click();
+    else {
+      await this.chooseServer();
+      await this.asksToEnter(email);
+    }
+    await this.page.waitForURL(/#\/tabs\//);
+  }
+
+  async syncNow() {
+    await this.open("/vault-settings");
+    await this.press(/^Sync now/);
+    await this.reads("Syncing complete");
+  }
 
   dialog = () => this.page.locator(".cdk-overlay-container");
   answer = (name) => this.dialog().getByRole("button", exact(name)).last().click();
@@ -604,7 +730,22 @@ class Browser {
     await this.open("/tabs/vault");
     await this.press(/Add$/);
     await this.dialog().getByText(type, { exact: true }).click();
-    await this.page.getByLabel(type === "Folder" ? /Folder name/ : /Item name/).fill(name);
+    await fillIn(this.page.getByLabel(type === "Folder" ? /Folder name/ : /Item name/), name);
+  }
+
+  async renameFolder(from, to) {
+    await this.open("/folders");
+    await this.row(from).getByRole("button").last().click();
+    await fillIn(this.page.getByLabel(/Folder name/), to);
+    await this.save("Folder saved");
+  }
+
+  async deleteFolder(name) {
+    await this.open("/folders");
+    await this.row(name).getByRole("button").last().click();
+    await this.answer(/Delete/);
+    await this.answer("Yes");
+    await this.reads("Folder deleted");
   }
 
   async save(says) {
@@ -613,11 +754,11 @@ class Browser {
   }
 
   /** `password`: of sealed file. */
-  async import(text, password) {
+  async import(text, { password, ...options } = {}) {
     await this.open("/import");
-    await fillImport(this.page, text);
+    await fillImport(this.page, text, options);
     if (!password) return;
-    await this.dialog().locator("input").fill(password);
+    await fillIn(this.dialog().locator("input"), password);
     await this.answer(/Import/);
   }
 
@@ -627,7 +768,7 @@ class Browser {
     await this.press("Export");
     await this.reads("Code sent");
     await page.signInToPage();
-    await this.dialog().locator("input").fill(await page.button(/Copy code \d{6}/).innerText());
+    await fillIn(this.dialog().locator("input"), await page.button(/Copy code \d{6}/).innerText());
     const file = this.page.waitForEvent("download");
     await this.answer("Continue");
     return JSON.parse(readFileSync(await (await file).path()));
@@ -640,9 +781,10 @@ class Browser {
     await this.dialog().getByText(action, { exact: true }).click();
   }
 
+  /** Favorites show twice. */
   async view(name) {
     await this.open("/tabs/vault");
-    await this.page.getByRole("button", { name: new RegExp(`View item - ${name}\\b`) }).click();
+    await this.page.getByRole("button", { name: `View item - ${name}` }).first().click();
   }
 
   /** App leaves this screen by itself afterwards. */
@@ -685,25 +827,94 @@ class Phone {
     }
   }
 
-  start = () => this.shell(`am force-stop ${APP}; am start -W -n ${APP}/.MainActivity`);
+  /** Anew, also when something of its system lies over it. */
+  start = () => this.shell(`am force-stop ${APP}; am start -W --activity-clear-task -n ${APP}/.MainActivity`);
   stop = () => this.shell(`am force-stop ${APP}; settings put global http_proxy :0; settings put global auto_time 1`);
 
   /** Two hours pass on its clock: token is old. */
   later = () => this.shell(`settings put global auto_time 0; date @${Math.floor(Date.now() / 1000) + 7200}`);
 
-  /** Waits for all of them on screen that has come to rest. Returns first. */
+  /**
+   * What is on its screen, once that has come to rest, from outside in. `words`: names it goes by; `inside`: also those of all
+   * that it holds.
+   */
+  async parts() {
+    const all = [], outer = [];
+    for (const [, about, isAlone] of (await this.adb("exec-out", "uiautomator dump /dev/tty")).matchAll(/<node ([^>]+?)(\/?)>|<\/node>/g)) {
+      if (!about) {
+        outer.pop();
+        continue;
+      }
+      // text with " in it stands between two '
+      const read = (name) => about.match(`(?:^| )${name}=(["'])(.*?)\\1`)[2];
+      const [text, id, says] = ["text", "resource-id", "content-desc"].map(read);
+      const [x1, y1, x2, y2] = read("bounds").match(/\d+/g).map(Number);
+      const words = [id && `#${id}`, text, says].filter(Boolean);
+      for (const each of outer) each.inside.push(...words);
+      const part = {
+        words, inside: [...words], text, app: read("package"), x: (x1 + x2) / 2, y: (y1 + y2) / 2,
+        writes: read("class").endsWith("EditText"), presses: read("clickable") === "true" && read("enabled") === "true",
+      };
+      all.push(part);
+      if (!isAlone) outer.push(part);
+    }
+    return all;
+  }
+
+  /** ms that `see` waits */
+  patience = 20_000;
+
+  /** Waits for all of them. Returns first. */
   async see(...all) {
-    for (const end = Date.now() + 20_000; ; ) {
-      const parts = [...(await this.adb("exec-out", "uiautomator dump /dev/tty")).matchAll(/<node [^>]+>/g)].map(([node]) => {
-        const [text, id, says] = ["text", "resource-id", "content-desc"].map((name) => node.match(` ${name}="([^"]*)"`)[1]);
-        const [x1, y1, x2, y2] = node.match(/ bounds="([^"]*)"/)[1].match(/\d+/g).map(Number);
-        return { words: [id && `#${id}`, text, says].filter(Boolean), x: (x1 + x2) / 2, y: (y1 + y2) / 2 };
-      }).filter(({ words }) => words.length);
+    for (const end = Date.now() + this.patience; ; ) {
+      const parts = (await this.parts()).filter(({ words }) => words.length);
       const found = all.map((what) => parts.find(({ words }) => words.some((word) => (what.test ? what.test(word) : what === word))));
       if (!found.includes(undefined)) return found[0];
+      // what Bitwarden offers for a field lies over the rest of the screen
+      if (parts.some(({ words }) => words.includes("#android:id/autofill_dataset_picker"))) await this.shell("input keyevent BACK");
       const missing = all.filter((_, i) => !found[i]);
       assert.ok(Date.now() < end, `phone shows no ${missing}, but ${parts.map(({ words }) => words.join(" ")).join(", ")}`);
     }
+  }
+
+  /** From its first screen. */
+  async chooseServer() {
+    await this.tap("I understand", "#ChooseLoginButton", "#RegionSelectorDropdown", "Self-hosted");
+    await this.type("#ServerUrlEntry", ORIGIN);
+    await this.tap("#SaveButton");
+  }
+
+  /** From its login screen. Returns phrase. Person has to approve on another device. */
+  async asksToEnter(email) {
+    await this.type("#EmailAddressEntry", email);
+    await this.tap("#ContinueButton", "#LogInWithAnotherDeviceButton");
+    return (await this.see(PHRASE)).words[0];
+  }
+
+  /** Without a PIN and "Lock", app signs out when it ends. */
+  async choosePin(pin) {
+    await this.tap("#SettingsTab", "#AccountSecuritySettingsButton", "#UnlockWithPinSwitch");
+    await this.type("#AlertInputField", pin);
+    await this.tap("#AcceptAlertButton", "#VaultTimeoutActionChooser", "Lock");
+  }
+
+  async unlock(pin) {
+    await this.type("#PinEntry", pin);
+    await this.tap("#UnlockVaultButton");
+  }
+
+  /** From vault screen. */
+  sync = () => this.tap("#HeaderBarOptionsButton", "Sync");
+
+  /** [user's id, items, folders] of each account that app keeps. `folder`: for a copy of its database. */
+  async keeps(folder) {
+    for (const end of ["", "-wal", "-shm"]) await this.adb("pull", `/data/data/${APP}/databases/vault_database${end}`, folder).catch(() => {});
+    const db = new DatabaseSync(join(folder, "vault_database"));
+    const folders = db.prepare("SELECT user_id, id, name FROM folders").all();
+    const items = db.prepare("SELECT user_id, cipher_json FROM ciphers").all();
+    db.close();
+    const whose = ({ user_id }) => user_id;
+    return [...new Set([...items, ...folders].map(whose))].map((who) => [who, items.filter((one) => whose(one) === who).map(({ cipher_json }) => JSON.parse(cipher_json)), folders.filter((one) => whose(one) === who)]);
   }
 
   async tap(...parts) {
