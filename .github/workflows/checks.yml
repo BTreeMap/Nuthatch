@@ -151,7 +151,7 @@ jobs:
     name: End-to-end tests (${{ matrix.name }})
     needs: image
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     cache-mode: read
@@ -165,12 +165,18 @@ jobs:
           - name: newest apps
             apps: newest extension desktop
             tests: "*.test.mjs"
+          - name: random use, oldest apps
+            apps: oldest extension desktop
+            tests: fuzz.mjs
+          - name: random use, newest apps
+            apps: newest extension desktop
+            tests: fuzz.mjs
           - name: oldest Android app
             apps: oldest extension android
-            tests: android.mjs
+            tests: "{android,fuzz}.mjs"
           - name: newest Android app
             apps: newest extension android
-            tests: android.mjs
+            tests: "{android,fuzz}.mjs"
           - name: oldest iPhone app's code
             apps: oldest extension
             tests: iphone.mjs
@@ -192,7 +198,7 @@ jobs:
         with:
           node-version: 26
       - name: Start Android
-        if: matrix.tests == 'android.mjs'
+        if: contains(matrix.apps, 'android')
         env:
           IMAGE: system-images;android-36;aosp_atd;x86_64
         run: |
@@ -225,11 +231,16 @@ jobs:
       - name: Run the apps against the server
         env:
           NUTHATCH: nuthatch-linux-amd64
+          FUZZ_APPS: ${{ contains(matrix.apps, 'android') && 'laptop,phone' || 'laptop,tablet,desktop,page' }}
+          # same use on every change, another one every day
+          FUZZ_SEED: ${{ github.event_name == 'schedule' && github.run_number || 1 }}
+          FUZZ_SECONDS: ${{ github.event_name == 'schedule' && 300 || 60 }}
         run: |
           chmod +x "$NUTHATCH" # artifact lost it
           CHROME=$(cd e2e && node -p 'require("playwright-core").chromium.executablePath()')
           export CHROME
-          node --test --test-concurrency=4 e2e/${{ matrix.tests }}
+          # one phone
+          node --test --test-concurrency=${{ contains(matrix.apps, 'android') && 1 || 4 }} e2e/${{ matrix.tests }}
       - name: Upload screenshots
         if: failure()
         uses: actions/upload-artifact@v7

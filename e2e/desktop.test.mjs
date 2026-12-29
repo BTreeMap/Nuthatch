@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { test } from "node:test";
-import { ORIGIN, fillImport, path } from "./world.mjs";
+import { askToEnter, chooseServer, fillImport, fillIn, path, phraseOn, until } from "./world.mjs";
 
 test("the desktop app", (t) => path(t, async (w) => {
   const joe = await w.browser();
@@ -19,21 +19,15 @@ test("the desktop app", (t) => path(t, async (w) => {
   const press = (name) => desk.getByRole("button", { name }).first().click();
   // app syncs again 3 s later, and would take back what person has changed by then
   const signIn = () => joe.hears("/revision-date", async () => {
-    await desk.locator("input[type=email]").fill("joe@example.org");
-    await press("Continue");
-    await press("Log in with device");
-    const phrase = await desk.getByText(/^\s*\w+(-\w+){4,}\s*$/).first().innerText();
+    await askToEnter(desk, "joe@example.org");
+    const phrase = await phraseOn(desk);
     const ask = joe.waiting();
     await ask.waitFor();
-    assert.ok((await ask.innerText()).includes(phrase.trim()), "both show the same phrase");
+    assert.ok((await ask.innerText()).includes(phrase), "both show the same phrase");
     await ask.getByRole("button", { name: "Approve" }).click();
     await desk.waitForURL(/#\/vault/);
   });
-  await desk.locator("environment-selector button").first().click();
-  await desk.getByText(/self-hosted/i).first().click();
-  await desk.getByLabel("Server URL").fill(ORIGIN);
-  await press("Save");
-  await desk.getByText("Environment URLs saved").waitFor();
+  await chooseServer(desk);
   await signIn();
   await desk.getByText("Generator", { exact: true }).waitFor();
   assert.equal(await desk.getByText("Send", { exact: true }).count(), 0, "Send is not offered");
@@ -73,7 +67,40 @@ test("the desktop app", (t) => path(t, async (w) => {
     URL.createObjectURL = (file) => make.call(URL, (window.given = file));
   });
   await press(/Download plan.txt/);
-  await desk.waitForFunction(async () => (await window.given?.text()) === "a plan");
+  await until(desk, async () => (await window.given?.text()) === "a plan");
+  await desk.getByRole("button", { name: "Close" }).last().click();
+  await w.agree();
+
+  // several at once. Extension can still edit each.
+  const dialog = desk.locator(".cdk-overlay-container");
+  const several = async (items, does, asks, request) => {
+    for (const name of items) await desk.getByRole("checkbox", { name, exact: true }).check();
+    await desk.getByRole("button", { name: does, exact: true }).last().click();
+    if (does === "Add to folder") {
+      await dialog.locator("bit-select").click();
+      await desk.keyboard.type("Paperwork");
+      await desk.keyboard.press("Enter");
+    }
+    await joe.hears(`200 ${request}`, () => dialog.getByRole("button", { name: asks }).click());
+    await w.agree();
+  };
+  await several(["Bank", "Door code"], "Add to folder", "Save", "PUT /api/ciphers/move");
+  await popup.view("Bank");
+  await popup.press("Edit");
+  await popup.fill("Username", "joe@example.com");
+  await popup.save("Item saved");
+  await several(["Bank", "Bank - Clone"], "Archive", "Archive", "PUT /api/ciphers/archive");
+  await several(["Old mail", "Door code"], "Delete", "Delete", "PUT /api/ciphers/delete");
+  await press("Trash");
+  await several(["Old mail", "Door code"], "Permanently delete", "Delete", "DELETE /api/ciphers");
+
+  // what extension does with folders
+  await popup.add("Folder", "Home");
+  await popup.save("Folder saved");
+  await popup.renameFolder("Home", "House");
+  await w.agree();
+  await popup.deleteFolder("Paperwork");
+  await w.agree();
 
   // it forgets vault at once by ending its own window
   const gone = desk.waitForEvent("crash");
@@ -81,7 +108,7 @@ test("the desktop app", (t) => path(t, async (w) => {
   await gone;
   desk = await app();
   await signIn();
-  await desk.getByText("Door code", { exact: true }).first().waitFor();
+  await desk.getByText("My mail", { exact: true }).first().waitFor();
 
   // nobody signed it out, server only lost its data: vault stays
   await joe.page.goto("about:blank");
@@ -89,9 +116,9 @@ test("the desktop app", (t) => path(t, async (w) => {
   await w.boot({ DATABASE_URL: w.database() });
   await press(/^(New|Add)$/);
   await desk.locator(".cdk-overlay-container").getByText("Folder", { exact: true }).click();
-  await desk.getByLabel(/Folder name/i).fill("Home");
+  await fillIn(desk.getByLabel(/Folder name/i), "Home");
   await joe.hears("503 POST /api/folders", () => desk.getByRole("button", { name: "Save", exact: true }).last().click());
-  w.expect("503");
+  w.expect("503", { andMore: true });
   await press("Cancel");
-  await desk.getByText("Door code", { exact: true }).first().waitFor();
+  await desk.getByText("My mail", { exact: true }).first().waitFor();
 }));

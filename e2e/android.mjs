@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { test } from "node:test";
-import { DOT, ORIGIN, path } from "./world.mjs";
+import { DOT, path } from "./world.mjs";
 
 test("the Android app", (t) => path(t, async (w) => {
   const joe = await w.browser();
@@ -15,23 +15,14 @@ test("the Android app", (t) => path(t, async (w) => {
   await joe.signInToPage();
 
   const phone = await w.android();
-  await phone.tap("I understand", "#ChooseLoginButton", "#RegionSelectorDropdown", "Self-hosted");
-  await phone.type("#ServerUrlEntry", ORIGIN);
-  await phone.tap("#SaveButton");
-  await phone.type("#EmailAddressEntry", "joe@example.org");
-  await phone.tap("#ContinueButton", "#LogInWithAnotherDeviceButton");
-  const [phrase] = (await phone.see(/^\w+(-\w+){4}$/)).words;
+  await phone.chooseServer();
+  const phrase = await phone.asksToEnter("joe@example.org");
   const ask = joe.waiting();
   await ask.waitFor();
   assert.ok((await ask.innerText()).includes(phrase), "both show the same phrase");
   await ask.getByRole("button", { name: "Approve" }).click();
 
-  // without these two, app signs out when it ends
-  await phone.tap("#SettingsTab", "#AccountSecuritySettingsButton", "#UnlockWithPinSwitch");
-  await phone.type("#AlertInputField", "4321");
-  await phone.tap("#AcceptAlertButton", "#VaultTimeoutActionChooser", "Lock");
-  // it asks whether this account pays
-  w.expect("404 GET /api/account/billing/vnext/subscription");
+  await phone.choosePin("4321");
 
   await phone.tap("#VaultTab", "#SearchButton");
   await phone.type("#SearchFieldEntry", "My");
@@ -51,7 +42,10 @@ test("the Android app", (t) => path(t, async (w) => {
   await popup.add("Note", "Wifi");
   await popup.save("Item added");
   await popup.attach("Wifi", w.file("map.png"));
-  await phone.tap("#CloseButton", "#CloseButton", "#HeaderBarOptionsButton", "Sync", "#SecureNoteFilter", "Wifi", "map.png");
+  await phone.tap("#CloseButton", "#CloseButton");
+  await phone.sync();
+  await w.agree();
+  await phone.tap("#SecureNoteFilter", "Wifi", "map.png");
   await phone.see("Preview");
 
   // password that a shop's app was given, then shop's passkey
@@ -71,15 +65,15 @@ test("the Android app", (t) => path(t, async (w) => {
   await w.kill();
   const backup = w.database(true);
   await phone.start();
-  await phone.type("#PinEntry", "4321");
-  await phone.tap("#UnlockVaultButton", "#SecureNoteFilter");
+  await phone.unlock("4321");
+  await phone.tap("#SecureNoteFilter");
   await phone.see("Wifi");
 
   // nobody signed it out, server only lost its data: vault stays
   await w.boot({ DATABASE_URL: w.database() });
   await phone.later();
-  await joe.hears("503 POST /identity/connect/token", () => phone.tap("#HeaderBarOptionsButton", "Sync"));
-  w.expect("503");
+  await joe.hears("503 POST /identity/connect/token", phone.sync);
+  w.expect("503", { andMore: true });
   await phone.see("Wifi");
 
   // somebody did
@@ -87,7 +81,7 @@ test("the Android app", (t) => path(t, async (w) => {
   await w.boot({ DATABASE_URL: backup });
   await joe.signInToPage();
   await joe.press("Sign out Android");
-  await joe.hears("400 POST /identity/connect/token", () => phone.tap("#HeaderBarOptionsButton", "Sync"));
+  await joe.hears("400 POST /identity/connect/token", phone.sync);
   w.expect("400 POST /identity/connect/token");
   await phone.see("Log in to Bitwarden");
 }));

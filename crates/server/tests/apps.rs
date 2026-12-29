@@ -250,6 +250,37 @@ fn a_long_address_is_one() {
     assert!(!s.command_line(&["invite", &format!("{long}b")]).status.success());
 }
 
+/// Device chooses among the kinds on offer, and some computers make RSA keys only.
+#[test]
+fn passkeys_of_every_kind_on_offer_sign_in() {
+    let s = Server::start();
+    let first = join(&s, "a@example.org");
+    let mut page = App::page(&s, &first);
+    let options = |page: &mut App| {
+        page.call("POST", "/api/webauthn/options", Value::Null).ok().json()["options"].clone()
+    };
+    let offered = options(&mut page)["pubKeyCredParams"].as_array().unwrap().clone();
+    assert_eq!(offered.len(), 3);
+    for kind in offered {
+        let alg = kind["alg"].as_i64().unwrap();
+        let key = Passkey::of(alg, first.user.clone());
+        let new = new_passkey(&key, &options(&mut page));
+        page.call("POST", "/api/webauthn", new).ok();
+        App::login(&s, &key, 1);
+
+        let mut other = Passkey::of(alg, first.user.clone());
+        other.id = key.id.clone();
+        let mut http = Http::new(s.port);
+        let prompt = http.call("GET", "/identity/accounts/webauthn/assertion-options", &[], b"").ok().json();
+        let forged = login_body(&other, &prompt, &device_id(1), "2");
+        assert_eq!(http.call("POST", "/identity/connect/token", &[], &forged).status, 400, "{alg}");
+    }
+    let mut unknown = Passkey::new(first.user.clone());
+    unknown.alg = -35;
+    let new = new_passkey(&unknown, &options(&mut page));
+    assert_eq!(page.call("POST", "/api/webauthn", new).status, 400, "not on offer");
+}
+
 /// Standard: 16 to 1,023 bytes, base64 without padding. More of either harms nobody.
 #[test]
 fn passkeys_have_ids_of_any_length() {
@@ -547,6 +578,48 @@ fn folders_trash_and_bulk() {
     assert_eq!(app.sync()["ciphers"], json!([]));
 }
 
+/// App moves its own copies then, and is told of no new revision: each keeps the one that next edit will name.
+#[test]
+fn items_can_be_edited_after_they_moved_or_lost_their_folder() {
+    let s = Server::start();
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    let mut folder = |name| app.call("POST", "/api/folders", json!({"name": name})).ok().json()["id"].clone();
+    let (from, to) = (folder("2.f|r|o"), folder("2.t|o|o"));
+    let mut item = cipher("a");
+    item["folderId"] = from.clone();
+    let made = app.call("POST", "/api/ciphers", item.clone()).ok().json();
+    let path = format!("/api/ciphers/{}", made["id"].as_str().unwrap());
+    let folder_path = |id: &Value| format!("/api/folders/{}", id.as_str().unwrap());
+
+    app.call("PUT", "/api/ciphers/move", json!({"ids": [made["id"]], "folderId": to})).ok();
+    app.call("PUT", "/api/ciphers/move", json!({"ids": [made["id"]], "folderId": from})).ok();
+    app.call("DELETE", &folder_path(&from), Value::Null).ok();
+    let moved = app.get(&path);
+    assert_eq!((&moved["folderId"], &moved["revisionDate"]), (&Value::Null, &made["revisionDate"]));
+
+    // app that does not know yet still names it
+    item["lastKnownRevisionDate"] = made["revisionDate"].clone();
+    let edited = app.call("PUT", &path, item.clone()).ok().json();
+    assert_eq!(edited["folderId"], Value::Null);
+    assert!(edited["revisionDate"].as_str() > made["revisionDate"].as_str());
+    assert_eq!(app.get(&path), edited);
+    item["favorite"] = json!(true);
+    let late = app.call("PUT", &path, item.clone());
+    assert_eq!((late.status, &app.get(&path)), (400, &edited));
+
+    // answer that names a new revision ends that: other devices take no news with the old one
+    app.call("PUT", "/api/ciphers/move", json!({"ids": [made["id"]], "folderId": to})).ok();
+    let mark = json!({"folderId": to, "favorite": true});
+    let marked = app.call("PUT", &format!("{path}/partial"), mark).ok().json();
+    assert!(marked["revisionDate"].as_str() > edited["revisionDate"].as_str());
+
+    // app would show them in folder that it asked for
+    let gone = app.call("PUT", "/api/ciphers/move", json!({"ids": [made["id"]], "folderId": from}));
+    assert_eq!(gone.status, 404);
+    assert_eq!(app.call("POST", "/api/ciphers", item).ok().json()["folderId"], Value::Null);
+}
+
 #[test]
 fn many_items_change_though_another_device_deleted_one() {
     let s = Server::start();
@@ -706,6 +779,10 @@ fn an_app_is_told_what_to_leave_out() {
         assert!(policies.iter().all(|p| p["organizationId"] == holders[0]["id"]));
         policies.iter().map(|p| p["type"].clone()).collect()
     };
+    let mut app = App::login(&s, &key, 1);
+    for (ask, has) in [("?excludeDomains=True", false), ("?excludeDomains=false", true), ("", true)] {
+        assert_eq!(app.get(&format!("/api/sync{ask}"))["domains"].is_object(), has, "{ask}");
+    }
     // Chrome, Firefox, desktop on Linux, Android
     assert_eq!(types("2", 1), [6, 14]);
     assert_eq!(types("3", 2), [6]);
@@ -769,6 +846,29 @@ fn import_links_items_to_folders() {
     let inside: Vec<_> =
         all.iter().filter(|c| c["folderId"] == sync["folders"][0]["id"]).map(envelope).collect();
     assert_eq!(inside, ["7"]);
+
+    // into a folder that is there, and beside it one that is gone
+    let there = &sync["folders"][0]["id"];
+    let folders = json!([{"id": there, "name": "2.f|o|l"}, {"id": device_id(9), "name": "2.n|e|w"}]);
+    app.call(
+        "POST",
+        "/api/ciphers/import",
+        json!({
+            "ciphers": [cipher("x"), cipher("y")], "folders": folders,
+            "folderRelationships": [{"key": 0, "value": 0}, {"key": 1, "value": 1}],
+        }),
+    )
+    .ok();
+    let sync = app.sync();
+    let folders: Vec<_> =
+        sync["folders"].as_array().unwrap().iter().map(|f| (&f["id"], &f["name"])).collect();
+    assert_eq!(folders.len(), 2);
+    let (new, _) = folders.iter().find(|(_, name)| **name == "2.n|e|w").unwrap();
+    let place = |name: &str| {
+        let all = sync["ciphers"].as_array().unwrap();
+        all.iter().find(|c| envelope(c) == name).unwrap()["folderId"].clone()
+    };
+    assert_eq!((&place("x"), &place("y")), (there, *new));
 }
 
 #[test]
@@ -851,7 +951,13 @@ fn only_the_account_page_changes_passkeys() {
         400,
         "a passkey opened this app just now"
     );
-    page.call("POST", "/api/webauthn", new).ok();
+    let named = |page: &mut App, bytes| {
+        let mut new = new.clone();
+        new["name"] = json!("x".repeat(bytes));
+        page.call("POST", "/api/webauthn", new)
+    };
+    assert_eq!(named(&mut page, 257).status, 400);
+    named(&mut page, 256).ok();
 
     let mut other = App::login(&s, &spare, 2);
     assert_eq!(app.call("DELETE", &first, Value::Null).status, 400);
@@ -1044,9 +1150,10 @@ fn a_change_is_pushed_with_its_revision() {
     let made = a.call("POST", "/api/ciphers", cipher("a")).ok().json();
     let id = made["id"].as_str().unwrap().to_owned();
 
-    // device signs in: handshake waits until vault is open
+    // device signs in: handshake waits until vault is open, though another one signs in too
     let start = std::time::Instant::now();
     b.sync();
+    App::login(&s, &key, 3);
     let mut socket = listen(&s, &b);
     assert!(socket.heard().is_empty());
     assert_eq!(socket.hears(), HELLO);

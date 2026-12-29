@@ -27,16 +27,18 @@ pub enum Next {
     File(Name, u64),
 }
 
-/// Before its body: (whose, item, file).
-pub fn upload(app: &mut App, r: &Request) -> Answer<(Claims, u128, u128)> {
+/// Before its body: (whose, item, file), and whether contents are here already.
+pub fn upload(app: &mut App, r: &Request) -> Answer<((Claims, u128, u128), bool)> {
     let c = app.claims(r.headers.token)?;
     app.user(&c)?;
     let ids = r.path.strip_prefix("/api/ciphers/").and_then(|path| path.split_once("/attachment/"));
     match ids.map(|(cipher, file)| (parse_uuid(cipher), parse_uuid(file))) {
         Some((Some(cipher), Some(file))) if r.method == Method::Post => {
-            file::awaited(app, &c, cipher, file)?;
-            app.allow(ROOM)?;
-            Ok((c, cipher, file))
+            let is_here = file::is_here(app, &c, cipher, file)?;
+            if !is_here {
+                app.allow(ROOM)?;
+            }
+            Ok(((c, cipher, file), is_here))
         }
         _ => Err(NOT_FOUND),
     }

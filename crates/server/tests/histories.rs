@@ -48,12 +48,14 @@ fn fits(told: &Value, seen: &Value) -> bool {
     }
 }
 
+type ById = BTreeMap<String, Value>;
+
 #[derive(Clone, Default)]
 struct Vault {
     name: Value,
     /// as apps are shown them, by id. Id that only server knows yet begins with `*`.
-    ciphers: BTreeMap<String, Value>,
-    folders: BTreeMap<String, Value>,
+    ciphers: ById,
+    folders: ById,
     /// Attachments by id. None: contents are still to come.
     files: BTreeMap<String, Option<Vec<u8>>>,
     /// requests of this step that made something
@@ -66,7 +68,7 @@ struct Seen {
     files: BTreeMap<String, Option<Vec<u8>>>,
 }
 
-fn by_id(list: &Value) -> BTreeMap<String, Value> {
+fn by_id(list: &Value) -> ById {
     list.as_array().unwrap().iter().map(|one| (id(one), one.clone())).collect()
 }
 
@@ -78,21 +80,25 @@ fn id(one: &Value) -> String {
     one["id"].as_str().unwrap().to_owned()
 }
 
-/// Fills in what server chose. None: something else is there.
-fn settle(told: &BTreeMap<String, Value>, seen: &Value) -> Option<BTreeMap<String, Value>> {
+/// Fills in what server chose, and says which ids it gave. None: something else is there.
+fn settle(told: &ById, seen: &Value) -> Option<(ById, Vec<(String, String)>)> {
     let seen = by_id(seen);
     if told.len() != seen.len() {
         return None;
     }
     let mut left: Vec<_> = seen.iter().filter(|(id, _)| !told.contains_key(*id)).collect();
+    let mut given = Vec::new();
     for (id, told) in told {
         match seen.get(id) {
             Some(seen) if fits(told, seen) => {}
-            None if id.starts_with('*') => drop(left.remove(left.iter().position(|(_, v)| fits(told, v))?)),
+            None if id.starts_with('*') => {
+                let (new, _) = left.remove(left.iter().position(|(_, v)| fits(told, v))?);
+                given.push((id.clone(), new.clone()));
+            }
             _ => return None,
         }
     }
-    Some(seen)
+    Some((seen, given))
 }
 
 impl Vault {
@@ -100,8 +106,15 @@ impl Vault {
         if self.name != sync["profile"]["name"] {
             return None;
         }
-        let ciphers = settle(&self.ciphers, &sync["ciphers"])?;
-        let folders = settle(&self.folders, &sync["folders"])?;
+        let (folders, given) = settle(&self.folders, &sync["folders"])?;
+        let mut ciphers = self.ciphers.clone();
+        for (told, id) in given {
+            ciphers
+                .values_mut()
+                .filter(|item| item["folderId"] == told)
+                .for_each(|item| item["folderId"] = json!(id));
+        }
+        let (ciphers, _) = settle(&ciphers, &sync["ciphers"])?;
         // announcement without an answer: file is new here
         let file = |one: &Value| (id(one), self.files.get(&id(one)).cloned().flatten());
         let files = ciphers.values().flat_map(attachments).map(file).collect();
@@ -128,6 +141,14 @@ impl Vault {
             all.push(format!("name: told {}, seen {}", self.name, seen.sync["profile"]["name"]));
         }
         all
+    }
+
+    /// Item that names a folder which is gone is in none.
+    fn placed(&self, mut item: Value) -> Value {
+        if item["folderId"].as_str().is_some_and(|id| !self.folders.contains_key(id)) {
+            item["folderId"] = Value::Null;
+        }
+        item
     }
 
     fn touch(&mut self, id: &str) -> Option<&mut Value> {
@@ -163,7 +184,8 @@ enum Op {
     Folder(String),
     Rename(String, String),
     EraseFolder(String),
-    Import(Vec<Value>, Vec<String>, Vec<(usize, usize)>),
+    /// folders by name, and those that user chose also by id
+    Import(Vec<Value>, Vec<(Value, String)>, Vec<(usize, usize)>),
     /// bytes, and what tells it from others: apps never announce twice in same words
     Announce(String, usize, usize),
     /// bytes, first one
@@ -188,7 +210,7 @@ enum Reply {
 fn shown(sent: &Value) -> Value {
     let mut all = json!({
         "object": "cipherDetails", "id": ID, "revisionDate": DATE, "creationDate": DATE, "deletedDate": null,
-        "archivedDate": null, "folderId": sent["folderId"], "favorite": sent["favorite"] == true, "attachments": null,
+        "archivedDate": sent["archivedDate"], "folderId": sent["folderId"], "favorite": sent["favorite"] == true, "attachments": null,
         "organizationId": null, "organizationUseTotp": true, "collectionIds": [], "edit": true, "viewPassword": true,
         "permissions": {"delete": true, "restore": true},
     });
@@ -256,7 +278,8 @@ impl Op {
             }
             Op::EraseFolder(id) => app.try_call("DELETE", &format!("/api/folders/{id}"), null),
             Op::Import(ciphers, folders, links) => {
-                let folders: Vec<_> = folders.iter().map(|name| json!({ "name": name })).collect();
+                let folders: Vec<_> =
+                    folders.iter().map(|(id, name)| json!({"id": id, "name": name})).collect();
                 let links: Vec<_> =
                     links.iter().map(|(key, value)| json!({"key": key, "value": value})).collect();
                 let all = json!({"ciphers": ciphers, "folders": folders, "folderRelationships": links});
@@ -311,10 +334,10 @@ impl Op {
             Op::Create(_) | Op::Folder(_) | Op::Import(..) if again => {}
             Op::Name(name) if name.len() > 256 => return Err(400),
             Op::Name(name) => v.name = json!(name),
-            Op::Create(item) => drop(v.ciphers.insert(format!("*{n}"), shown(item))),
+            Op::Create(item) => drop(v.ciphers.insert(format!("*{n}"), v.placed(shown(item)))),
             Op::Edit(id, item) => {
                 let old = v.ciphers.get(id).ok_or(404_u16)?;
-                let mut new = shown(item);
+                let mut new = v.placed(shown(item));
                 for kept in ["id", "creationDate", "deletedDate", "archivedDate", "attachments"] {
                     new[kept] = old[kept].clone();
                 }
@@ -335,14 +358,17 @@ impl Op {
                     }
                 }
             }
+            Op::Move(_, to) if to.as_str().is_some_and(|to| !v.folders.contains_key(to)) => return Err(404),
             Op::Move(ids, to) => {
+                // no answer names a new revision, and app's next edit starts from the one it has: here and below
                 for id in some(&v, ids)? {
-                    v.touch(&id).unwrap()["folderId"] = to.clone();
+                    v.ciphers.get_mut(&id).unwrap()["folderId"] = to.clone();
                 }
             }
             Op::Partial(id, folder, favorite) => {
+                let folder = v.placed(json!({ "folderId": folder }))["folderId"].take();
                 let item = v.touch(id).ok_or(404_u16)?;
-                (item["folderId"], item["favorite"]) = (folder.clone(), json!(favorite));
+                (item["folderId"], item["favorite"]) = (folder, json!(favorite));
             }
             Op::Erase(ids, _) => ids.iter().for_each(|id| v.erase(id)),
             Op::Folder(name) => {
@@ -358,18 +384,24 @@ impl Op {
                     return Ok(v);
                 }
                 for item in v.ciphers.values_mut().filter(|item| item["folderId"] == json!(id)) {
-                    (item["folderId"], item["revisionDate"]) = (Value::Null, json!(DATE));
+                    item["folderId"] = Value::Null;
                 }
             }
             Op::Import(ciphers, folders, links) => {
-                for (i, name) in folders.iter().enumerate() {
+                let mut into = Vec::new();
+                for (i, (id, name)) in folders.iter().enumerate() {
+                    if let Some(id) = id.as_str().filter(|id| v.folders.contains_key(*id)) {
+                        into.push(id.to_owned());
+                        continue;
+                    }
                     let new = json!({"object": "folder", "id": ID, "revisionDate": DATE, "name": name});
-                    v.folders.insert(format!("*{n} {i}"), new);
+                    into.push(format!("*{n} {i}"));
+                    v.folders.insert(into[i].clone(), new);
                 }
                 for (i, item) in ciphers.iter().enumerate() {
                     let mut new = shown(item);
-                    let inside = links.iter().any(|(key, _)| *key == i);
-                    new["folderId"] = if inside { json!(ID) } else { Value::Null };
+                    let folder = links.iter().find(|(key, _)| *key == i);
+                    new["folderId"] = folder.map_or(Value::Null, |(_, folder)| json!(into[*folder]));
                     v.ciphers.insert(format!("*{n} {i}"), new);
                 }
             }
@@ -389,7 +421,8 @@ impl Op {
                 let item = v.ciphers.get_mut(id).ok_or(404_u16)?;
                 match v.files.get_mut(file) {
                     Some(there @ None) => *there = Some(contents(*size, *first)),
-                    Some(Some(_)) => return Err(400),
+                    // only answer was lost
+                    Some(Some(_)) => return Ok(v),
                     None => return Err(404),
                 }
                 for one in item["attachments"].as_array_mut().into_iter().flatten() {
@@ -416,7 +449,7 @@ impl Op {
     /// What answer says of vault. None: it says something else.
     fn learn(&self, mut v: Vault, n: usize, said: &Value) -> Option<Vault> {
         let new = format!("*{n}");
-        let name = |told: &mut BTreeMap<String, Value>, old: &str, seen: &Value| {
+        let name = |told: &mut ById, old: &str, seen: &Value| {
             // sync may have named it already
             let one = told.remove(old).or_else(|| told.remove(&id(seen)))?;
             fits(&one, seen).then(|| drop(told.insert(id(seen), seen.clone())))
@@ -480,6 +513,7 @@ fn random_item(d: &mut Dice, folder: Value) -> Value {
     for (name, value) in [
         ("id", json!(device_id(5))),
         ("edit", json!(false)),
+        ("archivedDate", json!("2026-01-02T03:04:05.678Z")),
         ("revisionDate", json!("1999-01-01T00:00:00.000Z")),
         ("attachments2", json!({"x": {"key": "k"}})),
         ("encryptedFor", json!("me")),
@@ -499,8 +533,9 @@ fn random_op(d: &mut Dice, v: &Vault, old: &[(String, Value)]) -> Op {
         Some(id) if d.roll(12) > 0 => (*id).clone(),
         _ => gone.clone(),
     };
-    let folder = |d: &mut Dice| match d.one(&folders) {
-        Some(id) if d.roll(2) == 0 => json!(id),
+    let folder = |d: &mut Dice| match (d.one(&folders), d.roll(20)) {
+        (Some(id), 0..10) => json!(id),
+        (_, 19) => json!(gone),
         _ => Value::Null,
     };
     let any_folder = |d: &mut Dice| d.one(&folders).map_or(gone.clone(), |id| (*id).clone());
@@ -536,8 +571,8 @@ fn random_op(d: &mut Dice, v: &Vault, old: &[(String, Value)]) -> Op {
         18 => Op::Rename(any_folder(d), random_text(d)),
         19 => Op::EraseFolder(any_folder(d)),
         20 => {
-            let ciphers: Vec<_> = (0..d.roll(4)).map(|_| random_item(d, Value::Null)).collect();
-            let folders: Vec<_> = (0..1 + d.roll(2)).map(|_| random_text(d)).collect();
+            let ciphers: Vec<_> = (0..1 + d.roll(3)).map(|_| random_item(d, Value::Null)).collect();
+            let folders: Vec<_> = (0..1 + d.roll(2)).map(|_| (folder(d), random_text(d))).collect();
             let links =
                 (0..ciphers.len()).filter(|i| i % 2 == 0).map(|i| (i, d.roll(folders.len()))).collect();
             Op::Import(ciphers, folders, links)
@@ -758,7 +793,7 @@ fn history(seed: u64, steps: usize) {
             let mut again = Vec::new();
             for (n, ((op, reply), app)) in asked.iter_mut().zip(&mut account.apps).enumerate() {
                 let deaf = matches!(reply, Reply::Unknown) || d.roll(4) == 0;
-                if deaf && !matches!(op, Op::Upload(..)) {
+                if deaf {
                     app.reconnect(&s);
                     *reply = Reply::Unknown;
                     again.push((n, (op.clone(), op.reply(app))));
@@ -773,7 +808,9 @@ fn history(seed: u64, steps: usize) {
             };
             let mut may = explain(&account.vault, &asked);
             for (n, one) in &again {
-                may = may.into_iter().flat_map(|v| after(v, *n, one, false)).collect();
+                // server may not know yet that first connection is gone
+                let twice = matches!(one.0, Op::Upload(..));
+                may = may.into_iter().flat_map(|v| after(v, *n, one, twice)).collect();
             }
             let Some(now) = may.iter().find_map(|v| {
                 let v = v.settled(&seen.sync)?;
@@ -817,10 +854,12 @@ fn every_history_has_an_explanation() {
     let number = |name: &str, usual: u64| std::env::var(name).map_or(usual, |n| n.parse().unwrap());
     let (many, steps) = (number("HISTORIES", 4), number("HISTORY_STEPS", 60) as usize);
     let first = number("HISTORY_SEED", u64::from(std::process::id()) << 16);
+    // crash hits every server there is
+    let at_once = if std::env::var("HISTORY_CRASH").is_ok() { 1 } else { 2 };
     std::thread::scope(|scope| {
-        for half in 0..2 {
+        for lane in 0..at_once {
             scope.spawn(move || {
-                (first..first + many).filter(|n| n % 2 == half).for_each(|n| history(n, steps))
+                (first..first + many).filter(|n| n % at_once == lane).for_each(|n| history(n, steps))
             });
         }
     });

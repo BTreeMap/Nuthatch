@@ -41,6 +41,14 @@ fn a_wrong_setting_stops_the_start_and_is_named() {
     assert!(push("mine", "https://push.example.org").contains("NUTHATCH_PUSH_ID"));
     let id = "5e2c2ff8-9b8b-4e4c-8b8e-2f0d5a3a4b5c";
     assert!(push(id, "http://push.example.org").contains("NUTHATCH_PUSH_RELAY"));
+    s.env = vec![("NUTHATCH_SERVER_SECRET", "32 characters are just enough...".to_owned())];
+    s.boot();
+}
+
+#[test]
+fn it_tells_its_version() {
+    let said = String::from_utf8(Server::new().command_line(&["--version"]).stdout).unwrap();
+    assert!(said.starts_with("nuthatch ") && said.split_whitespace().count() == 2, "{said}");
 }
 
 /// Passkeys are bound to the host in it, and browsers write that in one way only.

@@ -19,15 +19,6 @@ fn names(app: &mut App) -> HashMap<String, usize> {
     all
 }
 
-/// One account only.
-fn refuse(s: &Server, owner: &str) {
-    s.sql("CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''the disk is full''; END'");
-    s.sql(&format!(
-        "CREATE TRIGGER refuse BEFORE INSERT ON nuthatch_log FOR EACH ROW WHEN (NEW.owner = '{owner}') \
-         EXECUTE FUNCTION refuse()"
-    ));
-}
-
 fn owner(app: &mut App) -> String {
     app.sync()["profile"]["id"].as_str().unwrap().to_owned()
 }

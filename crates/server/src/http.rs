@@ -222,4 +222,38 @@ mod tests {
         let Parsed::Form { head, length, .. } = parse(text.as_bytes(), 9) else { panic!() };
         assert_eq!((head, length), (text.len() - 3, 99));
     }
+
+    #[test]
+    fn a_form_is_a_little_larger_than_its_file() {
+        let form = |length: usize| {
+            format!(
+                "POST / HTTP/1.1\r\nContent-Type: multipart/form-data\r\nContent-Length: {length}\r\n\r\n"
+            )
+        };
+        let most = file::LARGEST + 65_536;
+        assert!(matches!(parse(form(most).as_bytes(), 9), Parsed::Form { .. }));
+        assert!(matches!(parse(form(most + 1).as_bytes(), 9), Parsed::Bad(413)));
+    }
+
+    #[test]
+    fn a_header_counts_by_its_whole_name() {
+        let mut text = "GET / HTTP/1.1\r\n".to_owned();
+        for (name, value) in [
+            ("Origin", "o"),
+            ("Device-Type", "d"),
+            ("Content-Type", "multipart/form-data"),
+            ("Authorization", "Bearer t"),
+            ("If-None-Match", "n"),
+            ("Sec-Websocket-Key", "k"),
+            ("Bitwarden-Client-Version", "v"),
+        ] {
+            // behind it one of the same length
+            text += &format!("{name}: {value}\r\n{}x: Bearer x\r\n", &name[..name.len() - 1]);
+        }
+        text += "\r\n";
+        let Parsed::Form { request, .. } = parse(text.as_bytes(), 0) else { panic!() };
+        let h = request.headers;
+        let all = [h.origin, h.device_type, h.token, h.if_none_match, h.socket_key, h.version];
+        assert_eq!(all, [b"o", b"d", b"t", b"n", b"k", b"v"]);
+    }
 }

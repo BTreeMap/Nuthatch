@@ -272,6 +272,32 @@ fn a_burst_becomes_two_calls() {
         "{rev}"
     );
     assert_eq!(relay.next().1["pushToken"], last.to_string());
+
+    // one item again and again
+    let mut item = browser.call("POST", "/api/ciphers", cipher("a")).ok().json();
+    assert_eq!(relay.next().1["type"], 1);
+    for text in ["b", "c"] {
+        let mut edit = cipher(text);
+        edit["lastKnownRevisionDate"] = item["revisionDate"].clone();
+        let path = format!("/api/ciphers/{}", item["id"].as_str().unwrap());
+        item = browser.call("PUT", &path, edit).ok().json();
+    }
+    let news = relay.next().1;
+    assert_eq!((&news["type"], &news["identifier"]), (&json!(0), &json!(device_id(1))));
+    assert_eq!(
+        (&news["payload"]["id"], &news["payload"]["revisionDate"]),
+        (&item["id"], &item["revisionDate"])
+    );
+
+    // by two devices: with a name, one of them would take it for its own. Request to sign in is no part of it.
+    let mut laptop = App::login(&s, &key, 3);
+    browser.call("POST", "/api/ciphers", cipher("d")).ok();
+    laptop.call("POST", "/api/ciphers", cipher("e")).ok();
+    let knock = json!({"email": "a@example.org", "deviceIdentifier": device_id(4), "publicKey": "cHVi", "accessCode": "code", "type": 0});
+    laptop.http.call("POST", "/api/auth-requests", &[], knock.to_string().as_bytes()).ok();
+    assert_eq!(relay.next().1["type"], 15);
+    let news = relay.next().1;
+    assert_eq!((&news["type"], &news["identifier"]), (&json!(5), &Value::Null));
     relay.quiet();
 }
 

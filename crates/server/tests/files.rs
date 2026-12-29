@@ -7,7 +7,7 @@ use nuthatch_core::crypto::{Key, random};
 use nuthatch_core::token;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const PART: usize = 8088;
 const CHUNK: usize = 32 * PART;
@@ -145,6 +145,20 @@ fn an_app_can_go_on_with_what_it_was_told_before_the_upload() {
     let gone = app.call("DELETE", &format!("{path}/attachment/{file}"), Value::Null).ok().json();
     assert_eq!(gone["cipher"]["attachments"], Value::Null);
     assert_eq!(app.get(&path), gone["cipher"]);
+}
+
+/// Line drops between end of upload and its answer: Chrome then sends file again, and app takes a refusal for a failure and
+/// deletes what is here.
+#[test]
+fn an_upload_that_comes_twice_is_done_once() {
+    let (s, _, mut app) = start();
+    let item = item(&mut app, "a");
+    let data = noise(2 * CHUNK + 5);
+    let file = text(&announce(&mut app, &item, data.len())["attachmentId"]);
+    send(&mut app, &item, &file, &form(&data)).ok();
+    let (sync, parts) = (app.sync(), s.parts());
+    send(&mut app, &item, &file, &form(&data)).ok();
+    assert_eq!((fetch(&mut app, &item, &file) == data, app.sync(), s.parts()), (true, sync, parts));
 }
 
 #[test]
@@ -314,8 +328,165 @@ fn an_upload_cut_off_leaves_nothing_and_can_be_repeated() {
     }
     send(&mut app, &item, &file, &body).ok();
     assert!(fetch(&mut app, &item, &file) == data);
-    assert_eq!(send(&mut app, &item, &file, &form(b"other")).status, 400);
+    // what is here stays
+    send(&mut app, &item, &file, &form(b"other")).ok();
     assert!(fetch(&mut app, &item, &file) == data);
+}
+
+/// App sends faster than PostgreSQL takes: it has to wait, or whole file would be in memory.
+#[test]
+fn an_upload_waits_for_a_slow_database() {
+    let (s, _, mut app) = start();
+    let item = item(&mut app, "a");
+    let data = noise(40 << 20);
+    let file = text(&announce(&mut app, &item, data.len())["attachmentId"]);
+    let mut slow = database(&s.database);
+    slow.run("BEGIN").unwrap();
+    slow.run("LOCK TABLE nuthatch_file IN EXCLUSIVE MODE").unwrap();
+
+    let body = form(&data);
+    let head = format!(
+        "POST /api/ciphers/{item}/attachment/{file} HTTP/1.1\r\nauthorization: Bearer {}\r\n{}: {}\r\ncontent-length: {}\r\n\r\n",
+        app.token,
+        FORM.0,
+        FORM.1,
+        body.len()
+    );
+    let mut http = Http::new(s.port);
+    http.stream.write_all(head.as_bytes()).unwrap();
+    http.stream.set_write_timeout(Some(Duration::from_secs(1))).unwrap();
+    let mut sent = 0;
+    while let Ok(n @ 1..) = http.stream.write(&body[sent..]) {
+        sent += n;
+    }
+    // what kernel holds on both sides
+    assert!(sent < 20 << 20, "{sent} bytes");
+    app.call("POST", "/api/ciphers", cipher("meanwhile")).ok();
+
+    slow.run("COMMIT").unwrap();
+    http.stream.set_write_timeout(None).unwrap();
+    http.stream.write_all(&body[sent..]).unwrap();
+    http.read().unwrap().ok();
+    assert!(fetch(&mut app, &item, &file) == data);
+}
+
+/// Of all its threads, in hundredths of a second.
+fn work(s: &Server) -> u64 {
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", s.pid())).unwrap();
+    let after_name = stat.rsplit_once(')').unwrap().1;
+    after_name.split_whitespace().skip(11).take(2).map(|n| n.parse::<u64>().unwrap()).sum()
+}
+
+/// Kernel would say again and again that there is more to read, or room to write.
+#[test]
+fn whoever_waits_takes_no_processor_time() {
+    let (s, _, mut app) = start();
+    let item = item(&mut app, "a");
+    let data = form(&noise(20 << 20));
+    let file = attach(&mut app, &item, &data);
+    let link = link(&mut app, &item, &file);
+    let next = text(&announce(&mut app, &item, data.len())["attachmentId"]);
+    let mut slow = database(&s.database);
+    slow.run("BEGIN").unwrap();
+    slow.run("LOCK TABLE nuthatch_file, nuthatch_log IN EXCLUSIVE MODE").unwrap();
+
+    let mut deaf = Http::new(s.port);
+    deaf.send("GET", &link, &[], b"").unwrap();
+    let head = |path: &str, kind: &str, size: usize| {
+        format!(
+            "POST {path} HTTP/1.1\r\nauthorization: Bearer {}\r\ncontent-type: {kind}\r\ncontent-length: {size}\r\n\r\n",
+            app.token
+        )
+    };
+    let save = cipher("b").to_string();
+    let asks = [
+        // uploads faster than PostgreSQL takes it
+        head(&format!("/api/ciphers/{item}/attachment/{next}"), FORM.1, data.len()),
+        // asks for more before its item is saved
+        head("/api/ciphers", "application/json", save.len()) + &save,
+    ];
+    let _busy = asks.map(|ask| {
+        let mut http = Http::new(s.port);
+        http.stream.write_all(ask.as_bytes()).unwrap();
+        http.stream.set_write_timeout(Some(Duration::from_millis(200))).unwrap();
+        while let Ok(1..) = http.stream.write(&data) {}
+        http
+    });
+
+    let before = work(&s);
+    std::thread::sleep(Duration::from_secs(1));
+    let after = work(&s);
+    assert!(after - before < 20, "{} of 100", after - before);
+}
+
+/// File or frame would come after the error, as if it were next answer.
+#[test]
+fn nothing_follows_an_answer_that_could_not_be_saved() {
+    let mut s = Server::start().may_say(&["the disk is full"]);
+    let key = join(&s, "a@example.org");
+    let mut app = App::login(&s, &key, 1);
+    let item = item(&mut app, "a");
+    let file = attach(&mut app, &item, &noise(3 * CHUNK));
+    let link = link(&mut app, &item, &file);
+    refuse(&s, app.sync()["profile"]["id"].as_str().unwrap());
+    let mut slow = database(&s.database);
+    slow.run("BEGIN").unwrap();
+    slow.run("LOCK TABLE nuthatch_log IN EXCLUSIVE MODE").unwrap();
+    app.send("POST", "/api/ciphers", &cipher("b").to_string());
+    // both would show what is not saved yet
+    let hub = format!("/notifications/hub?access_token={}", app.token);
+    let upgrade = [
+        ("upgrade", "websocket"),
+        ("connection", "upgrade"),
+        ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+    ];
+    let mut others = [(&link, &[][..]), (&hub, &upgrade[..])].map(|(path, headers)| {
+        let mut http = Http::new(s.port);
+        http.send("GET", path, headers, b"").unwrap();
+        http
+    });
+    s.pass(0);
+    assert!(others.iter_mut().all(Http::waits));
+    slow.run("COMMIT").unwrap();
+    for http in &mut others {
+        let answer = http.read().unwrap();
+        assert_eq!((answer.status, answer.head.contains("\r\nconnection: close\r\n")), (503, true));
+        assert!(http.ends());
+    }
+}
+
+/// Server finds connections by place, and next one gets a place that is free.
+#[test]
+fn a_chunk_that_comes_late_goes_to_nobody_else() {
+    let (s, _, mut app) = start();
+    let item = item(&mut app, "a");
+    let (large, small) = (noise(80 * CHUNK), noise(CHUNK));
+    let [first, second] = [&large, &small].map(|data| {
+        let file = attach(&mut app, &item, data);
+        link(&mut app, &item, &file)
+    });
+    let mut gone = Http::new(s.port);
+    gone.send("GET", &first, &[], b"").unwrap();
+    gone.stream.peek(&mut [0]).unwrap();
+    let mut slow = database(&s.database);
+    slow.run("BEGIN").unwrap();
+    slow.run("LOCK TABLE nuthatch_file IN ACCESS EXCLUSIVE MODE").unwrap();
+    // takes some, until server asks for more
+    let waits = format!("SELECT FROM pg_stat_activity WHERE datname = current_database() AND {WAITING}");
+    eventually(|| {
+        gone.stream.read_exact(&mut [0; 10_000]).unwrap();
+        s.sql(&waits).len() == 1
+    });
+    // with something left to read = reset: server sees that at once
+    drop(gone);
+    for _ in 0..2 {
+        app.get("/api/accounts/revision-date");
+    }
+    let mut next = Http::new(s.port);
+    next.send("GET", &second, &[], b"").unwrap();
+    app.get("/api/accounts/revision-date");
+    slow.run("COMMIT").unwrap();
+    assert!(next.read().unwrap().ok().body == small);
 }
 
 #[test]

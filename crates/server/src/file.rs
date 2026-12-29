@@ -158,8 +158,8 @@ pub fn show_new(app: &App, c: &Claims, cipher: u128, file: u128, out: &mut Vec<u
     Ok(())
 }
 
-pub fn awaited(app: &App, c: &Claims, cipher: u128, file: u128) -> Answer {
-    if entry(app, c, cipher, file)?.whole { Err(UNREADABLE) } else { Ok(()) }
+pub fn is_here(app: &App, c: &Claims, cipher: u128, file: u128) -> Answer<bool> {
+    Ok(entry(app, c, cipher, file)?.whole)
 }
 
 pub fn finish(app: &mut App, c: &Claims, cipher: u128, file: u128, size: u64) -> Answer {
