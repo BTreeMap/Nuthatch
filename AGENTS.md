@@ -271,6 +271,7 @@ Here:
 - One item at a time: SDK rejects whole list over one unknown type.
 - Backup = Bitwarden's password-protected export, made on page: `vault/export.ts` (contents), `lib/backup.ts` (form, password), `vault/backup.ts`. Apps import it. Nobody chooses password: people choose badly, and lose it. Page finds it again from file and passkey. SDK can export too, but drops bank accounts, licenses, passports and damaged items in silence: unused. Page says when backup lacks an item. No place for attachments in format: page says so too.
 - Vault revision is read before items: page never hides a change.
+- Refresh fails while old answer is shown: Devices and Passkeys say so over their headings, since person acts on what they show. Vault keeps quiet: read-only, read since this sign-in, next visit asks again. No heading only to say so.
 - Links in items: only `http` and `https` become links. Item text is data, never code.
 
 ## Commands
