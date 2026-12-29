@@ -10,7 +10,7 @@ RUN npm ci
 COPY frontend ./
 RUN npm run build
 
-FROM rust:1.100.1-slim-trixie AS server
+FROM rust:1.101.0-slim-trixie AS server
 RUN apt-get update \
     && apt-get install -y --no-install-recommends musl-tools \
     && rm -rf /var/lib/apt/lists/*
