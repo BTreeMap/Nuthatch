@@ -15,7 +15,10 @@ test("browsers that were closed over night", (t) => path(t, async (w) => {
 
   // told to stay signed in: has in the morning what others did over night
   await joe.open("/account-security");
-  await joe.page.locator("bit-select").first().click();
+  const timeout = joe.page.locator("bit-select").first();
+  // page reads what holds now, and writes it over what somebody chose before
+  await timeout.locator(".ng-value").waitFor();
+  await timeout.click();
   await joe.page.getByRole("option", { name: "Never" }).click();
   await joe.answer("Yes");
   // written last: key that opens vault without him. Chrome has it on disk a moment later.

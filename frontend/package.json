@@ -12,7 +12,7 @@
     "dependencies": {
         "@bitwarden/sdk-internal": "0.2.0-main.1391",
         "lucide-react": "^1.93.0",
-        "noiseless": "^0.0.2",
+        "noiseless": "^0.0.4",
         "react": "^19.3.1",
         "react-dom": "^19.3.1"
     },

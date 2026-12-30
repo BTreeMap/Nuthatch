@@ -3,10 +3,12 @@
 //
 //   e2e/apps.sh newest extension desktop && node --test e2e/*.test.mjs
 //   e2e/apps.sh newest extension android && node --test e2e/android.mjs
+//   ENGINE=webkit node --test e2e/page.test.mjs         needs no app
 //
 //   DATABASE_URL   PostgreSQL 18 whose user may create databases, as for cargo test
 //   NUTHATCH       server binary (default target/release/nuthatch)
 //   CHROME         browser binary (default google-chrome; must allow unpacked extensions)
+//   ENGINE         of the browser without apps: chromium (default), firefox, or webkit, which is Safari's, on an iPhone's screen
 //
 // Needs openssl, psql and xvfb-run. Android needs adb and an emulator that runs, of a system that lets adb be root.
 import assert from "node:assert/strict";
@@ -14,7 +16,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { X509Certificate, createDecipheriv, createHash, createHmac, pbkdf2Sync, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -26,11 +28,13 @@ import { text } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
 import tls from "node:tls";
 import { promisify } from "node:util";
-import { chromium } from "playwright-core";
+import * as engines from "playwright-core";
 import { Judge } from "./judge.mjs";
 import { Vault } from "./model.mjs";
 import { Shop } from "./shop.mjs";
 
+const { chromium } = engines;
+const ENGINE = process.env.ENGINE || "chromium";
 const HOST = "vault.example.org";
 export const ORIGIN = `https://${HOST}`;
 // Store's public key: unpacked copy gets official id, which passkey signs.
@@ -86,10 +90,6 @@ export async function path(t, work, minutes = 10) {
 async function start() {
   const work = mkdtempSync(join(tmpdir(), "nuthatch-e2e-"));
   const file = (name) => join(work, name);
-
-  cpSync("e2e/apps/extension", file("extension"), { recursive: true });
-  const manifest = JSON.parse(readFileSync(file("extension/manifest.json")));
-  writeFileSync(file("extension/manifest.json"), JSON.stringify({ ...manifest, key: STORE_KEY }));
 
   // Passkeys need https. Chromium is told to accept this one key: no authority needed.
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", file("key.pem"), "-out",
@@ -188,6 +188,9 @@ async function start() {
           lost = undefined;
           outer.destroy();
         }
+        // WebKit gives each page behind this header a new process, and its driver then loses one navigation in fifty.
+        const opener = ENGINE === "webkit" ? d.indexOf("cross-origin-opener-policy:") : -1;
+        if (opener >= 0) d.write("x", opener);
         answers(d);
       });
       inner.on("close", () => asked.splice(0).forEach((request) => judge.hears(request)));
@@ -230,6 +233,11 @@ async function start() {
   const contexts = [], browsers = [];
   /** With extension installed. `closed`: same browser starts again, which person has closed. */
   async function browser(closed) {
+    if (!existsSync(file("extension"))) {
+      cpSync("e2e/apps/extension", file("extension"), { recursive: true });
+      const manifest = JSON.parse(readFileSync(file("extension/manifest.json")));
+      writeFileSync(file("extension/manifest.json"), JSON.stringify({ ...manifest, key: STORE_KEY }));
+    }
     const profile = closed?.profile ?? mkdtempSync(file("profile-"));
     const context = await chromium.launchPersistentContext(profile, {
       executablePath: process.env.CHROME ?? execFileSync("which", ["google-chrome"]).toString().trim(),
@@ -266,6 +274,22 @@ async function start() {
       await page.evaluate(() => chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }));
     }
     return Object.assign(new Browser(page, await page.context().newCDPSession(page), judge.journal), { profile });
+  }
+
+  let other;
+  /** Any other browser, without an app. `passkeys`: what its password manager holds. */
+  async function guest(passkeys) {
+    other ??= await engines[ENGINE].launch({ proxy: { server: `http://127.0.0.1:${tunnel.address().port}` }, ...(ENGINE === "chromium" && { executablePath: process.env.CHROME, args: ["--no-sandbox"] }) });
+    const context = await other.newContext({ ignoreHTTPSErrors: true, ...(ENGINE === "webkit" && engines.devices["iPhone 17"]) });
+    contexts.push(context);
+    context.setDefaultTimeout(20_000);
+    context.on("weberror", (e) => judge.odd.push(`page: ${e.error()}`));
+    context.on("console", (line) => line.type() === "error" && !/Failed to load resource|Cross-Origin Request Blocked/.test(line.text()) && judge.odd.push(`page logs: ${line.text()}`));
+    // Before any page: timer that page set sooner would go off though page has cleared it.
+    await context.clock.install();
+    await context.addInitScript(clipboard);
+    await passkeys.install(context);
+    return new Browser(await context.newPage(), undefined, judge.journal);
   }
 
   /** App's own code and SDK, without a phone: `phones/ios`. Takes what person wants, returns what person sees of it. */
@@ -363,10 +387,10 @@ async function start() {
   }
 
   return {
-    judge, agree: () => judge.agree(), rest, journal: judge.journal, shop: shop.accounts, icons, contexts, file, database, boot, kill, browser, desktop, android, iphone,
+    judge, agree: () => judge.agree(), rest, journal: judge.journal, shop: shop.accounts, icons, contexts, file, database, boot, kill, browser, guest, desktop, android, iphone,
     /** `joe` has the saved vault from now on. Returns its export. */
     saved: async (joe) => {
-      await joe.provider({ saved: passkey });
+      await joe?.provider({ saved: passkey });
       await kill();
       await boot({ DATABASE_URL: database(join(SAVED, "server.sql")) });
       return JSON.parse(readFileSync(join(SAVED, "export.json")));
@@ -386,6 +410,7 @@ async function start() {
       }
       for (const phone of phones) await phone.stop().catch(() => {});
       for (const c of contexts) await c.close().catch(() => {});
+      await other?.close();
       child.kill("SIGKILL");
       for (const name of databases) sql(`DROP DATABASE ${name} WITH (FORCE)`);
       proxy.close();
@@ -394,6 +419,26 @@ async function start() {
       rmSync(work, { recursive: true, force: true });
     },
   };
+}
+
+/** In every page of `guest`: clipboard of its own, since only Chromium lets a test read the real one. It has Safari's rule: takes
+ * text only while somebody presses something. Whoever reads it empties it. */
+function clipboard() {
+  let held;
+  const takes = async (text) => {
+    if (!navigator.userActivation.isActive) throw new DOMException("nobody presses anything", "NotAllowedError");
+    held = await text;
+  };
+  const value = {
+    writeText: takes,
+    write: ([item]) => takes(item.getType("text/plain").then((blob) => blob.text())),
+    readText: async () => {
+      const text = held;
+      held = undefined;
+      return text;
+    },
+  };
+  Object.defineProperty(navigator, "clipboard", { value });
 }
 
 /** Takes bytes of one direction. `begins` hears head of each message, `ends` what it made of that, and body. */
@@ -576,6 +621,17 @@ class Browser {
   /** On account page: rows below heading, devices waiting to be let in. */
   rows = (heading) => this.page.locator("section").filter({ has: this.page.getByRole("heading", exact(heading)) }).locator("li");
   waiting = () => this.page.getByRole("region", { name: "Sign-in request" });
+
+  /** What `press` puts on clipboard of a browser without apps. */
+  async copies(name) {
+    await this.press(name);
+    let copied;
+    for (const end = Date.now() + 20_000; copied === undefined; await delay(50)) {
+      assert.ok(Date.now() < end, `nothing copied by ${name}`);
+      copied = await this.page.evaluate(() => navigator.clipboard.readText());
+    }
+    return copied;
+  }
 
   button = (name) => this.page.getByRole("button", exact(name)).first();
   press = (name) => this.button(name).click();

@@ -21,32 +21,6 @@ test("a vault of December 2026", (t) => path(t, async (w) => {
   const map = app.page.waitForEvent("download");
   await app.press(/Download map.png/);
   assert.ok(readFileSync(await (await map).path()).equals(DOT));
-
-  // page shows all of every item, each text under its name. *: hidden until he asks
-  const SHOWN = {
-    "My bank": "Bank: Example Bank | Name on account: Joe Doe | Account type: savings | Account number*: 000123456 | Routing number: 000000000 | Branch number: 001 | IBAN*: GB00EXAM | SWIFT code: EXAMPLEX | PIN*: 1234 | Bank phone: 555-0101",
-    "My card": "Name on card: Joe Doe | Card number*: 4111111111111111 | Brand: Visa | Expires: 4 / 2031 | Security code*: 737",
-    "My identity": "Name: Mr Joe J Doe | Username: joe | Company: Example | Email: joe@example.org | Phone: 555-0100 | Address: 1 Main St, Floor 2, Desk 3, Toronto ON M5S 2E4, CA | Social security number*: 000-00-0000 | Passport number*: AA000000 | License number*: D0000",
-    "My key": "Private key*: not a private key | Public key: ssh-ed25519 AAAA | Fingerprint: SHA256:test",
-    "My license": "Name: Joe J Doe | License number*: D0000-00000 | Class: G | Date of birth: 2000-01-02 | Issued by: ON, CA, MTO | Issued: 2024-05-06 | Expires: 2029-05-06",
-    "My mail": "Username: joe@example.org | Password*: correct horse | One-time code: 000 000 | Website: mail.example.org | Website: androidapp://org.example.mail | PIN*: 4242 | Paper mail: No | Notes: 你好, two, lines | Passkey: Mail, Joe | Until Dec 1*: battery staple",
-    "My passport": "Name: Joe Doe | Passport number*: AA000000 | Type: P | Date of birth: 2000-01-02 | Place of birth: Toronto | Sex: M | Nationality: Canadian | National ID number*: 000 | Issued by: IRCC, CA | Issued: 2024-05-06 | Expires: 2034-05-06",
-    "My wifi": "Notes: guest, guest",
-  };
-  const { page } = joe;
-  await page.getByRole("link", { name: /^Vault/ }).click();
-  for (const { name } of saved.items) {
-    await page.locator(".row a").filter({ hasText: name }).last().click();
-    await page.getByRole("heading", { name }).waitFor();
-    await w.rest();
-    const secrets = page.getByRole("button", { name: /^Show / });
-    const hidden = await secrets.evaluateAll((all) => all.map((one) => one.ariaLabel.slice(5)));
-    while (await secrets.count()) await secrets.first().click();
-    const facts = await page.locator(".fact").evaluateAll((all) => all.map((one) => ["dt", "dd"].map((part) => one.querySelector(part).innerText.replaceAll("\n", ", "))));
-    const seen = facts.map(([label, text]) => `${label}${hidden.includes(label) ? "*" : ""}: ${label === "One-time code" ? text.replace(/\d/g, 0) : text}`);
-    assert.equal(seen.join(" | "), SHOWN[name]);
-    await page.getByRole("link", { name: "Back", exact: true }).click();
-  }
 }));
 
 test("a vault in daily use", (t) => path(t, async (w) => {

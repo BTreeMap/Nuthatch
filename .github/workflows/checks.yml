@@ -185,6 +185,12 @@ jobs:
             apps: newest extension
             tests: iphone.mjs
             iphone: newest
+          - name: page in Firefox
+            engine: firefox
+            tests: page.test.mjs
+          - name: page in WebKit
+            engine: webkit
+            tests: page.test.mjs
     services:
       postgres: *postgres
     env:
@@ -219,11 +225,14 @@ jobs:
       - name: Build the iPhone app's code
         if: env.IPHONE
         run: phones/ios/build.sh "$IPHONE"
-      - name: Install Chromium and the apps
+      - name: Install browser
         run: |
           npm ci --prefix e2e
-          e2e/node_modules/.bin/playwright-core install chromium
-          e2e/apps.sh ${{ matrix.apps }}
+          # The runner has what the other two need. Its mirror is slow at times.
+          e2e/node_modules/.bin/playwright-core install ${{ matrix.engine == 'webkit' && '--with-deps' || '' }} ${{ matrix.engine || 'chromium' }}
+      - name: Fetch apps
+        if: matrix.apps
+        run: e2e/apps.sh ${{ matrix.apps }}
       - name: Download server
         uses: actions/download-artifact@v8
         with:
@@ -231,6 +240,7 @@ jobs:
       - name: Run the apps against the server
         env:
           NUTHATCH: nuthatch-linux-amd64
+          ENGINE: ${{ matrix.engine }}
           FUZZ_APPS: ${{ contains(matrix.apps, 'android') && 'laptop,phone' || 'laptop,tablet,desktop,page' }}
           # same use on every change, another one every day
           FUZZ_SEED: ${{ github.event_name == 'schedule' && github.run_number || 1 }}
